@@ -158,14 +158,19 @@ function pickWriter(db) {
 }
 
 export const SCRIPT_FORMAT = [
-  '1. 먼저 대표님이 결재 본문에서 바로 읽을 수 있도록 한국어 마크다운으로 대본 본문을 작성하세요(영상 제목, 예상 낭독 시간, 장면 1~N 자막·내레이션, 출처 기사 URL, 해시태그).',
+  '1. 먼저 대표님이 결재 본문에서 바로 읽을 수 있도록 한국어 마크다운으로 대본 본문을 작성하세요(영상 제목, 훅 문구, 예상 낭독 시간, 장면 1~N 내레이션·라벨, 출처 기사 URL, 해시태그).',
   '2. 그 다음 결과물 맨 끝에 아래 형식의 JSON 코드 블록(줄바꿈 포함)을 반드시 넣으세요(자동 제작기가 이 블록만 읽습니다).',
   '```json',
-  '{"title":"영상 제목(40자 이내, #Shorts 제외)","scenes":[{"text":"화면 자막이자 내레이션 한두 문장(40자 안팎)","keywords":"배경 영상 검색용 영어 키워드 2~3개 (예: seoul city night, korean flag)"}],"sources":["확인한 기사 URL"],"hashtags":["#정치","#뉴스"]}',
+  '{"title":"영상 제목(40자 이내, #Shorts 제외)","hook":"첫 1.5초 화면에 크게 뜨고 읽히는 질문·반전 문구(16자 안팎)","scenes":[{"text":"내레이션 한두 문장(40자 안팎, 머리표 없이)","label":"fact 또는 opinion","source":"사실 장면의 언론사명(예: 연합뉴스)","emphasis":["노란색으로 강조할 핵심어 1~2개"],"visual":{"type":"stat","value":"41%","label":"긍정 평가"},"keywords":"배경 영상 검색용 영어 키워드 2~3개 (예: seoul city night, korean flag)"}],"sources":["확인한 기사 URL"],"hashtags":["#정치","#뉴스"]}',
   '```',
-  '- scenes는 5~8개, 전체 낭독 30~50초. 첫 장면은 3초 안에 핵심을 던지는 문장.',
+  '- scenes는 5~7개, 전체 낭독 30~45초. 장면마다 새 정보 하나씩, 문장은 짧게 끊어서.',
+  '- hook: 제목을 반복하지 말고 시청자가 "왜?"라고 멈추게 하는 질문·반전(예: "지지율 41%, 진짜 오른 걸까?"). 첫 장면 text는 hook을 이어받아 핵심을 바로 던짐(인사·채널 소개 금지).',
+  '- label: 기사로 확인한 사실은 "fact"(+ source에 언론사명), 해설·주장은 "opinion". 화면에 "팩트 · 연합뉴스 보도" / "해설 · 의견" 배지로 뜨므로 text 안에 "사실 |", "해설 |", "○○ 보도:" 같은 머리표를 쓰지 마세요.',
+  '- visual: 숫자가 핵심인 장면 1~2개만 {"type":"stat","value":"숫자+단위(9자 이내)","label":"무엇의 숫자인지(8자 안팎)"}. 나머지 장면은 visual을 빼세요.',
+  '- emphasis: 그 장면 text에 실제로 들어 있는 단어만(숫자는 자동 강조됨).',
+  '- 마지막 장면은 한 줄 결론 + 댓글 유도 질문(예: "여러분 생각은 어떠신가요?").',
   '- 배경 키워드는 실존 인물 이름이 아닌 일반 장면으로, 한국 장면이 나오게 seoul·korea·korean을 붙여서(예: seoul skyline, korean flag, seoul street crowd, documents desk). "parliament"만 쓰면 외국 의사당이 나옴.',
-  '- 사실 문장은 sources의 기사로 확인한 내용만, "보도에 따르면" 식으로. 해설·주장은 의견임이 드러나게.'
+  '- 사실 문장은 sources의 기사로 확인한 내용만. 해설·주장은 opinion 라벨로 의견임을 드러내세요.'
 ].join('\n');
 
 /** 대표님이 후보를 고르면 대본 작업을 만들어 바로 실행 (결재 필요) */
@@ -207,7 +212,7 @@ export function pickCandidate(db, candId) {
     requiresApproval: true,
     estimatedCostKRW: 0,
     acceptance: [
-      '맨 끝에 title·scenes(5~8개)·sources·hashtags가 들어간 JSON 코드 블록이 있음',
+      '맨 끝에 title·hook·scenes(5~7개, 장면마다 label)·sources·hashtags가 들어간 JSON 코드 블록이 있음',
       '사실 문장은 출처 기사로 확인된 내용만 쓰고, 의견·해설은 의견임이 드러남',
       '실존 인물 비방·모욕 표현, 확인 안 된 의혹 단정, 언론사 영상·사진 사용 계획이 없음'
     ],
@@ -246,6 +251,22 @@ export function pickCandidate(db, candId) {
   return { ok: true, task, mission, candidate: cand };
 }
 
+/** 대본 장면 정리: 기존 형식(text·keywords)에 훅 이후 장면 라벨·출처·강조어·숫자 카드(visual)를 선택적으로 보존 */
+function normalizeScene(s) {
+  const scene = { text: clip(s?.text, 120), keywords: clip(s?.keywords || 'city, crowd', 80) };
+  const label = String(s?.label || '').trim().toLowerCase();
+  if (['fact', 'opinion'].includes(label)) scene.label = label;
+  else if (['사실', '팩트'].includes(label)) scene.label = 'fact';
+  else if (['의견', '해설', '분석'].includes(label)) scene.label = 'opinion';
+  if (s?.source) scene.source = clip(s.source, 20);
+  const emphasis = (Array.isArray(s?.emphasis) ? s.emphasis : []).map((x) => clip(x, 20)).filter(Boolean).slice(0, 4);
+  if (emphasis.length) scene.emphasis = emphasis;
+  if (s?.visual && typeof s.visual === 'object' && String(s.visual.type || '').toLowerCase() === 'stat' && s.visual.value) {
+    scene.visual = { type: 'stat', value: clip(String(s.visual.value), 12), ...(s.visual.label ? { label: clip(String(s.visual.label), 20) } : {}) };
+  }
+  return scene;
+}
+
 /** 대본 결과물에서 JSON 블록 읽기 (무료 모델의 흔한 실수: 코드 블록 누락·끝 쉼표 등은 너그럽게) */
 export function parseShortsScript(output = '') {
   const text = String(output || '');
@@ -256,12 +277,13 @@ export function parseShortsScript(output = '') {
     try {
       const obj = JSON.parse(b.replace(/,\s*([}\]])/g, '$1'));
       const scenes = (Array.isArray(obj.scenes) ? obj.scenes : [])
-        .map((s) => ({ text: clip(s?.text, 120), keywords: clip(s?.keywords || 'city, crowd', 80) }))
+        .map(normalizeScene)
         .filter((s) => s.text.length >= 4)
         .slice(0, 10);
       if (!obj.title || scenes.length < 3) continue;
       return {
         title: clip(obj.title, 90),
+        ...(obj.hook ? { hook: clip(String(obj.hook).replace(/\s*#\S+/g, ''), 30) } : {}),
         scenes,
         sources: (Array.isArray(obj.sources) ? obj.sources : []).map((u) => clip(u, 400)).filter((u) => /^https?:\/\//.test(u)).slice(0, 6),
         hashtags: (Array.isArray(obj.hashtags) ? obj.hashtags : []).map((h) => clip(h, 30)).filter(Boolean).slice(0, 8)
