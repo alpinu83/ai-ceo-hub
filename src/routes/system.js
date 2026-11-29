@@ -33,6 +33,9 @@ export function registerSystemRoutes(app) {
       ok: true,
       version: PKG.version,
       uptimeSec: Math.round(process.uptime()),
+      // 호스팅 사양(256MB/512MB) 판단용 실측 메모리
+      memoryMB: Math.round(process.memoryUsage().rss / 1048576),
+      host: process.env.FLY_APP_NAME ? 'fly' : process.env.RENDER_SERVICE_ID ? 'render' : 'other',
       telegramPolling: isTelegramPollingActive(),
       cloudBackup: getCloudPersistenceStatus()
     })

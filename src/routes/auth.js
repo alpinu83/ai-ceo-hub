@@ -1,5 +1,6 @@
 // routes/auth.js: server.js에서 분리 (HTTP 라우트)
 import crypto from 'node:crypto';
+import { PUBLIC_HOST } from '../public-url.js';
 import { loadDb, uid } from '../store.js';
 import { sendTelegramText } from '../telegram.js';
 
@@ -66,7 +67,7 @@ export function registerAuthRoutes(app) {
     const token = crypto.randomBytes(24).toString('hex');
     const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
     telegramLogins.set(uid('login'), { token, code, expiresAt: now + 10 * 60 * 1000, attempts: 0 });
-    const host = c.req.header('x-forwarded-host') || c.req.header('host') || 'ai-ceo-hub.onrender.com';
+    const host = c.req.header('x-forwarded-host') || c.req.header('host') || PUBLIC_HOST;
     const proto = /^(localhost|127\.0\.0\.1)/.test(host) ? 'http' : 'https';
     const link = `${proto}://${host}/#login=${token}`;
     try {
