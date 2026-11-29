@@ -48,20 +48,26 @@ Render 대시보드 → ai-ceo-hub → Environment에서 값을 확인해 Fly �
 > 두 서버가 함께 켜지면 텔레그램 봇 폴링 충돌, 루틴·팀장 점검 중복 실행, **Gist 백업 덮어쓰기**가 생긴다.
 
 1. Fly 가입·카드 등록(대표님), Deploy token 발급 → GitHub 저장소 Secrets에 `FLY_API_TOKEN`.
-2. Actions → "Deploy to Fly.io (manual)"을 `create_volume` 체크 **없이** 한 번 실행해 앱만 만들기(배포 단계는 비밀값이 없으면 실패해도 됨) → Fly 대시보드에서 3번 비밀값 입력.
+2. Actions → "Deploy to Fly.io (manual)"을 **`init_app_only` 체크(기본값)** 로 실행 → 앱만 만들고 종료(배포·볼륨 생성 없음) → Fly 대시보드에서 3번 비밀값 입력.
 3. **Render 서비스를 Suspend**(Render 대시보드 → Settings → Suspend). 마지막 백업이 Gist에 올라갔는지 `/api/health`의 `cloudBackup.lastSyncAt`으로 먼저 확인.
-4. Actions → "Deploy to Fly.io (manual)" 실행, `create_volume` 체크.
-5. 확인: `https://ai-ceo-hub.fly.dev/api/health` → `ok:true`, `host:"fly"`, `cloudBackup.restored:true`. 웹앱에서 업무·결재·기억이 그대로인지, 텔레그램 `/status` 응답 확인.
+4. Actions → "Deploy to Fly.io (manual)"을 **`init_app_only` 해제 + `create_volume` 체크**(첫 배포만)로 실행 → 볼륨 생성·배포·상태 확인.
+5. 확인: `https://ai-ceo-hub.fly.dev/api/health` → `ok:true`, `host:"fly"`, `cloudBackup.restored:true`, `cloudBackup.persistentDisk:true`. 웹앱에서 업무·결재·기억이 그대로인지, 텔레그램 `/status` 응답 확인.
 6. 아래 5번 주소 전수 교체.
 7. 하루 지켜본 뒤 Render 서비스 삭제(정지 상태로 두면 되돌리기 쉬움).
 
 **되돌리기**: Fly 앱 Suspend(`flyctl scale count 0`) → Render Resume. 데이터는 Gist 백업 기준.
 
+### 영구 디스크 롤백 방지 (PR #94 리뷰 반영)
+- `DATA_DIR`을 지정한 영구 디스크에서는 부팅 시 무조건 Gist로 덮어쓰지 않는다.
+- 이 볼륨이 이미 Gist로 한 번 채워져 운영 중이었다는 표시(`/data/.seeded-from-gist`)가 있고, 로컬 `db.json`이 유효하며 Gist 갱신 시각보다 최신이면 **로컬을 유지**하고 Gist를 로컬 기준으로 갱신한다(`cloudBackup.keptLocal:true`).
+- 빈 볼륨 첫 부팅(표시 없음)·로컬 손상·Gist가 더 최신이면 Gist에서 복원한다. Render(임시 디스크)는 기존과 동일하게 항상 Gist 복원.
+- 강제로 Gist에서 다시 복원하려면: Fly 콘솔에서 `/data/.seeded-from-gist`를 지우고 재시작.
+
 ## 5. 주소 바꿀 곳 (전수 체크리스트)
 
 **설정만 바꾸면 되는 곳 (이 PR로 준비됨)**
 - [ ] ai-ceo-hub 저장소 Settings → Secrets and variables → **Variables**: `CEO_HUB_URL=https://ai-ceo-hub.fly.dev` (keep-alive)
-- [ ] `public/app.js`의 `DEFAULT_BACKEND_URL` 1줄 수정(모든 기기 기본값), 또는 각 기기에서 `?api=` 주소로 한 번 접속
+- [ ] `public/app.js`의 `DEFAULT_BACKEND_URL` 1줄 수정(모든 기기 기본값), 또는 각 기기에서 `?api=` 주소로 한 번 접속(확인창에서 승인). **`?api=`는 `TRUSTED_BACKEND_URLS`(Render·`ai-ceo-hub.fly.dev`·localhost)만 허용** — Fly 앱 이름이 달라지면 이 목록에 추가하고 `index.html`의 `app.js?v=`를 올릴 것
 - [ ] PC: 사용자 환경변수 `CEO_HUB_URL` 설정 후 워처 재설치 — `install-agy-watcher.ps1`, `install-agy-lead-watcher.ps1`(이미 설치된 워처는 `%LOCALAPPDATA%\…\config.json`의 `hubBaseUrl`도 확인), `ceo-hub-usage-reporter.ps1` 설정 파일의 `hubBaseUrl`
 - [ ] shorts-factory 저장소 Variables: `CEO_HUB_URL` (별도 준비 PR로 워크플로가 이 값을 읽도록 함). 파이썬 스크립트는 `HUB_URL` 환경변수를 이미 사용
 

@@ -20,6 +20,13 @@
 `auth`(관리자 키·텔레그램 로그인), `system`(상태·헬스·푸시·내보내기), `chat`, `agent-inbox`, `missions`(프로젝트·작업·결재), `routines`, `outsourcing`, `settings`(팀원·설정·스킬·기억), `usage`(AI 사용량·한도 위젯).
 등록 순서는 `server.js`에 있으며, 인증 미들웨어가 가장 먼저 등록되어야 합니다.
 
+## 호스팅 · 공개 주소 · 데이터 보존
+- `src/public-url.js`: 이 서버의 공개 주소를 한 곳에서 결정(`PUBLIC_URL` > Fly `FLY_APP_NAME` > Render `RENDER_EXTERNAL_URL` > 기존 Render 주소). 서버 코드는 주소를 하드코딩하지 말고 `PUBLIC_URL`/`PUBLIC_HOST`를 쓴다.
+- `src/store.js`: `DATA_DIR` 환경변수로 db 위치 지정(Fly 영구 볼륨 `/data`). 영구 디스크에서는 로컬 `db.json`이 Gist 백업보다 최신이면 덮어쓰지 않음(`decideLocalDbKeep`, 표시 파일 `.seeded-from-gist`). Render(임시 디스크)는 항상 Gist 복원.
+- `/api/health`: `memoryMB`, `host`, `cloudBackup.keptLocal/persistentDisk`로 호스팅 상태 확인.
+- 프론트(`public/app.js`): GitHub Pages에서 붙을 백엔드는 `DEFAULT_BACKEND_URL` + `?api=`(`TRUSTED_BACKEND_URLS`만 허용).
+- 이전 절차: `docs/MIGRATION-FLY.md`, Fly 설정 `fly.toml`, 수동 배포 `.github/workflows/deploy-fly.yml`.
+
 ## 운영 방식
 모든 프로젝트는 운영 사이클 하나로 진행합니다: 팀장이 작전 계획(마일스톤 + 완료 기준)을 세우고, 작업을 배정·검수하며, 대표님 결재는 관문(방향 선택, 비용, 외부 계정, 출시)에서만 받습니다. 예전의 단계별 제안서(next_phase) 방식은 제거되었습니다.
 
