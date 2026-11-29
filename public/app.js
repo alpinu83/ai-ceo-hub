@@ -240,19 +240,32 @@ const STATUS_META = {
 };
 
 // 백엔드 서버 주소: 기본값은 Render. 호스팅을 옮기면 기본값 한 줄만 바꾸거나,
-// 새 주소로 한 번 접속(예: ...github.io/ai-ceo-hub/?api=https://ai-ceo-hub.fly.dev)하면 이 브라우저에 저장됨
+// 새 주소로 한 번 접속(예: ...github.io/ai-ceo-hub/?api=https://ai-ceo-hub.fly.dev)하면 이 브라우저에 저장됨.
+// 보안: 관리자 키(x-ceo-key)가 함께 전송되므로 아래 신뢰 목록의 주소만 허용하고, 바꿀 때는 확인을 받는다.
 const DEFAULT_BACKEND_URL = 'https://ai-ceo-hub.onrender.com';
+const TRUSTED_BACKEND_URLS = [DEFAULT_BACKEND_URL, 'https://ai-ceo-hub.fly.dev']; // 앱 이름이 바뀌면 여기에 추가
 const RENDER_BACKEND_URL = (() => {
-  const valid = (u) => /^https:\/\/[a-z0-9.-]+(:\d+)?$/i.test(String(u || '').replace(/\/+$/, ''));
+  const norm = (u) => String(u || '').trim().replace(/\/+$/, '');
+  const isTrusted = (u) => {
+    const url = norm(u);
+    if (TRUSTED_BACKEND_URLS.includes(url)) return true;
+    return /^https?:\/\/(localhost|127\.0\.0\.1)(:\d{2,5})?$/i.test(url); // 로컬 개발 서버
+  };
   try {
     const fromQuery = new URLSearchParams(window.location.search).get('api');
     if (fromQuery === 'reset') {
       localStorage.removeItem('ceoBackendUrl');
-    } else if (valid(fromQuery)) {
-      localStorage.setItem('ceoBackendUrl', fromQuery.replace(/\/+$/, ''));
+    } else if (fromQuery) {
+      const next = norm(fromQuery);
+      if (!isTrusted(next)) {
+        console.warn('[CEO Office] 신뢰 목록에 없는 서버 주소라 무시합니다:', next);
+      } else if (next !== localStorage.getItem('ceoBackendUrl') && window.confirm(`서버 주소를 다음으로 바꿀까요?\n${next}`)) {
+        localStorage.setItem('ceoBackendUrl', next);
+      }
     }
     const saved = localStorage.getItem('ceoBackendUrl');
-    if (valid(saved)) return saved.replace(/\/+$/, '');
+    if (saved && isTrusted(saved)) return norm(saved);
+    if (saved) localStorage.removeItem('ceoBackendUrl'); // 신뢰 목록 밖 값은 제거
   } catch {
     // localStorage unavailable
   }
