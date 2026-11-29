@@ -9,7 +9,10 @@ jobs:
   ping:
     runs-on: ubuntu-latest
     steps:
-      - name: Ping Render /api/health
+      - name: Ping CEO Hub /api/health
+        env:
+          # 호스팅을 옮기면 저장소 Settings > Variables에 CEO_HUB_URL만 바꾸면 됨
+          CEO_HUB_URL: ${{ vars.CEO_HUB_URL }}
         run: |
-          curl -fsS -m 60 https://ai-ceo-hub.onrender.com/api/health
+          curl -fsS -m 60 "${CEO_HUB_URL:-https://ai-ceo-hub.onrender.com}/api/health"
           echo ""
