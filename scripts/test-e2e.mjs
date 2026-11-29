@@ -668,6 +668,17 @@ async function runTests() {
     const claim = await (await fetch(`${BASE}/api/shorts/hook/claim`, { method: 'POST', headers: SH, body: '{}' })).json();
     assert.equal(claim.jobs.length, 1, 'approved script becomes a render job');
     assert.equal(claim.jobs[0].script.scenes.length, 3, 'scenes parsed from the JSON block');
+    // 대본 v2 형식: 훅·장면 라벨·출처·강조어·숫자 카드가 제작기까지 보존되고, 이상한 값은 버림
+    const { parseShortsScript: parseV2 } = await import('../src/hub/shorts.js');
+    const v2 = parseV2('대본\n```json\n{"title":"지지율 41% 정리","hook":"지지율 41%, 진짜 오른 걸까? #Shorts","scenes":[{"text":"지지율이 41%로 올랐다는 기사가 나왔습니다.","keywords":"seoul news","emphasis":["41%"]},{"text":"긍정 평가는 41%였습니다.","label":"fact","source":"연합뉴스","visual":{"type":"stat","value":"41%","label":"긍정 평가"},"keywords":"survey"},{"text":"1%p는 오차 범위 안입니다.","label":"의견","visual":{"type":"video","value":"x"},"keywords":"crowd"}],"sources":["https://example.com/a"],"hashtags":["#정치"]}\n```');
+    assert.equal(v2.hook, '지지율 41%, 진짜 오른 걸까?', 'hook is kept without hashtags');
+    assert.deepEqual(v2.scenes[0].emphasis, ['41%'], 'emphasis words are kept');
+    assert.equal(v2.scenes[1].label, 'fact', 'fact label is kept');
+    assert.equal(v2.scenes[1].source, '연합뉴스', 'scene source is kept');
+    assert.deepEqual(v2.scenes[1].visual, { type: 'stat', value: '41%', label: '긍정 평가' }, 'stat card is kept');
+    assert.equal(v2.scenes[2].label, 'opinion', 'Korean opinion label is normalized');
+    assert.equal(v2.scenes[2].visual, undefined, 'unknown visual types are dropped');
+    assert.equal(claim.jobs[0].script.hook, undefined, 'old-format scripts still work without a hook');
     const claimAgain = await (await fetch(`${BASE}/api/shorts/hook/claim`, { method: 'POST', headers: SH, body: '{}' })).json();
     assert.equal(claimAgain.jobs.length, 0, 'a claimed job is not handed out twice');
     const done = await (await fetch(`${BASE}/api/shorts/hook/jobs/${claim.jobs[0].id}/result`, { method: 'POST', headers: SH, body: JSON.stringify({ ok: true, videoId: 'abc123', privacy: 'private' }) })).json();
