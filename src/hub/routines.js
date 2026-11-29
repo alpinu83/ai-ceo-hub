@@ -1,5 +1,6 @@
 // hub/routines.js: server.js에서 분리 (공유 로직)
 import { leadDeskTick } from './lead-desk-bridge.js';
+import { PUBLIC_URL } from '../public-url.js';
 import { maybeSendInboxDigest } from './ceo-inbox.js';
 import { appendLog, flushCloudBackup, getCloudPersistenceStatus, loadDb, saveDb, uid } from '../store.js';
 import { buildDailyBriefing, buildDefaultRoutines, dueSlotKeys, kstParts, normalizeDays, normalizeTimes, runOpsCheck } from '../operations.js';
@@ -21,7 +22,7 @@ import { runSystemAudit } from './system-audit.js';
 // ================================================================
 // 회사 운영 엔진: 루틴(정기) 업무 · 정기 점검 · 자동 복구(워치독) · 일일 마감 보고
 // ================================================================
-export const OPS_SELF_URL = process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || 'https://ai-ceo-hub.onrender.com';
+export const OPS_SELF_URL = PUBLIC_URL;
 
 export const INTERNAL_AI_PROVIDERS = new Set(['exaone', 'gemini', 'groq', 'openrouter']);
 
