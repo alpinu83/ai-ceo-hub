@@ -56,7 +56,7 @@ function Resolve-AgyCliPath {
 
 function Load-Config {
   $defaults = [PSCustomObject]@{
-    hubBaseUrl = 'https://ai-ceo-hub.onrender.com'
+    hubBaseUrl = $(if ($env:CEO_HUB_URL) { $env:CEO_HUB_URL } else { 'https://ai-ceo-hub.onrender.com' })
     worker     = 'antigravity'
     workDir    = (Join-Path $env:USERPROFILE 'ceo-hub-work')
     agyCliPath = ''

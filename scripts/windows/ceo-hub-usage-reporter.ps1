@@ -72,7 +72,7 @@ function Write-Log([string]$Message) {
 
 function Load-Config {
   $cfg = [PSCustomObject]@{
-    hubBaseUrl          = 'https://ai-ceo-hub.onrender.com'
+    hubBaseUrl          = $(if ($env:CEO_HUB_URL) { $env:CEO_HUB_URL } else { 'https://ai-ceo-hub.onrender.com' })
     claudeTokenBudget5h = 0
     claudeLogDirs       = @()
     asideTaskLogDir     = $AsideTaskDir

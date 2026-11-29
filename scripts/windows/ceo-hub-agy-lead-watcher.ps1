@@ -54,7 +54,7 @@ function Resolve-AgyCliPath {
 
 function Load-Config {
   $defaults = [PSCustomObject]@{
-    hubBaseUrl = 'https://ai-ceo-hub.onrender.com'
+    hubBaseUrl = $(if ($env:CEO_HUB_URL) { $env:CEO_HUB_URL } else { 'https://ai-ceo-hub.onrender.com' })
     worker     = 'agy_lead'
     agyCliPath = ''
     leadModel  = 'gemini-4-hydrogen'

@@ -8,7 +8,7 @@
   - Supports -CheckOnce to run a 1-shot connectivity/status check without reinstalling
 #>
 param(
-  [string]$HubBaseUrl = 'https://ai-ceo-hub.onrender.com',
+  [string]$HubBaseUrl = $(if ($env:CEO_HUB_URL) { $env:CEO_HUB_URL } else { 'https://ai-ceo-hub.onrender.com' }),
   [string]$LeadModel = '',
   [switch]$CheckOnce,
   [switch]$UpdateOnly

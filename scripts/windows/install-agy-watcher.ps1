@@ -11,7 +11,7 @@
     7) Restarts running watcher cleanly, runs a live 1-shot connectivity check, and launches the background watcher
 #>
 param(
-  [string]$HubBaseUrl = 'https://ai-ceo-hub.onrender.com',
+  [string]$HubBaseUrl = $(if ($env:CEO_HUB_URL) { $env:CEO_HUB_URL } else { 'https://ai-ceo-hub.onrender.com' }),
   [string]$WorkDir = (Join-Path $env:USERPROFILE 'ceo-hub-work'),
   [switch]$UpdateOnly
 )
