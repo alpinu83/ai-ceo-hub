@@ -1804,6 +1804,75 @@ async function runTests() {
       assert.ok(String(vendorRes.headers.get('cache-control') || '').includes('max-age='), 'vendor bundle must set long-term Cache-Control');
     }
 
+    // 24. Cloud Backup (Gist) Deduplication, Burst Coalescing, and HTTP 403/429 Backoff
+    {
+      const storeMod = await import('../src/store.js');
+      assert.equal(storeMod.parseGistRetryMs('45', 0), 45000, 'Retry-After seconds header is respected');
+      assert.equal(storeMod.parseGistRetryMs('9999', 0), 600000, 'Retry-After is capped at 10 minutes');
+      assert.equal(storeMod.parseGistRetryMs(null, 0), 60000, 'backoff step 0 defaults to 60s');
+      assert.equal(storeMod.parseGistRetryMs(null, 1), 120000, 'backoff step 1 doubles to 120s');
+      assert.equal(storeMod.parseGistRetryMs(null, 4), 600000, 'backoff step 4 caps at 600s');
+
+      const origFetch = globalThis.fetch;
+      const origToken = process.env.GITHUB_GIST_TOKEN;
+      const origGistId = process.env.GITHUB_GIST_ID;
+      let patchCount = 0;
+      let nextPatchStatus = 200;
+      try {
+        process.env.GITHUB_GIST_TOKEN = 'test-fake-gist-token';
+        process.env.GITHUB_GIST_ID = 'gist_test_123456';
+        globalThis.fetch = async (url, init = {}) => {
+          const u = String(url);
+          if (u.startsWith('https://api.github.com/gists')) {
+            if (init.method === 'PATCH') {
+              patchCount += 1;
+              if (nextPatchStatus === 403) {
+                return new Response('secondary rate limit', { status: 403, headers: { 'retry-after': '45' } });
+              }
+              return new Response(JSON.stringify({ id: 'gist_test_123456' }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+            }
+            if (u.includes('/gists?')) {
+              return new Response(JSON.stringify([]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+            }
+            return new Response(JSON.stringify({ id: 'gist_test_123456', files: {} }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+          }
+          return origFetch(url, init);
+        };
+
+        await storeMod.initCloudPersistence();
+        const sampleA = { missions: [{ id: 'm1', title: 'A' }], tasks: [] };
+        const sampleB = { missions: [{ id: 'm1', title: 'B' }], tasks: [] };
+        const sampleC = { missions: [{ id: 'm1', title: 'C' }], tasks: [] };
+
+        // 1st flush -> executes PATCH
+        assert.equal(await storeMod.flushCloudBackup(sampleA, { force: true }), true, 'initial Gist flush succeeds');
+        assert.equal(patchCount, 1, 'initial flush calls PATCH once');
+
+        // Identical payload -> deduplicated (0 extra PATCH)
+        assert.equal(await storeMod.flushCloudBackup(sampleA, { force: true }), true, 'unchanged flush returns true');
+        assert.equal(patchCount, 1, 'unchanged payload must not trigger duplicate PATCH');
+
+        // Different payload within 15s min interval -> coalesced into timer (0 immediate burst PATCH)
+        assert.equal(await storeMod.flushCloudBackup(sampleB), true, 'burst flush is coalesced cleanly');
+        assert.equal(patchCount, 1, 'burst flush within 15s must coalesce instead of hammering GitHub');
+
+        // Forced flush hitting HTTP 403 -> enters cooldown & blocks immediate retry
+        nextPatchStatus = 403;
+        assert.equal(await storeMod.flushCloudBackup(sampleB, { force: true }), false, '403 returns false');
+        assert.equal(patchCount, 2, 'forced flush attempted PATCH');
+        assert.ok(String(storeMod.getCloudPersistenceStatus().error || '').includes('45초 후 자동 재시도'), '403 records Retry-After cooldown status');
+
+        assert.equal(await storeMod.flushCloudBackup(sampleC, { force: true }), false, 'flush during 403 cooldown is deferred');
+        assert.equal(patchCount, 2, 'must not call GitHub PATCH again while in 403 cooldown');
+      } finally {
+        globalThis.fetch = origFetch;
+        if (origToken === undefined) delete process.env.GITHUB_GIST_TOKEN;
+        else process.env.GITHUB_GIST_TOKEN = origToken;
+        if (origGistId === undefined) delete process.env.GITHUB_GIST_ID;
+        else process.env.GITHUB_GIST_ID = origGistId;
+      }
+    }
+
     // Clean reset after tests
     await fetch(`${BASE}/api/reset`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: 'RESET-ALL-DATA' }) });
     console.log('✅ All AI CEO Hub E2E tests (REST + Continuous Project Loop + Team Lead Chat + Official MCP SDK + Async Pickle HTTPS Inbox + Heartbeat + Cascade Delete + Web Push + Telegram) passed!');

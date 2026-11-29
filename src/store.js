@@ -633,12 +633,27 @@ export function applyInferredMissionBindings(mission) {
 }
 
 let gistSyncTimer = null;
+let gistSyncInFlight = false;
+let pendingGistSerialized = null;
+let lastGistSyncedHash = '';
+let lastGistPatchAt = 0;
+let gistBlockedUntil = 0;
+let gistBackoffStep = 0;
 let activeGistId = '';
 let cachedBackupKey = null;
 let cloudBackupState = { enabled: false, restored: false, encrypted: true, purgedLegacyCount: 0, gistId: '', lastSyncAt: null, error: '' };
 const GIST_ENC_FILENAME = 'ceo-office-db.enc.json';
 const LEGACY_GIST_FILENAME = 'ceo-office-db.json';
 const GIST_DESCRIPTION = 'CEO Office (ai-ceo-hub) Encrypted Cloud Backup';
+const GIST_DEBOUNCE_MS = 20000;
+const GIST_MIN_INTERVAL_MS = 15000;
+const GIST_MAX_BACKOFF_MS = 600000;
+
+export function parseGistRetryMs(retryAfterHeader, backoffStep = 0) {
+  const sec = Number(retryAfterHeader);
+  if (Number.isFinite(sec) && sec > 0) return Math.min(GIST_MAX_BACKOFF_MS, Math.ceil(sec * 1000));
+  return Math.min(GIST_MAX_BACKOFF_MS, 60000 * 2 ** Math.min(4, Math.max(0, Number(backoffStep) || 0)));
+}
 
 function getGistHeaders() {
   return {
@@ -935,8 +950,28 @@ export async function initCloudPersistence() {
   }
 }
 
+function sha256Hex(str) {
+  return crypto.createHash('sha256').update(String(str || '')).digest('hex');
+}
+
 async function patchGistContent(plainSerialized) {
   if (!isGistTokenSet() || !activeGistId) return false;
+  const hash = sha256Hex(plainSerialized);
+  if (hash === lastGistSyncedHash) {
+    if (pendingGistSerialized && sha256Hex(pendingGistSerialized) === hash) pendingGistSerialized = null;
+    return true;
+  }
+  const now = Date.now();
+  if (gistBlockedUntil > now) {
+    scheduleGistBackup(plainSerialized, gistBlockedUntil - now + 200);
+    return false;
+  }
+  if (gistSyncInFlight) {
+    pendingGistSerialized = plainSerialized;
+    return false;
+  }
+  gistSyncInFlight = true;
+  lastGistPatchAt = now;
   try {
     const encryptedContent = encryptBackupPayload(plainSerialized);
     const res = await fetch(`https://api.github.com/gists/${encodeURIComponent(activeGistId)}`, {
@@ -949,24 +984,48 @@ async function patchGistContent(plainSerialized) {
       })
     });
     if (res.ok) {
+      lastGistSyncedHash = hash;
+      gistBackoffStep = 0;
+      gistBlockedUntil = 0;
       cloudBackupState.lastSyncAt = new Date().toISOString();
       cloudBackupState.error = '';
       return true;
+    }
+    if (res.status === 403 || res.status === 429) {
+      const waitMs = parseGistRetryMs(res.headers.get('retry-after'), gistBackoffStep);
+      gistBackoffStep += 1;
+      gistBlockedUntil = Date.now() + waitMs;
+      cloudBackupState.error = `Gist sync HTTP ${res.status} (${Math.ceil(waitMs / 1000)}초 후 자동 재시도)`;
+      pendingGistSerialized = plainSerialized;
+      scheduleGistBackup(plainSerialized, waitMs + 200);
+      return false;
     }
     cloudBackupState.error = `Gist sync HTTP ${res.status}`;
     return false;
   } catch (err) {
     cloudBackupState.error = err.message;
     return false;
+  } finally {
+    gistSyncInFlight = false;
+    if (pendingGistSerialized && sha256Hex(pendingGistSerialized) !== lastGistSyncedHash && !gistSyncTimer) {
+      const wait = Math.max(GIST_MIN_INTERVAL_MS, gistBlockedUntil - Date.now() + 200);
+      scheduleGistBackup(pendingGistSerialized, wait);
+    }
   }
 }
 
-function scheduleGistBackup(serialized) {
+function scheduleGistBackup(serialized, delayMs = GIST_DEBOUNCE_MS) {
   if (!isGistTokenSet() || !activeGistId) return;
+  pendingGistSerialized = serialized;
   if (gistSyncTimer) clearTimeout(gistSyncTimer);
+  const wait = Math.max(1000, Number(delayMs) || GIST_DEBOUNCE_MS, gistBlockedUntil - Date.now() + 200);
   gistSyncTimer = setTimeout(() => {
-    patchGistContent(serialized);
-  }, 1000);
+    gistSyncTimer = null;
+    const snap = pendingGistSerialized;
+    pendingGistSerialized = null;
+    if (snap) patchGistContent(snap);
+  }, wait);
+  gistSyncTimer.unref?.();
 }
 
 /** 백업 Gist의 이전 버전 목록 (관리자 복구용) */
@@ -1005,17 +1064,29 @@ export async function restoreBackupRevision(version, { dryRun = false } = {}) {
   dbCache = null; // 다음 읽기에서 마이그레이션 포함해 다시 로드
   const fresh = loadDb();
   saveDb(fresh);
-  await flushCloudBackup(fresh);
+  await flushCloudBackup(fresh, { force: true });
   return summary;
 }
 
-export async function flushCloudBackup(db) {
+export async function flushCloudBackup(db, { force = false } = {}) {
   if (!isGistTokenSet() || !activeGistId) return false;
+  const serialized = JSON.stringify(db || loadDb(), null, 2);
+  if (sha256Hex(serialized) === lastGistSyncedHash) return true;
+  const now = Date.now();
+  if (gistBlockedUntil > now) {
+    scheduleGistBackup(serialized, gistBlockedUntil - now + 200);
+    return false;
+  }
+  const sinceLast = now - lastGistPatchAt;
+  if (!force && lastGistPatchAt > 0 && sinceLast < GIST_MIN_INTERVAL_MS) {
+    scheduleGistBackup(serialized, GIST_MIN_INTERVAL_MS - sinceLast);
+    return true;
+  }
   if (gistSyncTimer) {
     clearTimeout(gistSyncTimer);
     gistSyncTimer = null;
   }
-  const serialized = JSON.stringify(db || loadDb(), null, 2);
+  pendingGistSerialized = null;
   return patchGistContent(serialized);
 }
 
