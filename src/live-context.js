@@ -1,4 +1,5 @@
 import { buildAnalyticsContext, getGoogleDataConfig } from './google-data.js';
+import { PUBLIC_URL } from './public-url.js';
 
 const CACHE_TTL_MS = 2 * 60 * 1000;
 const siteCache = new Map();
@@ -69,7 +70,7 @@ export async function inspectLiveSite(siteUrl) {
   try {
     const res = await fetch(cleanUrl, {
       headers: {
-        'User-Agent': 'CEO-Office-SiteInspector/1.0 (+https://ai-ceo-hub.onrender.com)',
+        'User-Agent': `CEO-Office-SiteInspector/1.0 (+${PUBLIC_URL})`,
         Accept: 'text/html,application/xhtml+xml'
       },
       redirect: 'follow',

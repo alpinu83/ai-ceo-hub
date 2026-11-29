@@ -1,4 +1,5 @@
 import './ai-guard.js';
+import { PUBLIC_URL } from './public-url.js';
 import { generateText, generateObject } from 'ai';
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { createAnthropic } from '@ai-sdk/anthropic';
@@ -194,7 +195,7 @@ export function resolveLanguageModel(agent, settings) {
         baseURL: orCfg.baseUrl || 'https://openrouter.ai/api/v1',
         apiKey: orCfg.apiKey.trim(),
         compatibility: 'compatible',
-        headers: { 'HTTP-Referer': 'https://ai-ceo-hub.onrender.com', 'X-Title': 'CEO Office' },
+        headers: { 'HTTP-Referer': PUBLIC_URL, 'X-Title': 'CEO Office' },
         fetch: createOpenAiModelFallbackFetch(['openrouter/free'])
       });
       return { model: client('openrouter/free'), label: 'openrouter:openrouter/free' };
@@ -210,7 +211,7 @@ export function resolveLanguageModel(agent, settings) {
         apiKey: orCfg.apiKey.trim(),
         compatibility: 'compatible',
         headers: {
-          'HTTP-Referer': 'https://ai-ceo-hub.onrender.com',
+          'HTTP-Referer': PUBLIC_URL,
           'X-Title': 'CEO Office'
         },
         fetch: createOpenAiModelFallbackFetch(['nvidia/nemotron-3.5-super-vl:free', 'openrouter/free'])
@@ -477,7 +478,7 @@ export async function testProviderConnection(providerKey, settings) {
       apiKey: p.apiKey.trim(),
       compatibility: 'compatible',
       headers: {
-        'HTTP-Referer': 'https://ai-ceo-hub.onrender.com',
+        'HTTP-Referer': PUBLIC_URL,
         'X-Title': 'CEO Office'
       }
     });
@@ -801,7 +802,7 @@ export function resolveLiveBackendModel(settings) {
       apiKey: orCfg.apiKey.trim(),
       compatibility: 'compatible',
       headers: {
-        'HTTP-Referer': 'https://ai-ceo-hub.onrender.com',
+        'HTTP-Referer': PUBLIC_URL,
         'X-Title': 'CEO Office'
       }
     });
@@ -1976,7 +1977,7 @@ function reviewerCandidates(settings, authorLabel = '') {
       baseURL: p.openrouter.baseUrl || 'https://openrouter.ai/api/v1',
       apiKey: p.openrouter.apiKey.trim(),
       compatibility: 'compatible',
-      headers: { 'HTTP-Referer': 'https://ai-ceo-hub.onrender.com', 'X-Title': 'CEO Office' },
+      headers: { 'HTTP-Referer': PUBLIC_URL, 'X-Title': 'CEO Office' },
       fetch: createOpenAiModelFallbackFetch(['openrouter/free'])
     });
     const name = p.openrouter.model || 'openrouter/free';

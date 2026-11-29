@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { PUBLIC_URL } from './public-url.js';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
@@ -7,7 +8,8 @@ import { computeSubscriptionUsage } from './subscription-usage.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const DATA_DIR = path.join(__dirname, '..', 'data');
+// DATA_DIR: Fly.io 영구 볼륨(/data) 등 외부 디스크를 쓰려면 환경변수로 지정
+const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
 const DB_PATH = path.join(DATA_DIR, 'db.json');
 
 export function uid(prefix = 'id') {
@@ -628,7 +630,7 @@ export function applyInferredMissionBindings(mission) {
   ) {
     mission.githubRepo = 'alpinu83/ai-ceo-hub';
     mission.githubBranch = mission.githubBranch || 'main';
-    mission.siteUrl = mission.siteUrl || 'https://ai-ceo-hub.onrender.com';
+    mission.siteUrl = mission.siteUrl || PUBLIC_URL;
   }
   return mission;
 }

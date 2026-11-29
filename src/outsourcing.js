@@ -12,6 +12,7 @@
  * - 그 밖의 AI: 웹 화면에서 요청서 복사 → 결과 붙여넣기
  */
 import { loadDb, saveDb, appendLog } from './store.js';
+import { PUBLIC_URL } from './public-url.js';
 import { buildCompanyContext } from './lead-engine.js';
 
 export const OUTSOURCE_WORKER_LABELS = {
@@ -295,7 +296,7 @@ export function describeRolesLine(settings, date = new Date()) {
 }
 
 export function publicBaseUrl() {
-  return String(process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || 'https://ai-ceo-hub.onrender.com').replace(/\/$/, '');
+  return PUBLIC_URL;
 }
 
 // 로그인이 필요한 외부 계정·콘솔 작업: 무료 API 팀원은 실제로 할 수 없음
