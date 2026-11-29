@@ -729,6 +729,8 @@ export function getCloudPersistenceStatus() {
   return {
     enabled: cloudBackupState.enabled,
     restored: cloudBackupState.restored,
+    keptLocal: Boolean(cloudBackupState.keptLocal),
+    persistentDisk: Boolean(cloudBackupState.persistentDisk),
     encrypted: true,
     purgedLegacyCount: cloudBackupState.purgedLegacyCount || 0,
     gistId: activeGistId ? `${activeGistId.slice(0, 6)}…${activeGistId.slice(-4)}` : '',
@@ -743,6 +745,43 @@ export function getCloudPersistenceStatus() {
  * - Automatically detects & permanently DELETES any legacy plaintext ceo-office-db.json Gists
  *   (wiping their revision history too) and rotates exposed Web Push VAPID keys.
  */
+// ---- 영구 디스크(Fly.io 볼륨 등) 롤백 방지 ----
+// 영구 디스크에서는 로컬 db.json이 Gist 백업(최대 10분 전)보다 최신일 수 있다.
+// 이 볼륨이 이미 한 번 Gist로 채워져 운영 중이었다는 표시(.seeded-from-gist)가 있고,
+// 로컬 db.json이 유효하며 Gist 갱신 시각보다 최신이면 로컬을 유지한다.
+// Render처럼 DATA_DIR을 지정하지 않은(임시 디스크) 환경에서는 기존과 똑같이 항상 Gist에서 복원한다.
+const PERSISTENT_DISK = Boolean(process.env.DATA_DIR) || process.env.PERSISTENT_DISK === 'true';
+const SEED_MARKER_PATH = path.join(DATA_DIR, '.seeded-from-gist');
+
+function markVolumeSeeded() {
+  if (!PERSISTENT_DISK) return;
+  try {
+    if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(SEED_MARKER_PATH, new Date().toISOString(), 'utf8');
+  } catch {
+    // non-fatal
+  }
+}
+
+/** 로컬 db.json을 Gist 백업 대신 유지해야 하면 { keep: true, local, reason } */
+export function decideLocalDbKeep({ persistentDisk, markerExists, localRaw, localMtimeMs, gistUpdatedAt }) {
+  if (!persistentDisk) return { keep: false, reason: '임시 디스크 — 항상 Gist 복원' };
+  if (!markerExists) return { keep: false, reason: '이 볼륨은 아직 Gist로 채워진 적 없음(첫 부팅)' };
+  if (!localRaw) return { keep: false, reason: '로컬 db.json 없음' };
+  let local = null;
+  try {
+    local = JSON.parse(localRaw);
+  } catch {
+    return { keep: false, reason: '로컬 db.json 손상' };
+  }
+  if (!local || !local.settings || !Array.isArray(local.agents) || !Array.isArray(local.missions)) {
+    return { keep: false, reason: '로컬 db.json 구조가 유효하지 않음' };
+  }
+  const gistMs = gistUpdatedAt ? Date.parse(gistUpdatedAt) : 0;
+  if (gistMs && !(Number(localMtimeMs) > gistMs)) return { keep: false, reason: 'Gist 백업이 더 최신' };
+  return { keep: true, local, reason: gistMs ? '로컬 db.json이 Gist 백업보다 최신' : 'Gist 갱신 시각 확인 불가 — 로컬 유지' };
+}
+
 export async function initCloudPersistence() {
   if (!isGistTokenSet()) {
     cloudBackupState = { enabled: false, restored: false, encrypted: true, purgedLegacyCount: 0, gistId: '', lastSyncAt: null, error: '' };
@@ -775,12 +814,14 @@ export async function initCloudPersistence() {
 
     let restoredDb = null;
     let migratedFromPlaintext = false;
+    let encGistUpdatedAt = '';
 
     // 2) Prefer restoring from encrypted private Gist
     if (encGist?.id) {
       const res = await fetch(`https://api.github.com/gists/${encodeURIComponent(encGist.id)}`, { headers });
       if (res.ok) {
         const fullGist = await res.json();
+        encGistUpdatedAt = fullGist?.updated_at || encGist.updated_at || '';
         const raw = await readGistFileContent(fullGist?.files?.[GIST_ENC_FILENAME], headers);
         if (raw) {
           try {
@@ -835,6 +876,41 @@ export async function initCloudPersistence() {
       }
     }
     cloudBackupState.purgedLegacyCount = purgedCount;
+
+    // 4.5) 영구 디스크 롤백 방지: 운영 중이던 볼륨의 로컬 db.json이 더 최신이면 덮어쓰지 않고 그대로 사용
+    let keptLocal = false;
+    if (restoredDb && !migratedFromPlaintext && activeGistId) {
+      let localRaw = '';
+      let localMtimeMs = 0;
+      try {
+        if (fs.existsSync(DB_PATH)) {
+          localRaw = fs.readFileSync(DB_PATH, 'utf8');
+          localMtimeMs = fs.statSync(DB_PATH).mtimeMs;
+        }
+      } catch {
+        localRaw = '';
+      }
+      const decision = decideLocalDbKeep({
+        persistentDisk: PERSISTENT_DISK,
+        markerExists: fs.existsSync(SEED_MARKER_PATH),
+        localRaw,
+        localMtimeMs,
+        gistUpdatedAt: encGistUpdatedAt
+      });
+      if (decision.keep) {
+        keptLocal = true;
+        restoredDb = null; // 로컬 유지 — Gist는 같은 ID로 계속 백업
+        dbCache = null;
+        console.log(`💾 영구 디스크의 db.json 유지 (${decision.reason}) → Gist(${activeGistId})를 로컬 기준으로 갱신`);
+        try {
+          await patchGistContent(localRaw);
+        } catch {
+          // 다음 정기 백업에서 다시 시도
+        }
+      } else if (PERSISTENT_DISK) {
+        console.log(`☁️ Gist 백업으로 복원 (${decision.reason})`);
+      }
+    }
 
     // 5) Apply restored DB + rotate exposed Web Push VAPID keys if migrated from plaintext
     if (restoredDb) {
@@ -924,12 +1000,15 @@ export async function initCloudPersistence() {
         cloudBackupState = {
           enabled: true,
           restored: Boolean(restoredDb),
+          keptLocal: false,
+          persistentDisk: PERSISTENT_DISK,
           encrypted: true,
           purgedLegacyCount: purgedCount,
           gistId: activeGistId,
           lastSyncAt: new Date().toISOString(),
           error: ''
         };
+        markVolumeSeeded();
         console.log(`🔒 Created new AES-256-GCM encrypted secret Gist (${activeGistId})`);
         return cloudBackupState;
       }
@@ -940,12 +1019,15 @@ export async function initCloudPersistence() {
     cloudBackupState = {
       enabled: true,
       restored: Boolean(restoredDb),
+      keptLocal,
+      persistentDisk: PERSISTENT_DISK,
       encrypted: true,
       purgedLegacyCount: purgedCount,
       gistId: activeGistId,
       lastSyncAt: new Date().toISOString(),
       error: ''
     };
+    markVolumeSeeded();
     console.log(`🔒 Encrypted GitHub Gist backup ready (${activeGistId})`);
     return cloudBackupState;
   } catch (err) {
