@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import { getRequestListener } from '@hono/node-server';
 import { handleOfficialMcpHttp } from './src/mcp.js';
 import http from 'node:http';
-import { initCloudPersistence, loadDb, saveDb } from './src/store.js';
+import { flushPendingBackupNow, initCloudPersistence, loadDb, saveDb } from './src/store.js';
 import path from 'node:path';
 import { setCompanyContextProvider } from './src/orchestrator.js';
 import { setTelegramDeferHandler, syncTelegramPolling } from './src/telegram.js';
@@ -178,3 +178,20 @@ initCloudPersistence()
       console.log(`AI CEO Hub v2 (Hono + Official MCP SDK + Vercel AI SDK + Gemini 4 Hydrogen + Groq + OpenRouter + LG K-EXAONE 2.5 + Telegram Bot) listening on http://localhost:${PORT}`);
     });
   });
+
+// Render 배포·재시작 시: 10분 간격으로 모아 둔 백업을 잃지 않게 종료 직전에 즉시 올림
+let shuttingDown = false;
+for (const sig of ['SIGTERM', 'SIGINT']) {
+  process.on(sig, () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    const done = () => process.exit(0);
+    const timer = setTimeout(done, 8000);
+    flushPendingBackupNow()
+      .catch(() => {})
+      .finally(() => {
+        clearTimeout(timer);
+        done();
+      });
+  });
+}
