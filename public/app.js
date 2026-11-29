@@ -239,7 +239,25 @@ const STATUS_META = {
   blocked: { label: '대표님 확인 필요', cls: 'badge-amber' }
 };
 
-const RENDER_BACKEND_URL = 'https://ai-ceo-hub.onrender.com';
+// 백엔드 서버 주소: 기본값은 Render. 호스팅을 옮기면 기본값 한 줄만 바꾸거나,
+// 새 주소로 한 번 접속(예: ...github.io/ai-ceo-hub/?api=https://ai-ceo-hub.fly.dev)하면 이 브라우저에 저장됨
+const DEFAULT_BACKEND_URL = 'https://ai-ceo-hub.onrender.com';
+const RENDER_BACKEND_URL = (() => {
+  const valid = (u) => /^https:\/\/[a-z0-9.-]+(:\d+)?$/i.test(String(u || '').replace(/\/+$/, ''));
+  try {
+    const fromQuery = new URLSearchParams(window.location.search).get('api');
+    if (fromQuery === 'reset') {
+      localStorage.removeItem('ceoBackendUrl');
+    } else if (valid(fromQuery)) {
+      localStorage.setItem('ceoBackendUrl', fromQuery.replace(/\/+$/, ''));
+    }
+    const saved = localStorage.getItem('ceoBackendUrl');
+    if (valid(saved)) return saved.replace(/\/+$/, '');
+  } catch {
+    // localStorage unavailable
+  }
+  return DEFAULT_BACKEND_URL;
+})();
 
 let state = null;
 let currentView = 'command';
@@ -463,7 +481,7 @@ async function detectRuntime() {
       apiBase = RENDER_BACKEND_URL;
       return;
     }
-    if (i === 0) toast('Render 서버 연결 중…');
+    if (i === 0) toast('서버 연결 중…');
   }
 
   runtimeMode = 'standalone';
