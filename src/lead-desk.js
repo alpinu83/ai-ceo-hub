@@ -138,6 +138,16 @@ export function extractJson(text) {
 function prune(db) {
   const list = jobs(db);
   const now = Date.now();
+  // 끝난 판단은 자료 원문을 지워 백업 크기를 줄임 (요약 필드만 남김)
+  for (const j of list) {
+    if (['open', 'claimed', 'done'].includes(j.status)) continue;
+    if (j.prompt || j.system || j.format || j.result) {
+      delete j.prompt;
+      delete j.system;
+      delete j.format;
+      delete j.result;
+    }
+  }
   db.leadJobs = list.filter((j) => ['open', 'claimed'].includes(j.status) || now - Date.parse(j.updatedAt || j.createdAt) < KEEP_MS).slice(0, MAX_JOBS);
 }
 
@@ -190,6 +200,7 @@ export function askLeadDesk({ key, purpose, system, prompt, schema, refs = {} })
     if (parsed.success) {
       job.status = 'used';
       job.updatedAt = new Date().toISOString();
+      prune(db);
       saveDb(db);
       return { object: parsed.data, label: `${job.claimedBy || job.worker}:lead-desk` };
     }

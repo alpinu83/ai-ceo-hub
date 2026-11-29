@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { computeSubscriptionUsage } from './subscription-usage.js';
 
@@ -645,8 +646,9 @@ let cloudBackupState = { enabled: false, restored: false, encrypted: true, purge
 const GIST_ENC_FILENAME = 'ceo-office-db.enc.json';
 const LEGACY_GIST_FILENAME = 'ceo-office-db.json';
 const GIST_DESCRIPTION = 'CEO Office (ai-ceo-hub) Encrypted Cloud Backup';
-const GIST_DEBOUNCE_MS = 20000;
-const GIST_MIN_INTERVAL_MS = 15000;
+// Render 무료 전송량(월 5GB) 보호: 백업은 압축해서 10분에 한 번 이하로만 올림 (서버 종료 시에는 즉시)
+const GIST_DEBOUNCE_MS = Math.max(15000, Number(process.env.GIST_DEBOUNCE_MS) || 180000);
+const GIST_MIN_INTERVAL_MS = Math.max(15000, Number(process.env.GIST_MIN_INTERVAL_MS) || 600000);
 const GIST_MAX_BACKOFF_MS = 600000;
 
 export function parseGistRetryMs(retryAfterHeader, backoffStep = 0) {
@@ -681,24 +683,23 @@ export function encryptBackupPayload(plainJson) {
   if (!key) throw new Error('Backup encryption key unavailable');
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
-  const enc = Buffer.concat([cipher.update(String(plainJson), 'utf8'), cipher.final()]);
+  // v2: gzip 압축 후 암호화 (전송량 약 1/5~1/10)
+  const packed = zlib.gzipSync(Buffer.from(String(plainJson), 'utf8'), { level: 9 });
+  const enc = Buffer.concat([cipher.update(packed), cipher.final()]);
   const tag = cipher.getAuthTag();
-  return JSON.stringify(
-    {
-      format: 'ai-ceo-hub-enc-v1',
-      alg: 'aes-256-gcm',
-      iv: iv.toString('base64'),
-      tag: tag.toString('base64'),
-      ciphertext: enc.toString('base64')
-    },
-    null,
-    2
-  );
+  return JSON.stringify({
+    format: 'ai-ceo-hub-enc-v2',
+    alg: 'aes-256-gcm',
+    compression: 'gzip',
+    iv: iv.toString('base64'),
+    tag: tag.toString('base64'),
+    ciphertext: enc.toString('base64')
+  });
 }
 
 export function decryptBackupPayload(rawText) {
   const env = JSON.parse(rawText);
-  if (env?.format !== 'ai-ceo-hub-enc-v1' || !env.iv || !env.tag || !env.ciphertext) {
+  if (!['ai-ceo-hub-enc-v1', 'ai-ceo-hub-enc-v2'].includes(env?.format) || !env.iv || !env.tag || !env.ciphertext) {
     return null;
   }
   const key = getBackupEncryptionKey();
@@ -709,7 +710,8 @@ export function decryptBackupPayload(rawText) {
     decipher.update(Buffer.from(env.ciphertext, 'base64')),
     decipher.final()
   ]);
-  return JSON.parse(dec.toString('utf8'));
+  const plain = env.format === 'ai-ceo-hub-enc-v2' || env.compression === 'gzip' ? zlib.gunzipSync(dec) : dec;
+  return JSON.parse(plain.toString('utf8'));
 }
 
 async function readGistFileContent(fileObj, headers) {
@@ -1070,7 +1072,7 @@ export async function restoreBackupRevision(version, { dryRun = false } = {}) {
 
 export async function flushCloudBackup(db, { force = false } = {}) {
   if (!isGistTokenSet() || !activeGistId) return false;
-  const serialized = JSON.stringify(db || loadDb(), null, 2);
+  const serialized = JSON.stringify(db || loadDb());
   if (sha256Hex(serialized) === lastGistSyncedHash) return true;
   const now = Date.now();
   if (gistBlockedUntil > now) {
@@ -1108,9 +1110,22 @@ export function saveDb(db) {
   }
   allowWipeOnce = false;
   dbCache = db;
-  const serialized = JSON.stringify(db, null, 2);
+  const serialized = JSON.stringify(db);
   fs.writeFileSync(DB_PATH, serialized, 'utf8');
   scheduleGistBackup(serialized);
+}
+
+/** 서버 종료(배포·재시작) 직전: 아직 안 올린 백업을 즉시 올림 */
+export async function flushPendingBackupNow() {
+  if (!isGistTokenSet() || !activeGistId) return false;
+  if (gistSyncTimer) {
+    clearTimeout(gistSyncTimer);
+    gistSyncTimer = null;
+  }
+  const snap = pendingGistSerialized || (dbCache ? JSON.stringify(dbCache) : null);
+  pendingGistSerialized = null;
+  if (!snap || sha256Hex(snap) === lastGistSyncedHash) return true;
+  return patchGistContent(snap);
 }
 
 export function recordAgentHeartbeat(db, agentId, action = 'ping') {
