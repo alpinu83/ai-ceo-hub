@@ -17,6 +17,7 @@ import { isOpsMission, opsCycle, runLeadFollowUp } from './lead-ops.js';
 import { outsourceTask } from './task-results.js';
 import { outsourcingWatch } from './outsourcing-bridge.js';
 import { runSystemAudit } from './system-audit.js';
+import { shortsLeadTick } from './shorts-lead.js';
 
 // ================================================================
 // 회사 운영 엔진: 루틴(정기) 업무 · 정기 점검 · 자동 복구(워치독) · 일일 마감 보고
@@ -377,6 +378,18 @@ export async function opsTick() {
       await runWatchdog();
     }
     await leadDeskTick().catch((err) => console.warn('lead desk tick failed:', err.message));
+    // 쇼츠 팀장: 주 1회 긴 영상(이번 주 정리) 대본 기획
+    try {
+      const sdb = loadDb();
+      const sres = await shortsLeadTick(sdb);
+      if (sres) {
+        saveDb(sdb);
+        await flushCloudBackup(sdb);
+        if (sres.mission) autoStartLiveMissionTasks(sres.mission.id).catch(() => {});
+      }
+    } catch (err) {
+      console.warn('shorts lead tick failed:', err.message);
+    }
     await flushTelegramQueue();
     await maybeSendInboxDigest().catch((err) => console.warn('inbox digest failed:', err.message));
     const leadCfg = getLeadSettings(loadDb().settings);
