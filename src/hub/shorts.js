@@ -67,6 +67,16 @@ const normTitle = (s = '') => String(s).replace(/\s*-\s*[^-]{1,30}$/, '').replac
 const clip = (s, n) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, n);
 const esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
+/**
+ * 대표님 성향(국민의힘 지지·우파): 여당(민주당)·정부·대통령을 비판적으로 다룰 수 있는 이슈를 앞에 둠.
+ * 순서만 올리고 다른 후보를 빼지는 않음. 실제 비판 논리는 대본 단계에서 기사 근거로만.
+ */
+const CRITIQUE_RE = /(민주당|더불어민주|여당|정부|대통령|청와대|이재명|李|국무총리|장관|탄핵|특검|국정조사|예산|부동산|집값|전월세|세금)/;
+export function critiqueAngle(c) {
+  return CRITIQUE_RE.test(`${c?.title || ''} ${c?.summary || ''}`);
+}
+const rankScore = (c) => Number(c.score || 0) * (critiqueAngle(c) ? 1.3 : 1);
+
 /** 자동 제작기가 모아 온 뉴스 후보 저장 (같은 제목은 합치고 최신 60개만 유지) */
 export function ingestCandidates(db, items = [], batchLabel = '') {
   const sh = ensureShorts(db);
@@ -114,7 +124,8 @@ export function ingestCandidates(db, items = [], batchLabel = '') {
   if (added.length) {
     for (const c of sh.candidates) if (c.status === 'new' && !added.includes(c)) c.status = 'superseded';
   }
-  added.sort((a, b) => Number(b.score || 0) - Number(a.score || 0));
+  for (const c of added) c.critique = critiqueAngle(c);
+  added.sort((a, b) => rankScore(b) - rankScore(a));
   sh.candidates = [...added, ...sh.candidates.filter((c) => !added.includes(c))].slice(0, MAX_CANDIDATES);
   sh.lastCollectedAt = now;
   return added;
@@ -129,9 +140,9 @@ export async function notifyCandidates(db, cands = []) {
   const top = cands.slice(0, 8);
   const lines = [
     `<b>쇼츠 후보: 최근 1~2일 국내 정치 기사 ${top.length}건</b> (관심도 순)`,
-    '만들 이슈를 고르면 팀이 출처 확인된 대본을 써서 결재로 올립니다.',
+    '만들 이슈를 고르면 팀이 출처 확인된 대본을 써서 결재로 올립니다. 🎯 = 여당·정부 비판 소재',
     '',
-    ...top.map((c, i) => `${i + 1}. ${esc(clip(c.title, 70))}${c.coverage ? ` · 보도 ${c.coverage}곳` : ''}${c.trends?.volume ? ` · 검색 ${fmtViews(c.trends.volume).replace('회', '')}+` : ''}${c.signal?.youtubeViews ? ` · 화제 👁 ${fmtViews(c.signal.youtubeViews)}` : ''}${c.source ? ` · ${esc(c.source)}` : ''}`)
+    ...top.map((c, i) => `${i + 1}. ${c.critique || critiqueAngle(c) ? '🎯 ' : ''}${esc(clip(c.title, 70))}${c.coverage ? ` · 보도 ${c.coverage}곳` : ''}${c.trends?.volume ? ` · 검색 ${fmtViews(c.trends.volume).replace('회', '')}+` : ''}${c.signal?.youtubeViews ? ` · 화제 👁 ${fmtViews(c.signal.youtubeViews)}` : ''}${c.source ? ` · ${esc(c.source)}` : ''}`)
   ];
   const keyboard = top.map((c, i) => [{ text: `🎬 ${i + 1}. ${clip(c.title, 28)}`, callback_data: `sh:pick:${c.id}` }]);
   try {
@@ -161,11 +172,21 @@ export const SCRIPT_FORMAT = [
   '1. 먼저 대표님이 결재 본문에서 바로 읽을 수 있도록 한국어 마크다운으로 대본 본문을 작성하세요(영상 제목, 예상 낭독 시간, 장면 1~N 자막·내레이션, 출처 기사 URL, 해시태그).',
   '2. 그 다음 결과물 맨 끝에 아래 형식의 JSON 코드 블록(줄바꿈 포함)을 반드시 넣으세요(자동 제작기가 이 블록만 읽습니다).',
   '```json',
-  '{"title":"영상 제목(40자 이내, #Shorts 제외)","scenes":[{"text":"화면 자막이자 내레이션 한두 문장(40자 안팎)","keywords":"배경 영상 검색용 영어 키워드 2~3개 (예: seoul city night, korean flag)"}],"sources":["확인한 기사 URL"],"hashtags":["#정치","#뉴스"]}',
+  '{"title":"영상 제목(질문형 권장, 25자 이내, #Shorts 제외)","title_lines":["화면 위 제목 1줄(15자 이내)","2줄(15자 이내)"],"scenes":[{"text":"내레이션 한두 문장","subs":["한 화면에 보일 자막\\n두 번째 줄","다음 화면 자막"],"keywords":"seoul apartment, apartment complex","card":{"big":"핵심 숫자·말(8자 이내)","small":"보조 설명(14자 이내, 생략 가능)"}}],"sources":["확인한 언론사 기사 URL"],"hashtags":["#정치","#뉴스"]}',
   '```',
-  '- scenes는 5~8개, 전체 낭독 30~50초. 첫 장면은 3초 안에 핵심을 던지는 문장.',
-  '- 배경 키워드는 실존 인물 이름이 아닌 일반 장면으로, 한국 장면이 나오게 seoul·korea·korean을 붙여서(예: seoul skyline, korean flag, seoul street crowd, documents desk). "parliament"만 쓰면 외국 의사당이 나옴.',
-  '- 사실 문장은 sources의 기사로 확인한 내용만, "보도에 따르면" 식으로. 해설·주장은 의견임이 드러나게.'
+  '[구성] 장면 7~8개, 대사(text) 합계 280~340자(약 50초).',
+  '- ① 첫 장면은 질문형 훅: 모순·숫자로 3초 안에 궁금하게(예: "판결은 이유가 아니라면서, 왜 하필 판결 다음 날?") ② 사실: 누가·언제·무엇을, 숫자로 ③ 상대측(여당·정부) 설명을 한 줄로 공정하게 소개 ④ 그 설명과 맞지 않는 사실·본인 발언으로 모순 짚기 ⑤ 마지막 장면은 시청자에게 묻는 질문형 마무리.',
+  '[시각] 대표님 성향(국민의힘 지지·우파)에 맞춰 여당(민주당)·정부에 비판적으로. 단 억지 비판은 금지, 논리로 칠 것:',
+  '- 비판 근거는 기사로 확인한 사실, 당사자 본인 발언, 출처가 밝혀진 발언(국민의힘·법조계 등)만.',
+  '- 동기·의도를 단정하지 말 것: "일부러 뺐다"(X) → "이름을 올리지 않았다"(O). "판결이 싫어서 탄핵"(X) → 시점·발언의 모순을 사실로 보여주기(O).',
+  '- 상대측 설명을 먼저 소개하고 반박해야 반박당하지 않음. 다른 시점의 발언은 시점을 밝히거나 빼기.',
+  '- 비속어·조롱·인신공격 금지. 해석은 질문형("~아닐까요?")으로.',
+  '[자막 subs] subs를 이어 붙이면 text와 같은 글자여야 함(띄어쓰기·따옴표 제외). 항목 하나 = 한 화면 자막, 최대 2줄(\\n), 한 줄 13자 이내.',
+  '- 숫자와 단위(20조 8천억원), 이름과 직함, 꾸밈말과 꾸밈받는 말은 끊지 말 것. "했습니다."처럼 서술어만 한 화면에 따로 남기지 말 것.',
+  '[카드 card] 핵심 숫자·질문을 화면 가운데 크게(장면의 절반 정도에만). big 8자 이내. 예: "152명 서명", "왜 다음 날?", "재원은?"',
+  '[배경 keywords] 영어 검색어 2개를 쉼표로(앞=구체적, 뒤=대체). 잘 나오는 예: seoul apartment, apartment complex, seoul night, seoul traffic, seoul skyline, han river, courthouse, gavel, wall clock, house keys, coins, crowd.',
+  '- 실존 인물 이름·정당명 금지. parliament(외국 의사당), justice scale·documents·law books(엉뚱한 영상)처럼 안 맞는 단어 금지.',
+  '[사실] 사실 문장은 sources 기사로 확인한 내용만. 예고 기사로 과거형 단정 금지. sources는 언론사 원문 URL만(유튜브 링크 금지).'
 ].join('\n');
 
 /** 대표님이 후보를 고르면 대본 작업을 만들어 바로 실행 (결재 필요) */
@@ -194,7 +215,7 @@ export function pickCandidate(db, candId) {
     phase: Number(mission.phase) || 1,
     title: `쇼츠 대본: ${clip(cand.title, 60)}`,
     description: [
-      `대표님이 고른 이슈로 구국열사 채널 쇼츠 대본(30~50초)을 쓰세요. 시각: 우파 성향의 차분하지만 단호한 분석형 해설.`,
+      `대표님이 고른 이슈로 구국열사 채널 쇼츠 대본(약 50초)을 쓰세요. 시각: 대표님 성향(국민의힘 지지·우파)에 맞춰 여당(민주당)·정부에 비판적인 분석형 해설. 단 억지가 아니라 기사 사실과 본인 발언의 모순으로 논리적으로.`,
       `이슈: ${cand.title}${cand.signal?.youtubeViews ? ` (유튜브 화제도: 관련 영상 조회 ${fmtViews(cand.signal.youtubeViews)})` : ''}${cand.summary ? `\n요약: ${cand.summary}` : ''}`,
       '※ 다른 유튜브 채널 영상의 화면·음성·자막·대사·구성은 절대 가져오지 마세요(저작권 신고 = 채널 경고). 화제도 참고만 하고, 사실은 아래 언론 기사로만 확인해 직접 쓰세요.',
       srcLines.length ? `참고 출처:\n${srcLines.join('\n')}` : '참고 출처: 없음 → 확인 가능한 기사만 쓰고 sources에 URL을 넣을 것',
@@ -207,7 +228,8 @@ export function pickCandidate(db, candId) {
     requiresApproval: true,
     estimatedCostKRW: 0,
     acceptance: [
-      '맨 끝에 title·scenes(5~8개)·sources·hashtags가 들어간 JSON 코드 블록이 있음',
+      '맨 끝에 title·title_lines·scenes(7~8개, 장면마다 text·subs·keywords)·sources·hashtags가 들어간 JSON 코드 블록이 있음',
+      '첫 장면이 질문형 훅이고, 상대측 설명을 소개한 뒤 사실·본인 발언의 모순으로 비판함(의도·동기 단정 없음)',
       '사실 문장은 출처 기사로 확인된 내용만 쓰고, 의견·해설은 의견임이 드러남',
       '실존 인물 비방·모욕 표현, 확인 안 된 의혹 단정, 언론사 영상·사진 사용 계획이 없음'
     ],
@@ -246,6 +268,122 @@ export function pickCandidate(db, candId) {
   return { ok: true, task, mission, candidate: cand };
 }
 
+// ── 쇼츠 대본 점검·자동 보정 (Aside 수동 제작에서 검증한 규칙: 자막 줄바꿈·숫자 카드·배경 검색어·출처) ──
+const SUB_LINE = 13; // 자막 한 줄 최대 글자
+const TITLE_LINE = 15; // 화면 위 제목 한 줄 최대 글자
+const plain = (s = '') => String(s).replace(/[\s'"‘’“”]/g, '');
+// 엉뚱한 배경이 나오는 검색어 → 잘 나오는 검색어로 교체
+const KEYWORD_FIX = { parliament: 'seoul skyline', 'national assembly': 'seoul skyline', 'justice scale': 'courthouse', 'law books': 'courthouse', documents: 'wall clock', paperwork: 'wall clock', 'meeting room': 'seoul night', 'family home': 'seoul apartment', 'empty chair': 'seoul night' };
+
+/** 말 단위로 13자 이내 줄을 만들고 2줄씩 한 화면으로 (숫자+단위는 붙여 둠) */
+export function autoSubs(text = '') {
+  const toks = String(text).replace(/\s+/g, ' ').trim().split(' ').filter(Boolean);
+  const words = [];
+  for (const t of toks) {
+    const prev = words[words.length - 1];
+    // "20조 8천억원", "12월 3일"처럼 숫자 덩어리는 한 줄에
+    if (prev && /\d[\d,.]*(조|억|천|만|월|년)$/.test(prev) && /^\d/.test(t)) words[words.length - 1] = `${prev}\u00a0${t}`;
+    // "산행 중", "할 수", "검토 중입니다"처럼 앞말에 붙는 말은 앞에 붙임
+    else if (prev && /^(중|수|것|등|때|뿐|듯|씩)\S{0,4}$/.test(t)) words[words.length - 1] = `${prev}\u00a0${t}`;
+    // "세 가지", "두 사람"처럼 한 글자 말은 뒷말과 붙여 둠
+    else if (prev && prev.replace(/\u00a0/g, '').length === 1) words[words.length - 1] = `${prev}\u00a0${t}`;
+    else words.push(t);
+  }
+  const lines = [];
+  let cur = '';
+  for (const w of words) {
+    if (!cur) cur = w;
+    else if ((cur + ' ' + w).length <= SUB_LINE) cur = `${cur} ${w}`;
+    else {
+      lines.push(cur);
+      cur = w;
+    }
+    // 쉼표·마침표에서 줄을 끊으면 읽기 편함
+    if (/[,.?!]$/.test(cur) && cur.length >= 6) {
+      lines.push(cur);
+      cur = '';
+    }
+  }
+  if (cur) lines.push(cur);
+  const chunks = [];
+  for (let i = 0; i < lines.length; i += 2) chunks.push(lines.slice(i, i + 2));
+  // 마지막 화면에 짧은 서술어("밝혔습니다.")만 남으면 앞 화면과 합치거나, 앞 화면 둘째 줄을 데려와 함께 보여줌
+  const last = chunks[chunks.length - 1];
+  if (chunks.length > 1 && last.length === 1 && last[0].replace(/\u00a0/g, ' ').length <= 6) {
+    const prev = chunks[chunks.length - 2];
+    if ((prev[prev.length - 1] + ' ' + last[0]).length <= SUB_LINE + 2) {
+      prev[prev.length - 1] = `${prev[prev.length - 1]} ${last[0]}`;
+      chunks.pop();
+    } else if (prev.length === 2) {
+      last.unshift(prev.pop());
+    }
+  }
+  return chunks.map((c) => c.join('\n').replace(/\u00a0/g, ' '));
+}
+
+const wrapTitle = (t = '') => {
+  const out = [];
+  let cur = '';
+  for (const w of String(t).split(/\s+/).filter(Boolean)) {
+    if (!cur) cur = w;
+    else if ((cur + ' ' + w).length <= TITLE_LINE) cur = `${cur} ${w}`;
+    else {
+      out.push(cur);
+      cur = w;
+    }
+    // 쉼표·물음표에서 줄을 끊음 ("…아니라면서," / "왜 하필 다음 날?")
+    if (/[,?]$/.test(cur) && cur.length >= 6 && out.length === 0) {
+      out.push(cur);
+      cur = '';
+    }
+  }
+  if (cur) out.push(cur);
+  return out.slice(0, 2);
+};
+
+/** 대본 점검: 고칠 수 있는 건 고치고, 고친 내용·남은 문제를 issues로 */
+export function lintShortsScript(script) {
+  const issues = [];
+  if (!script) return { script, issues: ['대본 JSON 없음'] };
+  const titleLines = Array.isArray(script.title_lines) ? script.title_lines.map((x) => clip(x, 30)).filter(Boolean).slice(0, 2) : [];
+  if (!titleLines.length || titleLines.some((l) => l.length > TITLE_LINE)) {
+    script.title_lines = wrapTitle(script.title);
+    if (titleLines.length) issues.push('화면 제목 줄이 길어 자동으로 다시 나눔');
+  } else script.title_lines = titleLines;
+  let chars = 0;
+  script.scenes.forEach((s, i) => {
+    chars += s.text.length;
+    const n = i + 1;
+    const subsOk =
+      Array.isArray(s.subs) &&
+      s.subs.length &&
+      plain(s.subs.join('')) === plain(s.text) &&
+      s.subs.every((c) => String(c).split('\n').length <= 2 && String(c).split('\n').every((l) => l.trim().length <= SUB_LINE + 1));
+    if (!subsOk) {
+      if (Array.isArray(s.subs) && s.subs.length) issues.push(`장면 ${n}: 자막이 대사와 다르거나 길어 자동으로 다시 끊음`);
+      s.subs = autoSubs(s.text);
+    }
+    const kw = String(s.keywords || '').toLowerCase();
+    const fixed = kw.split(',').map((k) => k.trim()).filter(Boolean).map((k) => KEYWORD_FIX[k] || k);
+    if (fixed.join(', ') !== kw.split(',').map((k) => k.trim()).filter(Boolean).join(', ')) issues.push(`장면 ${n}: 엉뚱한 배경이 나오는 검색어를 교체`);
+    s.keywords = [...new Set(fixed)].join(', ') || 'seoul city, city';
+    if (s.card) {
+      const big = clip(s.card.big, 30);
+      const small = clip(s.card.small, 30);
+      if (!big) delete s.card;
+      else {
+        if (big.replace(/["'“”]/g, '').length > 9 || small.length > 16) issues.push(`장면 ${n}: 카드 글자가 길어 잘라냄`);
+        s.card = { big: big.slice(0, 10), ...(small ? { small: small.slice(0, 16) } : {}) };
+      }
+    }
+  });
+  if (chars > 360) issues.push(`대사 합계 ${chars}자: 길어서 빠르게 읽힘(권장 280~340자)`);
+  if (chars < 200) issues.push(`대사 합계 ${chars}자: 짧음(권장 280~340자)`);
+  if (!script.sources.length) issues.push('출처 기사 URL 없음: 사실 확인 필요');
+  if (!script.scenes.some((s) => s.card)) issues.push('숫자 카드 없음(권장: 장면 절반 정도)');
+  return { script, issues };
+}
+
 /** 대본 결과물에서 JSON 블록 읽기 (무료 모델의 흔한 실수: 코드 블록 누락·끝 쉼표 등은 너그럽게) */
 export function parseShortsScript(output = '') {
   const text = String(output || '');
@@ -256,16 +394,28 @@ export function parseShortsScript(output = '') {
     try {
       const obj = JSON.parse(b.replace(/,\s*([}\]])/g, '$1'));
       const scenes = (Array.isArray(obj.scenes) ? obj.scenes : [])
-        .map((s) => ({ text: clip(s?.text, 120), keywords: clip(s?.keywords || 'city, crowd', 80) }))
+        .map((s) => ({
+          text: clip(s?.text, 160),
+          keywords: clip(s?.keywords || 'city, crowd', 80),
+          ...(Array.isArray(s?.subs) ? { subs: s.subs.map((x) => String(x || '').replace(/\r/g, '').trim()).filter(Boolean).slice(0, 8) } : {}),
+          ...(s?.card && typeof s.card === 'object' ? { card: { big: clip(s.card.big, 30), small: clip(s.card.small, 30) } } : {})
+        }))
         .filter((s) => s.text.length >= 4)
         .slice(0, 10);
       if (!obj.title || scenes.length < 3) continue;
-      return {
+      const allSources = (Array.isArray(obj.sources) ? obj.sources : []).map((u) => clip(u, 400)).filter((u) => /^https?:\/\//.test(u));
+      const script = {
         title: clip(obj.title, 90),
+        ...(Array.isArray(obj.title_lines) ? { title_lines: obj.title_lines } : {}),
         scenes,
-        sources: (Array.isArray(obj.sources) ? obj.sources : []).map((u) => clip(u, 400)).filter((u) => /^https?:\/\//.test(u)).slice(0, 6),
+        // 다른 채널 영상은 출처로 쓰지 않음
+        sources: allSources.filter((u) => !isYoutubeUrl(u)).slice(0, 6),
         hashtags: (Array.isArray(obj.hashtags) ? obj.hashtags : []).map((h) => clip(h, 30)).filter(Boolean).slice(0, 8)
       };
+      const { issues } = lintShortsScript(script);
+      if (allSources.some(isYoutubeUrl)) issues.unshift('유튜브 링크는 출처에서 제외함');
+      script.lint = issues;
+      return script;
     } catch {
       // 다음 블록 시도
     }
@@ -293,7 +443,8 @@ export function queueShortsJob(db, task) {
   sh.jobs.unshift(job);
   sh.jobs = sh.jobs.slice(0, 80);
   task.shorts.jobId = job.id;
-  appendLog(db, '쇼츠 제작', script ? `"${script.title}" 제작 대기열 등록 (장면 ${script.scenes.length}개)` : `"${task.title}" 제작 보류: ${job.error}`, script ? 'info' : 'warning');
+  if (script?.lint?.length) job.lint = script.lint;
+  appendLog(db, '쇼츠 제작', script ? `"${script.title}" 제작 대기열 등록 (장면 ${script.scenes.length}개${script.lint?.length ? `, 자동 점검 ${script.lint.length}건: ${clip(script.lint.join(' / '), 160)}` : ''})` : `"${task.title}" 제작 보류: ${job.error}`, script ? 'info' : 'warning');
   return job;
 }
 
