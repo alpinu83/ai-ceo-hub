@@ -2182,10 +2182,22 @@ function shortsPanelHtml(mission) {
   const candRows = cands
     .map((c) => `<li style="margin:6px 0;display:flex;gap:8px;align-items:flex-start;"><button type="button" class="btn btn-primary btn-sm" data-shorts-pick="${esc(c.id)}">선택</button><div><strong>${esc(c.title)}</strong><div class="routine-sub">${esc(c.source || '')}${c.url ? ` · <a href="${esc(c.url)}" target="_blank" rel="noreferrer">기사 원문</a>` : ''}${c.publishedAt ? ` · ${esc(formatTime(c.publishedAt))}` : ''}${c.coverage ? ` · 보도 ${c.coverage}곳` : ''}${c.trends?.volume ? ` · 검색 관심 ${views(c.trends.volume).replace('회', '')}+` : ''}${c.signal?.youtubeViews ? ` · 화제 👁 ${views(c.signal.youtubeViews)}(관련 유튜브, 영상은 안 씀)` : ''}</div></div></li>`)
     .join('');
+  const FORMAT_NAME = { issue: '오늘의 쟁점', numbers: '숫자로 보는 뉴스', quotes: '발언 비교', qa: '3문 3답' };
+  const goal = sh.goal;
+  const bar = (now, target) => {
+    const p = target ? Math.min(100, Math.round((Number(now || 0) / target) * 100)) : 0;
+    return `<span style="display:inline-block;width:80px;height:6px;background:var(--border,#ddd);border-radius:3px;vertical-align:middle;"><span style="display:block;width:${p}%;height:100%;background:#3182f6;border-radius:3px;"></span></span> ${p}%`;
+  };
+  const goalHtml =
+    goal && goal.subs?.now !== null && goal.subs?.now !== undefined
+      ? `<div style="margin-top:8px;font-size:13px;"><strong>수익화 1단계 목표</strong> <span class="routine-sub">(구독자 500 · 90일 조회수 300만 · 90일 업로드 3, 다음: 구독자 1,000 · 조회수 1,000만)</span><div>구독자 ${Number(goal.subs.now).toLocaleString()}/${goal.subs.target} ${bar(goal.subs.now, goal.subs.target)}</div><div>90일 조회수(채널 전체 기준 근사) ${Number(goal.views90.now).toLocaleString()}/${Number(goal.views90.target).toLocaleString()} ${bar(goal.views90.now, goal.views90.target)}</div><div>90일 업로드 ${goal.uploads90.now}/${goal.uploads90.target} <span class="routine-sub">· 통계 ${esc(goal.updatedAt || '')}</span></div></div>`
+      : '<div class="routine-sub" style="margin-top:8px;">수익화 1단계 목표: 구독자 500명 · 90일 조회수 300만 회 (채널 통계는 매일 아침 뉴스 수집 때 갱신)</div>';
+  const weeklyHtml = `<div style="margin-top:6px;font-size:13px;"><strong>주간 정리(긴 영상 8~15분)</strong> <span class="routine-sub">매주 토요일 10시 팀장이 이번 주 이슈로 자동 기획 → 결재 → 가로 영상 비공개 업로드${sh.weekly?.lastWeek ? ` · 마지막 ${esc(sh.weekly.lastWeek)}` : ''}</span> <button type="button" class="btn-inline-edit" data-shorts-weekly="1">지금 기획</button></div>`;
   const jobRows = jobs
     .map((j) => {
       const [cls, label] = SHORTS_JOB_LABEL[j.status] || ['badge-neutral', j.status];
-      return `<li style="margin:4px 0;"><span class="badge ${cls}">${label}</span> ${esc(j.script?.title || '(대본 확인 필요)')}${j.video?.url ? ` · <a href="${esc(j.video.url)}" target="_blank" rel="noreferrer">영상 보기</a>` : ''}${j.error ? ` <span class="routine-sub">(${esc(j.error)})</span>` : ''}${['needs_fix', 'failed'].includes(j.status) ? ` <button type="button" class="btn-inline-edit" data-shorts-retry="${esc(j.id)}">다시 시도</button>` : ''}</li>`;
+      const kindTag = j.kind === 'weekly' ? '<span class="badge badge-neutral">주간 정리</span> ' : j.script?.format ? `<span class="badge badge-neutral">${esc(FORMAT_NAME[j.script.format] || j.script.format)}</span> ` : '';
+      return `<li style="margin:4px 0;"><span class="badge ${cls}">${label}</span> ${kindTag}${esc(j.script?.title || '(대본 확인 필요)')}${j.video?.url ? ` · <a href="${esc(j.video.url)}" target="_blank" rel="noreferrer">영상 보기</a>` : ''}${j.error ? ` <span class="routine-sub">(${esc(j.error)})</span>` : ''}${['needs_fix', 'failed'].includes(j.status) ? ` <button type="button" class="btn-inline-edit" data-shorts-retry="${esc(j.id)}">다시 시도</button>` : ''}</li>`;
     })
     .join('');
   const candSection = candRows
@@ -2195,6 +2207,8 @@ function shortsPanelHtml(mission) {
     : '<div class="routine-sub" style="margin-top:6px;">현재 대기 중인 뉴스 후보가 없습니다. (다음 정기 수집: 매일 오전 7시·오후 6시)</div>';
   return `<details class="mission-directive-quote" open>
       <summary style="cursor:pointer;"><strong>쇼츠 제작</strong> <span class="routine-sub">뉴스 후보를 고르면 팀이 대본을 써서 결재로 올리고, 승인하면 자동 제작기가 구국열사 채널에 비공개로 올립니다${sh.lastCollectedAt ? ` · 후보 수집 ${esc(formatTime(sh.lastCollectedAt))}` : ''}</span></summary>
+      ${goalHtml}
+      ${weeklyHtml}
       ${candSection}
       ${jobRows ? `<div style="margin-top:10px;"><strong>제작 현황</strong><ul style="list-style:none;padding:0;margin:4px 0 0;">${jobRows}</ul></div>` : ''}
     </details>`;
@@ -4326,6 +4340,19 @@ function bindEvents() {
         state = res.state;
         renderAll();
         toast(`남은 뉴스 후보 ${res.dismissed || 0}건을 닫았습니다.`);
+      } catch (err) {
+        toast(err.message, true);
+        target.disabled = false;
+      }
+      return;
+    }
+    if (target.dataset?.shortsWeekly) {
+      target.disabled = true;
+      try {
+        const res = await api('/api/shorts/weekly/run', { method: 'POST', body: '{}' });
+        state = res.state;
+        renderAll();
+        toast(`이번 주 이슈 ${res.topics}건으로 주간 정리 대본을 맡겼습니다. 결재로 올라옵니다.`);
       } catch (err) {
         toast(err.message, true);
         target.disabled = false;

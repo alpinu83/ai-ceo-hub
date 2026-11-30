@@ -683,6 +683,38 @@ async function runTests() {
     const done = await (await fetch(`${BASE}/api/shorts/hook/jobs/${claim.jobs[0].id}/result`, { method: 'POST', headers: SH, body: JSON.stringify({ ok: true, videoId: 'abc123', privacy: 'private' }) })).json();
     assert.equal(done.status, 'uploaded', 'render result is recorded');
 
+    // 쇼츠 팀장 자동화: 형식 순환 · 구국열사의 시각 · 전문가 흉내 점검 · 주간 정리 · 수익화 목표
+    const stPick = await (await fetch(`${BASE}/api/state`)).json();
+    const pickedTask = stPick.tasks.find((t) => t.id === pick.taskId);
+    assert.ok(['issue', 'numbers', 'quotes', 'qa'].includes(pickedTask?.shorts?.format), 'team lead assigns a script format when a candidate is picked');
+    assert.ok(String(pickedTask.description).includes('구국열사의 시각') && String(pickedTask.description).includes('전문가'), 'script brief asks for the CEO view line and forbids expert personas');
+    const { parseWeeklyScript, chooseShortsFormat, personaIssues } = await import('../src/hub/shorts.js');
+    const shView = parseSh('```json\n' + JSON.stringify({ title: '재원은?', format: 'qa', scenes: [{ text: '첫 장면입니다.', keywords: 'coins' }, { text: '둘째 장면입니다.', keywords: 'coins' }, { text: '여러분은 어떻게 보십니까?', keywords: 'crowd' }], view: '구국열사의 시각으로 보면, 갚을 사람을 말하지 않는 예산이라고 봅니다.', sources: ['https://www.yna.co.kr/view/B'] }) + '\n```');
+    assert.equal(shView.format, 'qa', 'script format is kept');
+    assert.ok(shView.scenes[shView.scenes.length - 2].view === true, 'CEO view line is inserted right before the closing question');
+    assert.ok(personaIssues(['전문가로서 말씀드리면']).length === 1 && personaIssues(['기사에 따르면']).length === 0, 'expert persona phrases are flagged');
+    const fmtDb = { tasks: [{ shorts: { format: 'numbers' }, createdAt: '2026-01-02' }, { shorts: { format: 'numbers' }, createdAt: '2026-01-01' }] };
+    assert.notEqual(chooseShortsFormat(fmtDb, { title: '예산 20조 증가' }).id, 'numbers', 'the same format is not used three times in a row');
+    const weeklyOut = '```json\n' + JSON.stringify({ kind: 'weekly', title: '이번 주 정치 정리', chapters: [{ heading: '오프닝', scenes: [{ text: '이번 주 핵심 질문입니다.', keywords: 'parliament' }] }, { heading: '예산안', scenes: [{ text: '예산안 이야기입니다.', keywords: 'coins' }] }, { heading: '마무리', scenes: [{ text: '다음 주에 뵙겠습니다.', keywords: 'han river' }] }], view: '구국열사의 시각으로 보면 말과 행동이 달랐다고 봅니다.', sources: ['https://www.yna.co.kr/view/C', 'https://youtu.be/x'] }) + '\n```';
+    const wk = parseWeeklyScript(weeklyOut);
+    assert.ok(wk && wk.kind === 'weekly' && wk.chapters.some((c) => c.heading === '구국열사의 시각'), 'weekly script parses and gets a CEO view chapter');
+    assert.equal(wk.chapters[0].scenes[0].keywords, 'seoul skyline', 'weekly background keywords are fixed too');
+    assert.deepEqual(wk.sources, ['https://www.yna.co.kr/view/C'], 'weekly sources drop YouTube links');
+    assert.ok(wk.lint.some((x) => x.includes('짧음')), 'too-short weekly narration is flagged');
+    const statsRes = await (await fetch(`${BASE}/api/shorts/hook/stats`, { method: 'POST', headers: SH, body: JSON.stringify({ subscriberCount: 120, viewCount: 45000, videoCount: 6 }) })).json();
+    assert.equal(statsRes.goal.subs.now, 120, 'channel stats feed the monetization goal');
+    assert.equal(statsRes.goal.subs.target, 500, 'stage-1 goal is 500 subscribers');
+    const shGoal = await (await fetch(`${BASE}/api/shorts`)).json();
+    assert.equal(shGoal.goal.views90.target, 3000000, 'stage-1 goal is 3M views in 90 days');
+    const stGoal = await (await fetch(`${BASE}/api/state`)).json();
+    assert.ok(!('stats' in (stGoal.shorts || {})), 'raw daily stats are not sent to the browser');
+    const wkRun = await fetch(`${BASE}/api/shorts/weekly/run`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    const wkBody = await wkRun.json();
+    assert.equal(wkRun.status, 200, `weekly long-form planning should start: ${JSON.stringify(wkBody).slice(0, 200)}`);
+    const wkTask = wkBody.state.tasks.find((t) => t.id === wkBody.taskId);
+    assert.ok(wkTask?.shorts?.kind === 'weekly' && wkTask.requiresApproval, 'weekly script task needs CEO approval');
+    assert.ok(String(wkTask.description).includes('예산안 30초 정리'), 'weekly topics include this week\'s uploaded shorts');
+
     // 새 후보가 0건(유일한 후보를 이미 고름)이어도 최근 수집본을 상태와 함께 피클 수신함에 폴백으로 제공
     await patchShortsTask('agent_pickle');
     const pickleShortsInbox = await (await fetch(`${BASE}/api/agent-inbox/pickle?${shTokQ}&dryRun=1`)).json();
