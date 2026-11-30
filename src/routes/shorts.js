@@ -3,7 +3,8 @@
 //  - /api/shorts*       : 대표님 화면용 (CEO 관리자 키)
 import { flushCloudBackup, loadDb, sanitizeStateForClient, saveDb } from '../store.js';
 import { safeEqual } from './auth.js';
-import { claimJobs, ensureShorts, findShortsMission, ingestCandidates, notifyCandidates, parseShortsScript, pickCandidate, queueShortsJob, recordJobResult, shortsHookToken, kickShortsFactory } from '../hub/shorts.js';
+import { claimJobs, ensureShorts, findShortsMission, ingestCandidates, notifyCandidates, parseShortsScript, parseWeeklyScript, pickCandidate, queueShortsJob, recordJobResult, shortsHookToken, kickShortsFactory, SHORTS_FORMATS, ceoViewProfile } from '../hub/shorts.js';
+import { computeShortsGoal, maybeCreateWeeklyLongform, recordChannelStats, shortsWeeklySettings } from '../hub/shorts-lead.js';
 import { autoStartLiveMissionTasks } from '../hub/missions.js';
 
 function hookAuth(c) {
@@ -53,12 +54,67 @@ export function registerShortsRoutes(app) {
     return c.json({ ok: true, status: res.job.status });
   });
 
+  // 제작기 → 서버: 채널 통계(구독자·조회수) → 수익화 목표 진행률
+  app.post('/api/shorts/hook/stats', async (c) => {
+    const denied = hookAuth(c);
+    if (denied) return denied;
+    const body = await c.req.json().catch(() => ({}));
+    const db = loadDb();
+    const res = recordChannelStats(db, body);
+    if (!res.ok) return c.json({ error: res.error }, 400);
+    saveDb(db);
+    await flushCloudBackup(db);
+    return c.json({ ok: true, goal: res.goal });
+  });
+
   // 대표님: 후보·제작 현황
   app.get('/api/shorts', (c) => {
     const db = loadDb();
     const sh = ensureShorts(db);
     const mission = findShortsMission(db);
-    return c.json({ missionId: mission?.id || null, hookConfigured: Boolean(shortsHookToken()), candidates: sh.candidates.slice(0, 30), jobs: sh.jobs.slice(0, 20), lastCollectedAt: sh.lastCollectedAt || null });
+    return c.json({
+      missionId: mission?.id || null,
+      hookConfigured: Boolean(shortsHookToken()),
+      candidates: sh.candidates.slice(0, 30),
+      jobs: sh.jobs.slice(0, 20),
+      lastCollectedAt: sh.lastCollectedAt || null,
+      goal: computeShortsGoal(db),
+      weekly: { ...shortsWeeklySettings(db), lastWeek: sh.weekly?.lastWeek || null },
+      formats: SHORTS_FORMATS.map((f) => ({ id: f.id, name: f.name })),
+      ceoView: ceoViewProfile(db)
+    });
+  });
+
+  // 대표님: 대표님 관점 문구 · 주간 정리 요일/시각 바꾸기
+  app.put('/api/shorts/settings', async (c) => {
+    const body = await c.req.json().catch(() => ({}));
+    const db = loadDb();
+    db.settings.shorts = db.settings.shorts && typeof db.settings.shorts === 'object' ? db.settings.shorts : {};
+    if (typeof body.ceoView === 'string') db.settings.shorts.ceoView = body.ceoView.replace(/\s+/g, ' ').trim().slice(0, 400);
+    if (body.weekly && typeof body.weekly === 'object') {
+      const cur = db.settings.shorts.weekly || {};
+      const day = Number(body.weekly.day);
+      db.settings.shorts.weekly = {
+        enabled: body.weekly.enabled === undefined ? cur.enabled !== false : Boolean(body.weekly.enabled),
+        day: Number.isInteger(day) && day >= 0 && day <= 6 ? day : (cur.day ?? 6),
+        time: /^\d{2}:\d{2}$/.test(String(body.weekly.time || '')) ? body.weekly.time : cur.time || '10:00'
+      };
+    }
+    saveDb(db);
+    await flushCloudBackup(db);
+    return c.json({ ok: true, ceoView: ceoViewProfile(db), weekly: shortsWeeklySettings(db) });
+  });
+
+  // 대표님: 주간 정리 긴 영상을 지금 기획 (요일·시간 기다리지 않고)
+  app.post('/api/shorts/weekly/run', async (c) => {
+    const db = loadDb();
+    const res = maybeCreateWeeklyLongform(db, new Date(), { force: true });
+    if (!res) return c.json({ error: '쇼츠 프로젝트가 없습니다.' }, 400);
+    saveDb(db);
+    await flushCloudBackup(db);
+    if (res.skipped) return c.json({ ok: false, skipped: true, error: '이번 주 정리할 이슈가 2건 미만이거나 대본 담당이 없습니다.' }, 409);
+    autoStartLiveMissionTasks(res.mission.id).catch(() => {});
+    return c.json({ ok: true, taskId: res.task.id, topics: res.topics.length, state: sanitizeStateForClient(db) });
   });
 
   // 대표님: 후보 선택 → 대본 작업
@@ -96,7 +152,7 @@ export function registerShortsRoutes(app) {
     if (!job) return c.json({ error: '제작 작업을 찾을 수 없습니다.' }, 404);
     if (job.status === 'uploaded') return c.json({ error: '이미 업로드된 작업입니다.' }, 409);
     const task = db.tasks.find((t) => t.id === job.taskId);
-    const script = job.script || parseShortsScript(task?.output || '');
+    const script = job.script || (job.kind === 'weekly' ? parseWeeklyScript : parseShortsScript)(task?.output || '');
     if (!script) return c.json({ error: '대본에서 제작용 JSON 블록을 읽지 못했습니다. 대본을 수정 지시로 돌려주세요.' }, 400);
     job.script = script;
     job.status = 'queued';
