@@ -14,9 +14,10 @@ export const LEAD_WORKERS = {
   gemini_app: 'Gemini 앱 당직 팀장'
 };
 export const LEAD_ONLINE_MS = 3 * 60 * 1000; // 감시기가 이 시간 안에 접속했으면 근무 중
-const LEASE_MS = { agy_lead: 6 * 60 * 1000, gemini_app: 40 * 60 * 1000 };
-const AGY_GIVEUP_MS = 15 * 60 * 1000; // AGY가 잡지 못하고 15분 지나면 당직 팀장에게
-const GEMINI_APP_GIVEUP_MS = 100 * 60 * 1000; // 당직 팀장이 100분 안에 못 하면 Gemini API로
+const LEASE_MS = { agy_lead: 5 * 60 * 1000, gemini_app: 15 * 60 * 1000 };
+const AGY_GIVEUP_MS = 6 * 60 * 1000; // AGY가 잡지 못하고 6분 지나면 당직 팀장에게
+const GEMINI_APP_GIVEUP_MS = 20 * 60 * 1000; // 당직 팀장이 20분 안에 못 하면 Gemini API로 즉시 폴백
+const GEMINI_APP_RECENT_MS = 90 * 60 * 1000; // 당직 팀장이 90분 이내 접속 기록이 없으면 API 폴백 우선
 const KEEP_MS = 24 * 3600 * 1000;
 const MAX_JOBS = 200;
 
@@ -189,7 +190,7 @@ export function refreshLeadJobs(db) {
  *  - null              : 업무함을 쓰지 않음(꺼짐/만료/실패) → 호출한 쪽이 Gemini API로 처리
  *  - throw LeadPendingError : 업무함에 올림, 답이 오면 hub가 원래 일을 다시 실행
  */
-export function askLeadDesk({ key, purpose, system, prompt, schema, refs = {} }) {
+export function askLeadDesk({ key, purpose, system, prompt, schema, refs = {}, hasApiFallback = false }) {
   const db = loadDb();
   if (!getLeadDeskSettings(db.settings).enabled || !key) return null;
   refreshLeadJobs(db);
@@ -212,8 +213,13 @@ export function askLeadDesk({ key, purpose, system, prompt, schema, refs = {} })
   }
   if (job && ['expired', 'invalid', 'used', 'failed'].includes(job.status)) return null;
   if (job) throw new LeadPendingError(job);
+  const agyOn = leadWorkerOnline(db, 'agy_lead');
+  const geminiSeenAt = leadWorkerSeenAt(db, 'gemini_app');
+  const geminiRecent = Boolean(geminiSeenAt) && Date.now() - Date.parse(geminiSeenAt) < GEMINI_APP_RECENT_MS;
+  // 주간 AGY·당직 Gemini 앱 모두 최근 접속이 없고 API 폴백이 가능하면, 업무함에서 대기시키지 않고 즉시 API로 판단
+  if (hasApiFallback && !agyOn && !geminiRecent) return null;
   const nowIso = new Date().toISOString();
-  const worker = leadWorkerOnline(db, 'agy_lead') ? 'agy_lead' : 'gemini_app';
+  const worker = agyOn ? 'agy_lead' : 'gemini_app';
   const created = {
     id: uid('ldj'),
     key,

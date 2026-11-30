@@ -251,7 +251,7 @@ export async function runWatchdog() {
   for (const t of db.tasks) {
     if (t.status !== 'awaiting_bridge') continue;
     const ag = agentMap[t.assigneeId];
-    if (!ag || !EXTERNAL_BOTS.has(ag.provider) || ageMin(t.updatedAt) < 6 * 60) continue;
+    if (!ag || !EXTERNAL_BOTS.has(ag.provider) || ageMin(t.updatedAt) < 90) continue;
     const mission = db.missions.find((m) => m.id === t.missionId);
     const text = `${t.title} ${t.description || ''}`;
     const outOfScope = mission ? findScopeViolations(mission, text) : [];
@@ -263,13 +263,13 @@ export async function runWatchdog() {
       continue;
     }
     if (/전화|예약\s*확정|결제|송금|대외\s*발송|방문/.test(text) || !fallbackAgent || !mission) continue;
-    t.description = `${t.description || ''}\n[자동 재배정] ${ag.name} 앱이 6시간 동안 가져가지 않아 내부 AI가 대신 처리합니다. 외부 앱에서만 할 수 있는 일은 대표님 실행 가이드로 정리하세요.`;
+    t.description = `${t.description || ''}\n[자동 재배정] ${ag.name} 앱이 90분 동안 가져가지 않아 내부 AI가 대신 처리합니다. 외부 앱에서만 할 수 있는 일은 대표님 실행 가이드로 정리하세요.`;
     t.assigneeId = fallbackAgent.id;
     t.status = 'queued';
     t.updatedAt = nowIso;
-    t.dispatchPrompt = buildDispatchPrompt(fallbackAgent, t, mission);
+    t.dispatchPrompt = buildDispatchPrompt(fallbackAgent, t, mission, db);
     relaunch.add(t.missionId);
-    actions.push(`외부 봇 무응답 → 재배정 "${t.title}" (${ag.name} → ${fallbackAgent.name})`);
+    actions.push(`외부 봇 무응답(90분) → 재배정 "${t.title}" (${ag.name} → ${fallbackAgent.name})`);
   }
 
   // 결재 대기 상태인데 실제 대기 결재가 없는 업무는 상태를 바로잡음
@@ -295,7 +295,7 @@ export async function runWatchdog() {
       // 오늘 한도 소진으로 대체 팀원도 없어 멈춘 작업은 재시도 횟수를 쓰지 않고 자정까지 대기
       if (t.quotaHold && isAgentExhausted(ag, db.settings)) continue;
       const age = ageMin(t.updatedAt);
-      if (age < 10 || age > 3 * 24 * 60) continue;
+      if (age < 3 || age > 3 * 24 * 60) continue;
       if (db.tasks.some((x) => x.missionId === t.missionId && x.status === 'running')) continue;
       if ((t.autoRetries || 0) >= 3) {
         if (!t.autoRetryExhausted) {

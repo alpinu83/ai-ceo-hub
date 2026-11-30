@@ -2,7 +2,7 @@
 import { OUTSOURCE_KIND_LABELS, OUTSOURCE_WORKER_LABELS, createOutsourcingRequest, extractOutsourceFlag, getOutsourcingSettings, resolveTarget } from '../outsourcing.js';
 import { appendLog, appendMessage } from '../store.js';
 import { buildDispatchPrompt, createApprovalForTask, leadReviewDeliverable } from '../orchestrator.js';
-import { pickBotOrDevMember, classifyBlocker, detectNonResult, findOutputViolations, getLeadSettings, pickAlternateMember, rebalanceAssignments, triageGuidance, addLeadNote, addReviewLesson } from '../lead-engine.js';
+import { pickBotOrDevMember, buildMissionSharedContext, classifyBlocker, deriveAcceptance, detectNonResult, findOutputViolations, getLeadSettings, pickAlternateMember, rebalanceAssignments, rememberFact, triageGuidance, addLeadNote, addReviewLesson } from '../lead-engine.js';
 import { saysNothingToDo } from '../grounding.js';
 import { sendTelegramReport } from '../telegram.js';
 import { getMissionRepoCfg, isCodeTask, maybeScheduleCodeBundle } from './code-pipeline.js';
@@ -19,8 +19,12 @@ export const oneLineText = (s, n = 160) => String(s || '').replace(/\s+/g, ' ').
 export function buildOutsourceContext(db, mission, task) {
   const parts = [];
   if (mission) parts.push(`[프로젝트 원지시]\n${String(mission.directive || mission.title).slice(0, 1200)}`);
+  const shared = mission ? buildMissionSharedContext(db, mission, task, { compact: false }) : '';
+  if (shared) parts.push(shared);
+  const acc = task ? deriveAcceptance(task) : [];
+  if (acc.length) parts.push(`[완료 기준]\n${acc.map((x, i) => `${i + 1}. ${x}`).join('\n')}`);
   if (task?.output) parts.push(`[무료 팀 초안/시도 결과 — 참고만, 사실 확인 필요]\n${String(task.output).slice(0, 2500)}`);
-  if (mission) {
+  if (mission && !shared) {
     const done = db.tasks
       .filter((t) => t.missionId === mission.id && t.status === 'completed' && t.id !== task?.id)
       .slice(0, 6)
@@ -54,11 +58,11 @@ export function notifyOutsourceCreated(db, req) {
 // ======================================================================
 // 업무 처리 엔진 v3: 모든 결과(자동 실행·일괄 실행·단건 실행·외부 봇 보고·외주 결과)가 이 한 경로로 처리됨
 //   1) 지침 위반·비결과물 검사 (leadTriageResult)
-//   2) 팀장 검수: 완료 기준과 비교 → 통과 / 재작업(최대 2회) / 상위 처리(다른 팀원·외주·대표님)
+//   2) 팀장 검수: 완료 기준과 비교 → 통과 / 재작업(최대 1회) / 상위 처리(다른 팀원·개발팀·대표님)
 //   3) 결재 판단 (결재 필요 표시 또는 금액 기준) → 결재 대기 / 완료
-//   4) 완료된 결과는 프로젝트 "결과물"로 등록, 회의실에 한 줄 보고
+//   4) 완료된 결과는 프로젝트 "결과물" 및 공유 기억으로 등록, 회의실에 한 줄 보고
 // ======================================================================
-export const MAX_REVIEW_ROUNDS = 2;
+export const MAX_REVIEW_ROUNDS = 1;
 
 export function leadReviewOn(settings) {
   const mode = getLeadSettings(settings).reviewMode || 'all';
@@ -254,7 +258,7 @@ export async function processTaskResult(db, task, agent, mission, res, { skipRev
       task.previousOutput = task.output.slice(0, 1500);
       task.output = '';
       task.status = agent?.connectionMode === 'bridge' ? 'awaiting_bridge' : 'queued';
-      if (agent && mission) task.dispatchPrompt = buildDispatchPrompt(agent, task, mission);
+      if (agent && mission) task.dispatchPrompt = buildDispatchPrompt(agent, task, mission, db);
       leadSay(db, mission, '팀장 검수', `@${agent?.name || '담당자'} "${task.title}" ${rounds + 1}차 검수 보완 요청: ${reviseMsg.slice(0, 240)}`);
       return { handled: true, requeued: task.status === 'queued', needsRevision: true, revisionReason: reviseMsg };
     }
@@ -323,6 +327,18 @@ export async function processTaskResult(db, task, agent, mission, res, { skipRev
   } else {
     task.status = 'completed';
     registerDeliverable(db, mission, task, agent);
+    // 다음 담당자가 선행 확정 결과를 바로 이어받을 수 있도록 공유 기억에 1줄 요약 등록
+    if (mission) {
+      const handoff = oneLineText(task.review?.executiveSummary || task.leadBrief || task.output, 180);
+      if (handoff) {
+        rememberFact(db, {
+          kind: 'result',
+          missionId: mission.id,
+          text: `[확정 산출물 · ${agent?.name || '팀원'}] ${oneLineText(task.title, 70)}: ${handoff}`,
+          source: `task:${task.id}`
+        });
+      }
+    }
     appendLog(db, agent?.name || '팀원', `"${task.title}" 팀장 검수 통과${task.review?.acceptedWithGaps ? '(부족한 점 기록)' : ''} → 완료.`, 'success');
     notifyTaskCompleted(db.settings, task, agent?.name || '');
     if (mission) maybeScheduleCodeBundle(db, mission, task);

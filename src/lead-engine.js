@@ -38,9 +38,11 @@ export const LEAD_ENGINE_DEFAULTS = {
   enabled: true,
   telegramReports: true, // 완료 보고·후속 추진 요약을 텔레그램으로도 보냄
   autoFollowUp: true, // 팀장이 정기적으로 미션을 점검하고 후속 업무를 스스로 배정
-  followUpMinutes: 30, // 정기 점검 간격(분)
-  maxAutoRounds: 2, // 대표님 개입 없이 팀장이 스스로 이어갈 수 있는 후속 라운드 수(미션별, 대표님이 말하면 초기화)
-  reminderHours: 6 // 결재·외부 봇 대기가 이 시간 이상 멈춰 있으면 다시 알림
+  followUpMinutes: 10, // 정기 점검 간격(분) — 당일 실행 속도 유지
+  maxAutoRounds: 3, // 대표님 개입 없이 팀장이 스스로 이어갈 수 있는 후속 라운드 수(미션별, 대표님이 말하면 초기화)
+  reminderHours: 3, // 결재·외부 봇 대기가 이 시간 이상 멈춰 있으면 다시 알림
+  fillIdleBots: false, // 기본 OFF: 놀고 있는 봇을 채우기 위해 곁가지 서브태스크를 자동 증식하지 않음
+  enableTwinTasks: false // 기본 OFF: 일반 작업을 다른 비동기 봇에 중복 복제하지 않음 (1명 전담 직진)
 };
 
 // 대표님의 "상시 지침"(앞으로/이제부터/~하지 마/이관 등) 감지 — 회의실 발언과 결재 메모 모두에 적용 (오타 '앛으로' 포함)
@@ -626,16 +628,13 @@ export function buildPlanningRoster(db) {
 
 /** 계획 프롬프트에 붙는 배정 원칙 */
 export const ASSIGNMENT_RULES = [
-  '배정 원칙(적재적소):',
-  '- 위 조직도의 "잘함/주의"를 보고 업무 성격에 가장 맞는 사람에게 배정하세요. 한 사람에게 몰지 말고, 한 단계에서 한 팀원은 최대 2건까지.',
-  '- "대기 중, 우선 배정" 팀원을 먼저 쓰세요. 같은 팀원만 반복해서 쓰지 마세요.',
-  '- 리서치·문서·카피·기획 정리 같은 일반 실무는 봇 팀원에게 먼저 나눠 맡기세요: 웹 조사·근거 수집은 Manus Cue, 기획 정리·보드·체크리스트·카피는 Meta Muse, 매일 반복 수집·브리핑은 부이. 각자 개성을 살려 같은 주제를 다른 관점으로 맡겨도 됩니다. 팀장은 결과를 취합해 하나로 정리합니다.',
-  '- 개발팀 Aside·AGY는 코드 작업, 로그인이 필요한 계정·콘솔 작업, 실제 운영 데이터 확인처럼 봇이 못 하는 일에 쓰세요. 봇이 접속하지 않을 때만 일반 실무를 Aside에게 맡기세요.',
+  '배정 원칙(속도·완결성 최우선 — 최단 경로 실행):',
+  '- 목표가 이미 분명한 실행 작업(앱·사이트 개발, 코드·PR, 배포, 자동화, 쇼츠 제작 파이프라인, 로그인 콘솔·실데이터 확인)은 비동기 봇을 거치지 말고 개발팀(Aside·AGY)에 바로 직행 배정하세요. 대표님이 Aside·AGY로 하루 만에 끝낼 수 있는 일을 조사·요약표·기획서·안내문구로 쪼개지 마세요.',
+  '- 놀고 있는 봇을 채우기 위해 곁가지 서브태스크를 억지로 만들지 마세요. 봇이 대기 중이어도 괜찮습니다 — 마일스톤 완료 기준에 꼭 필요한 핵심 작업(1~3건)만 배정하고, 작업 1건은 가장 적합한 1명에게 전담시키세요.',
+  '- 외부 봇 팀원은 꼭 필요한 독립 전문 업무에만 선택 배정하세요: 매일 반복 수집·브리핑은 부이(Vooy), 공개 웹 리서치·근거 수집은 Manus Cue 또는 피클(Pickle), 짧은 외부 연락·메시지 초안은 인스팅스(Instinct), 독립 기획 보드·카피는 Meta Muse.',
+  '- 핵심 출시 경로(Critical Path)가 느린 비동기 봇 응답 때문에 멈추지 않게 하세요. 바로 제작·실행할 수 있는 단계면 조사 봇이 아니라 개발팀(Aside·AGY)이 설계부터 구현까지 한 번에 끝내도록 배정하세요.',
   '- 외부 봇(Cue·피클·Muse·부이)은 유튜브 영상 직접 재생·자막 추출·비공개 스튜디오/GSC/GA4 로그인을 못 합니다. 그런 업무는 Aside에게 배정하고, 봇에게 쇼츠 벤치마크를 맡길 때는 공개 제목·조회수·설명란·메타데이터 기준으로 지시하세요.',
-  '- 실제 웹 조사(시장·경쟁·가격·사례)가 필요한 일은 웹 조사가 되는 팀원(Manus Cue, Aside)에게 맡기세요. 웹을 못 보는 API 팀원에게 맡기면 근거를 지어냅니다.',
-  '- 피클은 웹 조사·라이브 사이트 실측·정책 리서치 보고서를 잘합니다(지금까지 검수 10/10). Cue와 함께 리서치에 적극 쓰세요. 전화·예약도 피클(결제·확정은 대표님 승인).',
-  '- 인스팅스에게는 짧은 메시지·안내 문구·연락 초안을 맡기세요. 받는 사람·목적·핵심 정보를 지시에 넣어야 빈칸 템플릿이 나오지 않습니다.',
-  '- 한 마일스톤에서 접속 중인 봇 팀원(Cue·Muse·피클·인스팅스·부이)이 고르게 일하도록 나눠 주세요. 진행 0건인 봇이 있으면 그 봇에게 맞는 일을 먼저 찾으세요.',
+  '- 실제 웹 조사(시장·경쟁·가격·사례)가 정말 필요할 때만 웹 조사가 되는 팀원(Manus Cue, 피클, Aside)에게 맡기세요. 웹을 못 보는 API 팀원에게 맡기면 근거를 지어냅니다.',
   '- LG EXAONE에게는 짧은 요약·정리·번역 같은 단순 작업만 맡기세요.',
   '- "최근 접속 없음" 외부 앱 팀원에게는 배정하지 마세요.',
   '- "오늘 사용 한도 소진" 팀원에게는 오늘 배정하지 마세요. 같은 일을 할 수 있는 다른 팀원에게 맡기세요.'
@@ -777,6 +776,72 @@ export function buildTaskRecap(task = {}) {
   const items = [`완료 기준 ${acc.length}개를 모두 충족했는가? (하나씩 확인)`];
   if (Array.isArray(task.leadNotes) && task.leadNotes.length) items.push('팀장 피드백을 빠짐없이 반영했는가? (지난 제출물과 달라졌는가?)');
   return items.map((x) => `- ${x}`).join('\n');
+}
+
+/**
+ * 전 팀원 공유 작전 맥락 (유기적 오케스트레이션용):
+ * 모든 담당자(개발팀 Aside·AGY, 외부 봇, 내부 AI)가 같은 맥락(현재/다음 마일스톤, 대표님 최신 확정 지침,
+ * 선행 완료 산출물, 동시 진행 중인 동료 작업)을 보고 중복·모순 없이 바통을 이어받도록 생성.
+ */
+export function buildMissionSharedContext(db, mission, currentTask = null, { compact = false } = {}) {
+  if (!db || !mission) return '';
+  const lines = ['[공유 작전 맥락 — 전 팀원 동기화]'];
+  const agentsById = Object.fromEntries((db.agents || []).map((a) => [a.id, a]));
+  const milestones = Array.isArray(mission.plan?.milestones) ? mission.plan.milestones : [];
+  if (milestones.length) {
+    const curIdx = milestones.findIndex((x) => (currentTask?.milestoneId ? x.id === currentTask.milestoneId : x.status !== 'done'));
+    const curMs = curIdx >= 0 ? milestones[curIdx] : milestones.find((x) => x.status !== 'done');
+    const nextMs = curIdx >= 0 ? milestones[curIdx + 1] : null;
+    if (curMs) {
+      lines.push(
+        `- 현재 단계: ${oneLine(curMs.title, 90)}${nextMs ? ` → 다음 단계: ${oneLine(nextMs.title, 80)} (완료 기준: ${oneLine(nextMs.doneWhen, 100)})` : ' (최종 단계)'}`
+      );
+    }
+  }
+
+  // 1) 대표님 최신 확정 지침·결정 (최신순, 최우선)
+  const facts = Array.isArray(db.memory?.facts) ? db.memory.facts : [];
+  const decisions = facts
+    .filter((f) => f && (!f.missionId || f.missionId === mission.id) && (f.pinned || ['directive', 'decision'].includes(f.kind)))
+    .slice(0, compact ? 3 : 5);
+  if (decisions.length) {
+    lines.push('- 대표님 최신 확정 지침(충돌 시 최신 항목이 최우선):');
+    for (const d of decisions) lines.push(`  · ${oneLine(d.text, compact ? 150 : 220)}`);
+  }
+
+  // 2) 선행 완료 산출물 (이미 확정된 사실 — 다시 조사하지 말고 이어서 실행)
+  const completed = (db.tasks || [])
+    .filter((t) => t.missionId === mission.id && t.status === 'completed' && t.id !== currentTask?.id && String(t.output || '').trim())
+    .slice(0, compact ? 3 : 5);
+  if (completed.length) {
+    lines.push('- 선행 완료 산출물 (이미 확정됨 — 중복 조사 금지, 이 결과를 기반으로 이어서 진행):');
+    for (const t of completed) {
+      const who = agentsById[t.assigneeId]?.name || t.assigneeId || '팀원';
+      const summary = oneLine(t.review?.executiveSummary || t.leadBrief || t.output, compact ? 130 : 200);
+      lines.push(`  · [${who}] ${oneLine(t.title, 70)}: ${summary}`);
+    }
+  }
+
+  // 3) 동시 진행 중인 동료 작업 (역할 경계 유지 · 중복 방지)
+  const activePeers = (db.tasks || [])
+    .filter(
+      (t) =>
+        t.missionId === mission.id &&
+        t.id !== currentTask?.id &&
+        ['queued', 'running', 'awaiting_bridge', 'outsourced', 'review_pending', 'awaiting_approval'].includes(t.status)
+    )
+    .slice(0, compact ? 3 : 5);
+  if (activePeers.length) {
+    lines.push('- 동시 진행 중인 동료 작업 (역할 겹치지 않게 연계):');
+    for (const p of activePeers) {
+      const who = agentsById[p.assigneeId]?.name || p.assigneeId || '동료';
+      lines.push(`  · [${who}] ${oneLine(p.title, 75)} (${p.status})`);
+    }
+  }
+
+  if (lines.length === 1) return '';
+  lines.push('- 연계 원칙: 선행 산출물·대표님 확정 지침과 모순되지 않게 작성하고, 다음 담당자가 그대로 복사·실행할 수 있는 완성본으로 제출하세요.');
+  return lines.join('\n');
 }
 
 // ---------------------------------------------------------------- 하루 사용 한도 소진 팀원 제외·대체
