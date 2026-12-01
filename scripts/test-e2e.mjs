@@ -2334,6 +2334,94 @@ async function runTests() {
       assert.equal(mockDb.outsourcing.length, 0, 'no outsourcing request should be created for Aside');
     }
 
+    // 34. 팀장 보고·결재 위생(중복 취합·취소 마일스톤·금지 범위 제거 + 프로젝트 미완료 정확 집계) & 서버 자동 실시간 팩트체크
+    {
+      const { buildCompletionReport, buildMissionDigest } = await import('../src/lead-engine.js');
+      const { deliverablesTextFor, liveFactCheckNote } = await import('../src/hub/lead-ops.js');
+
+      const mockDb = {
+        agents: [
+          { id: 'agent_aside', name: 'Aside' },
+          { id: 'agent_muse', name: 'Meta Muse' }
+        ],
+        missions: [
+          {
+            id: 'm_clean',
+            title: '대표님 돈벌어다주기',
+            directive: '앱인토스 미니앱 수익화',
+            scope: { focus: '앱인토스 미니앱', exclude: ['티스토리', '블로그'] },
+            finalReport: '1. 미니앱 2종 출시 완료\n2. 티스토리+애드센스 전략 수립\n3. 콘솔 주소 https://partners.toss.im/ 확인',
+            plan: {
+              milestones: [
+                { id: 'ms_ok', title: '미니앱 출시', status: 'doing' },
+                { id: 'ms_cancel', title: '티스토리 블로그 개설', status: 'cancelled' }
+              ]
+            },
+            deliverables: [
+              { title: '[팀장 취합] 미니앱 출시 (1차)', summary: '내부 취합', agentName: '총괄 팀장' },
+              { title: '티스토리 블로그 개설 안내', milestoneId: 'ms_cancel', summary: '취소됨', agentName: 'Cue' },
+              { title: '미니앱 2종 출시 보고', milestoneId: 'ms_ok', summary: '출시 완료', agentName: 'Aside' },
+              { title: '미니앱 2종 출시 보고', milestoneId: 'ms_ok', summary: '중복', agentName: 'Aside' }
+            ]
+          }
+        ],
+        tasks: [
+          { id: 't_done', missionId: 'm_clean', milestoneId: 'ms_ok', title: '원고 커밋 완료', assigneeId: 'agent_aside', status: 'completed', output: '커밋 완료', updatedAt: '2026-12-01T09:00:00Z' },
+          { id: 't_synth', missionId: 'm_clean', milestoneId: 'ms_ok', title: '[팀장 취합] 미니앱 출시 (1차)', source: 'lead_synthesis', assigneeId: 'agent_aside', status: 'completed', output: '중복 취합', updatedAt: '2026-12-01T09:01:00Z' },
+          { id: 't_cancel', missionId: 'm_clean', milestoneId: 'ms_cancel', title: '경제 블로그 개설', assigneeId: 'agent_aside', status: 'completed', output: '취소된 마일스톤', updatedAt: '2026-12-01T08:00:00Z' },
+          { id: 't_open', missionId: 'm_clean', milestoneId: 'ms_ok', title: '미니앱 실측 대기 작업', assigneeId: 'agent_muse', status: 'awaiting_bridge', description: '실측 대기', updatedAt: '2026-12-01T09:05:00Z' }
+        ],
+        approvals: [],
+        messages: [],
+        leadState: { missions: {} }
+      };
+
+      const rep = buildCompletionReport(mockDb, 'm_clean', ['t_done', 't_synth', 't_cancel']);
+      assert.equal(rep.projectOpenCount, 1, 'open task in same mission must be counted instead of false 0');
+      assert.ok(rep.text.includes('이번 완료 1건') && rep.text.includes('프로젝트 진행·대기 중 1건'), 'report header should reflect real done & open counts');
+      assert.ok(rep.text.includes('미니앱 실측 대기 작업'), 'open task should be listed in report');
+      assert.ok(!rep.text.includes('[팀장 취합]'), 'lead_synthesis meta task should be excluded from report');
+      assert.ok(!rep.text.includes('티스토리') && !rep.text.includes('partners.toss.im'), 'excluded scope & dead legacy URL should be stripped from summary');
+      assert.ok(!rep.text.includes('따로 처리하실 일은 없습니다'), 'should not claim nothing left while open tasks exist');
+
+      const delivTxt = deliverablesTextFor(mockDb.missions[0]);
+      assert.ok(delivTxt.includes('미니앱 2종 출시 보고') && !delivTxt.includes('[팀장 취합]') && !delivTxt.includes('티스토리'), 'deliverablesTextFor should strip meta/cancelled/out-of-scope and deduplicate');
+      assert.equal(delivTxt.split('\n').length, 1, 'duplicate deliverable titles should be collapsed to 1');
+
+      const dig = buildMissionDigest(mockDb, 'm_clean');
+      assert.ok(dig.includes('범위 제외된 마일스톤') && dig.includes('미니앱 실측 대기 작업') && !dig.includes('[팀장 취합]'), 'digest should note cancelled milestones, prioritize open tasks, and exclude lead_synthesis');
+
+      const mockFetch = async (url) => {
+        if (url.includes('youtube.com/oembed') && url.includes('R-UN1vXEQrU')) {
+          return { status: 200, ok: true, json: async () => ({ title: '162조 미래대응기금' }) };
+        }
+        if (url.includes('youtube.com/oembed') && url.includes('5NzQGuIi340')) {
+          return { status: 403, ok: false, json: async () => ({}) };
+        }
+        if (url.includes('rss.blog.naver.com/alpinu.xml')) {
+          return {
+            status: 200,
+            ok: true,
+            text: async () => '<rss><channel><item><title><![CDATA[연말정산 환급 가이드]]></title><pubDate>Tue, 01 Dec 2026 04:00:00 +0000</pubDate></item></channel></rss>'
+          };
+        }
+        if (url === 'https://korea-tax-cal.com') return { status: 200, ok: true };
+        return { status: 404, ok: false };
+      };
+      const facts = await liveFactCheckNote(
+        {
+          shorts: { jobs: [{ missionId: 'm_live', video: { id: 'R-UN1vXEQrU' } }, { missionId: 'm_live', video: { id: '5NzQGuIi340' } }] },
+          tasks: [{ missionId: 'm_live', title: '블로그 발행', output: 'https://blog.naver.com/alpinu/224499' }]
+        },
+        { id: 'm_live', siteUrl: 'https://korea-tax-cal.com', deliverables: [] },
+        { fetchFn: mockFetch }
+      );
+      assert.ok(facts.includes('R-UN1vXEQrU: 공개(Public) 확인됨'), 'YouTube 200 should report Public');
+      assert.ok(facts.includes('5NzQGuIi340: 비공개(Private)'), 'YouTube 403 should report Private');
+      assert.ok(facts.includes('네이버 블로그(alpinu) RSS 실측: 현재 공개 글 1건') && facts.includes('연말정산 환급 가이드'), 'Naver RSS should report live count and latest title');
+      assert.ok(facts.includes('라이브 사이트(https://korea-tax-cal.com): HTTP 200'), 'siteUrl HEAD status should be reported');
+    }
+
     // Clean reset after tests
     await fetch(`${BASE}/api/reset`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: 'RESET-ALL-DATA' }) });
     console.log('✅ All AI CEO Hub E2E tests (REST + Continuous Project Loop + Team Lead Chat + Official MCP SDK + Async Pickle HTTPS Inbox + Heartbeat + Cascade Delete + Web Push + Telegram) passed!');

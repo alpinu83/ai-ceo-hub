@@ -346,10 +346,21 @@ function kstLabel(d) {
 export const SCOPE_DROP_RE = /\[범위 제외\]|이관(하여|했|함|합니다|완료)|범위에서\s*(완전히\s*)?제외|범위\s*제외|별도\s*프로젝트(\([^)]*\))?로|다른\s*프로젝트로\s*(옮|이관)/;
 
 export function deliverablesTextFor(mission, limit = 10) {
-  return (mission.deliverables || [])
-    .slice(0, limit)
-    .map((d) => `- ${d.title} (${d.agentName || '팀원'}): ${d.summary || ''}${d.gaps?.length ? ` [부족: ${d.gaps.join(', ')}]` : ''}`)
-    .join('\n');
+  const cancelledIds = new Set((mission?.plan?.milestones || []).filter((x) => x.status === 'cancelled').map((x) => x.id));
+  const seen = new Set();
+  const out = [];
+  for (const d of mission?.deliverables || []) {
+    const title = String(d?.title || '').trim();
+    if (!title || /^\s*\[팀장 취합\]/.test(title)) continue;
+    if (d.milestoneId && cancelledIds.has(d.milestoneId)) continue;
+    if (findScopeViolations(mission, `${title} ${d.summary || ''}`).length > 0) continue;
+    const key = title.toLowerCase().replace(/\s+/g, '');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(`- ${title} (${d.agentName || '팀원'}): ${d.summary || ''}${d.gaps?.length ? ` [부족: ${d.gaps.join(', ')}]` : ''}`);
+    if (out.length >= limit) break;
+  }
+  return out.join('\n');
 }
 
 export function createStageGate(db, mission, ms, { reason = '', report = '', outcome = 'pass' } = {}) {
@@ -625,7 +636,204 @@ export function shortsContextForTasks(db, tasks = []) {
   if (!sm || !tasks.some((t) => t?.missionId === sm.id)) return '';
   return shortsCandidatesNote(db, sm);
 }
-const digestWithTools = async (db, m) => [buildMissionDigest(db, m.id), connectedToolsNote(db.settings, m), shortsCandidatesNote(db, m), await repoStructureNote(m, db.settings)].filter(Boolean).join('\n\n');
+function extractMissionYouTubeIds(db, mission, limit = 6) {
+  const ids = [];
+  const seen = new Set();
+  const add = (id) => {
+    const clean = String(id || '').trim();
+    if (!/^[A-Za-z0-9_-]{11}$/.test(clean) || seen.has(clean)) return;
+    seen.add(clean);
+    ids.push(clean);
+  };
+  const scan = (txt) => {
+    const re = /(?:youtube\.com\/shorts\/|youtu\.be\/|youtube\.com\/watch\?v=)([A-Za-z0-9_-]{11})/gi;
+    for (const m of String(txt || '').matchAll(re)) add(m[1]);
+  };
+  for (const j of db?.shorts?.jobs || []) {
+    if (j.missionId === mission?.id && j.video?.id) add(j.video.id);
+  }
+  for (const d of (mission?.deliverables || []).slice(0, 8)) scan(`${d.title || ''} ${d.summary || ''}`);
+  for (const t of (db?.tasks || []).filter((x) => x.missionId === mission?.id).slice(0, 10)) scan(`${t.title || ''} ${String(t.output || '').slice(0, 1500)}`);
+  return ids.slice(0, limit);
+}
+
+function extractNaverBlogId(db, mission) {
+  const texts = [
+    mission?.siteUrl || '',
+    mission?.directive || '',
+    ...(mission?.deliverables || []).slice(0, 6).map((d) => `${d.title || ''} ${d.summary || ''}`),
+    ...(db?.tasks || []).filter((x) => x.missionId === mission?.id).slice(0, 6).map((t) => `${t.title || ''} ${String(t.output || '').slice(0, 800)}`)
+  ];
+  for (const txt of texts) {
+    const m = String(txt).match(/(?:m\.)?blog\.naver\.com\/([a-z0-9_-]{3,30})/i);
+    if (m && !['postview', 'postlist', 'postwrite', 'mylog'].includes(m[1].toLowerCase())) return m[1];
+  }
+  return '';
+}
+
+function parseNaverRssItems(xml = '', limit = 5) {
+  const items = [];
+  const itemRe = /<item>([\s\S]*?)<\/item>/gi;
+  const decode = (s) =>
+    String(s || '')
+      .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+      .replace(/&amp;/g, '&')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'")
+      .trim();
+  for (const m of String(xml).matchAll(itemRe)) {
+    const body = m[1];
+    const title = decode((body.match(/<title>([\s\S]*?)<\/title>/i) || [])[1]);
+    const pubDate = decode((body.match(/<pubDate>([\s\S]*?)<\/pubDate>/i) || [])[1]);
+    const ms = Date.parse(pubDate);
+    const kstDate = Number.isFinite(ms) ? new Date(ms + 9 * 3600e3).toISOString().slice(0, 10) : '';
+    if (title) items.push({ title: title.slice(0, 70), kstDate });
+  }
+  return { total: items.length, latest: items.slice(0, limit) };
+}
+
+function isPublicHttpUrl(u = '') {
+  try {
+    const p = new URL(String(u || '').trim());
+    if (!['http:', 'https:'].includes(p.protocol)) return false;
+    const h = p.hostname.toLowerCase();
+    if (h === 'localhost' || h.endsWith('.local') || /^127\.|^10\.|^192\.168\.|^0\.0\.0\.0/.test(h)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// 실시간 팩트체크 직전 성공값 메모리 캐시 (일시적 타임아웃·429로 줄이 빠지면 stableFactsHash가 바뀌어
+// 같은 마일스톤 판단이 팀장 업무함에 중복 등록되므로, 조회 실패 시 2시간 안의 직전 확인값을 재사용)
+const LIVE_FACT_REUSE_MS = 2 * 3600e3;
+const LIVE_FACT_MEMO_MAX = 300;
+const liveFactMemo = new Map();
+
+function rememberLiveFact(key, line) {
+  liveFactMemo.delete(key);
+  liveFactMemo.set(key, { line, at: Date.now() });
+  while (liveFactMemo.size > LIVE_FACT_MEMO_MAX) liveFactMemo.delete(liveFactMemo.keys().next().value);
+}
+
+function recallLiveFact(key) {
+  const hit = liveFactMemo.get(key);
+  if (!hit || Date.now() - hit.at > LIVE_FACT_REUSE_MS) return '';
+  return hit.line;
+}
+
+/** 결재·관문 판정 직전 서버 자동 1초 실측 (비로그인 공개 소스만 조회 — 과거 보고서 착시 방지) */
+export async function liveFactCheckNote(db, mission, { fetchFn = fetch, timeoutMs = 2500 } = {}) {
+  if (!mission || typeof fetchFn !== 'function') return '';
+  const checks = [];
+  const reused = [];
+  const memoPrefix = `${mission?.id || ''}|`;
+  // 확정 응답이면 기억해 두고, 조회 실패('')면 직전 확인값을 재사용 (재사용 표시는 해시 제외 줄로)
+  const track = (key, label, promise) =>
+    promise
+      .catch(() => '')
+      .then((line) => {
+        const memoKey = memoPrefix + key;
+        if (line) {
+          rememberLiveFact(memoKey, line);
+          return line;
+        }
+        const prev = recallLiveFact(memoKey);
+        if (prev) reused.push(label);
+        return prev;
+      });
+  const ytIds = extractMissionYouTubeIds(db, mission, 6);
+  for (const vid of ytIds) {
+    checks.push(
+      track(
+        `yt:${vid}`,
+        `유튜브 ${vid}`,
+        (async () => {
+          const res = await fetchFn(`https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=${vid}&format=json`, {
+            signal: AbortSignal.timeout(timeoutMs)
+          });
+          if (res.status === 200) {
+            const data = await res.json().catch(() => ({}));
+            const title = String(data?.title || '').trim().slice(0, 60);
+            return `- 유튜브 ${vid}: 공개(Public) 확인됨${title ? ` ("${title}")` : ''}`;
+          }
+          if (res.status === 401 || res.status === 403) return `- 유튜브 ${vid}: 비공개(Private) 상태 (공개 전)`;
+          if (res.status === 404) return `- 유튜브 ${vid}: 채널에서 없음·삭제됨(404)`;
+          return '';
+        })()
+      )
+    );
+  }
+  const blogId = extractNaverBlogId(db, mission);
+  if (blogId) {
+    checks.push(
+      track(
+        `rss:${blogId}`,
+        `네이버 블로그(${blogId})`,
+        (async () => {
+          const res = await fetchFn(`https://rss.blog.naver.com/${encodeURIComponent(blogId)}.xml`, {
+            signal: AbortSignal.timeout(timeoutMs)
+          });
+          if (!res.ok) return '';
+          const xml = await res.text();
+          const parsed = parseNaverRssItems(xml, 5);
+          const list = parsed.latest.map((x) => `${x.kstDate || '날짜미상'} "${x.title}"`).join(' / ');
+          return `- 네이버 블로그(${blogId}) RSS 실측: 현재 공개 글 ${parsed.total}건${list ? ` · 최신: ${list}` : ''}`;
+        })()
+      )
+    );
+  }
+  const siteUrl = String(mission?.siteUrl || '').trim();
+  if (siteUrl && isPublicHttpUrl(siteUrl) && !/youtube\.com|youtu\.be|blog\.naver\.com/i.test(siteUrl)) {
+    const siteFailLine = `- 라이브 사이트(${siteUrl}): 접속 실패(응답 없음)`;
+    checks.push(
+      track(
+        `site:${siteUrl}`,
+        '라이브 사이트',
+        (async () => {
+          const res = await fetchFn(siteUrl, { method: 'HEAD', signal: AbortSignal.timeout(timeoutMs) });
+          return `- 라이브 사이트(${siteUrl}): HTTP ${res.status}${res.ok ? ' (정상 응답)' : ' (접속 이상)'}`;
+        })()
+      ).then((line) => line || siteFailLine)
+    );
+  }
+  if (!checks.length) return '';
+  const results = (await Promise.all(checks)).filter(Boolean);
+  if (!results.length) return '';
+  const nowKst = new Date(Date.now() + 9 * 3600e3).toISOString().slice(5, 16).replace('T', ' ');
+  return [
+    `[서버 실시간 팩트체크 (${nowKst} KST 직접 조회 — 과거 보고서·취합본보다 이 사실이 우선)]`,
+    ...results,
+    reused.length ? `※ 이번 조회 실패로 2시간 안의 직전 확인값을 쓴 항목: ${reused.join(', ')}` : '',
+    '- 위 실시간 확인 결과와 이전 보고서가 다르면 반드시 위 실시간 사실을 기준으로 판정하세요.'
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+function stableFactsHash(note = '') {
+  const stable = String(note || '')
+    .split('\n')
+    .filter((l) => l.startsWith('- '))
+    .join('\n');
+  if (!stable) return '';
+  let h = 5381;
+  for (let i = 0; i < stable.length; i++) h = ((h << 5) + h + stable.charCodeAt(i)) >>> 0;
+  return `lf:${h.toString(36)}`;
+}
+
+const digestWithTools = async (db, m, precomputedLiveFacts = null) =>
+  [
+    buildMissionDigest(db, m.id),
+    precomputedLiveFacts !== null ? precomputedLiveFacts : await liveFactCheckNote(db, m),
+    connectedToolsNote(db.settings, m),
+    shortsCandidatesNote(db, m),
+    await repoStructureNote(m, db.settings)
+  ]
+    .filter(Boolean)
+    .join('\n\n');
 
 /** 운영 사이클 1회: 계획 수립(없으면) → 현재 마일스톤 처리 */
 export async function opsCycle(missionId, { depth = 0, fillIdle = null, fillSlot = null } = {}) {
@@ -692,10 +900,12 @@ export async function opsCycle(missionId, { depth = 0, fillIdle = null, fillSlot
     saveDb(db);
     let work;
     try {
+      const liveFacts = await liveFactCheckNote(db, m);
+      const lfSuffix = stableFactsHash(liveFacts);
       work = await planMilestoneWork({
         mission: m,
         milestone: ms,
-        digest: await digestWithTools(db, m),
+        digest: await digestWithTools(db, m, liveFacts),
         agents: db.agents,
         settings: db.settings,
         teamLoad: `${buildPlanningRoster(db)}\n\n${ASSIGNMENT_RULES}\n${devPolicyRules(db.settings)}`,
@@ -706,7 +916,9 @@ export async function opsCycle(missionId, { depth = 0, fillIdle = null, fillSlot
               keySuffix: `fill:${fillSlot ?? Math.floor(Date.now() / 7200000)}`,
               refsExtra: { fillIdle, fillSlot: fillSlot ?? Math.floor(Date.now() / 7200000) }
             }
-          : {})
+          : lfSuffix
+            ? { keySuffix: lfSuffix }
+            : {})
       });
     } catch (err) {
       if (isLeadPending(err)) return { pending: true };

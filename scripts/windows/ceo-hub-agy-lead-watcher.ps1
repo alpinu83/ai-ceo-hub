@@ -5,7 +5,7 @@
   - Separate from coding watcher: uses Local\CeoHubAgyLeadWatcherMutex and %LOCALAPPDATA%\CeoHubAgyLeadWatcher
   - Reuses existing Windows DPAPI token from %LOCALAPPDATA%\CeoHubAgyWatcher\mcp-token.dpapi
   - Processes open lead jobs oldest-first, 1 at a time:
-      claim -> save packet to empty temp dir (lead-job.md) -> run agy CLI (Hydrogen model, 5-min cap)
+      claim -> save packet to empty temp dir (lead-job.md) -> run agy CLI (Neon model, 5-min cap)
       -> extract JSON from stdout (1 retry on extraction failure) -> submit JSON
   - Never edits repository files; never logs tokens or packet contents
   - Reports AGY quota/rate-limit (and the next normal finish) to the CEO Hub AI usage widget (POST /api/ops/usage-snapshot, non-blocking)
@@ -57,7 +57,7 @@ function Load-Config {
     hubBaseUrl = 'https://ai-ceo-hub.onrender.com'
     worker     = 'agy_lead'
     agyCliPath = ''
-    leadModel  = 'gemini-4-hydrogen'
+    leadModel  = 'gemini-4-neon'
     tokenFile  = $DefaultTokenFile
   }
   if (Test-Path $ConfigFile) {

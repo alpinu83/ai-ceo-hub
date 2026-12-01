@@ -98,8 +98,8 @@ if ($localSource -and (Test-Path $localSource)) {
 }
 Write-Host "[완료] 팀장 감시 스크립트 설치: $WatcherDst" -ForegroundColor Green
 
-# 5. Write/preserve config.json (default Hydrogen slug; fallback to default model if rejected)
-$resolvedModel = 'gemini-4-hydrogen'
+# 5. Write/preserve config.json (default Neon slug; upgrade legacy Hydrogen default unless overridden)
+$resolvedModel = 'gemini-4-neon'
 $resolvedHub = $HubBaseUrl.TrimEnd('/')
 $resolvedTokenFile = $SharedTokenFile
 
@@ -107,7 +107,10 @@ if (Test-Path $ConfigFile) {
   try {
     $prev = Get-Content -Path $ConfigFile -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($prev.hubBaseUrl -and $UpdateOnly) { $resolvedHub = ([string]$prev.hubBaseUrl).TrimEnd('/') }
-    if ($prev.PSObject.Properties.Name -contains 'leadModel') { $resolvedModel = [string]$prev.leadModel }
+    if ($prev.PSObject.Properties.Name -contains 'leadModel') {
+      $prevModel = ([string]$prev.leadModel).Trim()
+      if ($prevModel -and ($prevModel -ne 'gemini-4-hydrogen')) { $resolvedModel = $prevModel }
+    }
     if ($prev.tokenFile) { $resolvedTokenFile = [string]$prev.tokenFile }
   } catch { }
 }

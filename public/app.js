@@ -612,7 +612,7 @@ function getAgent(id) {
 
 function activeLeadDisplayName() {
   const onDuty = state?.leadDesk?.onDuty;
-  if (onDuty === 'agy_lead') return '총괄 팀장 (AGY · Hydrogen)';
+  if (onDuty === 'agy_lead') return '총괄 팀장 (AGY · Neon)';
   if (onDuty === 'gemini_api') return '총괄 팀장 (Gemini API)';
   if (onDuty === 'gemini_app') return '총괄 팀장 (Gemini 앱 당직)';
   return '총괄 팀장';
@@ -1542,7 +1542,7 @@ function renderOfficeView() {
         <div class="desk-person">
           <span class="agent-avatar sm" style="background:${agyOn ? '#0E6245' : '#2563EB'}">${agyOn ? 'AG' : '팀장'}</span>
           <div style="min-width:0;">
-            <div class="desk-name">${agyOn ? '총괄 팀장 · AGY (Hydrogen)' : '총괄 팀장 · Gemini 앱'}</div>
+            <div class="desk-name">${agyOn ? '총괄 팀장 · AGY (Neon)' : '총괄 팀장 · Gemini 앱'}</div>
           </div>
         </div>
         <span class="desk-status">${isLeadSpeaking ? '발언 중' : agyOn ? '주간 근무' : '야간 당직'}</span>
@@ -3006,7 +3006,7 @@ function renderRosterView() {
   const gemAt = seen('lead:gemini_app');
   const agyOn = agyAt && Date.now() - Date.parse(agyAt) < 3 * 60 * 1000;
   const gemOn = Boolean(gemAt && Date.now() - Date.parse(gemAt) < 90 * 60 * 1000);
-  const dutyName = agyOn ? 'AGY (Hydrogen)' : 'Gemini 앱 당직';
+  const dutyName = agyOn ? 'AGY (Neon)' : 'Gemini 앱 당직';
   const ago = (iso) => (iso ? formatTime(iso) : '기록 없음');
   const isStandbyLead = (ag) => leadDeskOn && ag.tier === 'lead' && ag.active;
 
@@ -3024,7 +3024,7 @@ function renderRosterView() {
   const agyLeadPill = `<div class="org-node-pill ${agyOn ? '' : 'inactive'}">
     <span class="agent-avatar sm" style="background:#0E6245">AG</span>
     <div style="text-align:left;">
-      <div class="org-node-name">${agyOn ? '총괄 팀장 · AGY (Hydrogen)' : '주간 팀장 대기 · AGY (Hydrogen)'}</div>
+      <div class="org-node-name">${agyOn ? '총괄 팀장 · AGY (Neon)' : '주간 팀장 대기 · AGY (Neon)'}</div>
       <div class="org-node-role">${agyOn ? '주간 근무 중 · 30초 감시' : '오프라인 대기 (PC 꺼짐)'}</div>
     </div>
     <i class="dot ${agyOn ? 'dot-green' : 'dot-amber'}"></i>
