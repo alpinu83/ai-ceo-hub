@@ -620,6 +620,173 @@ function Get-AgyOfficialUsage {
   return $r
 }
 
+# ---------- AGY fallback: Google Cloud Code quota with Antigravity's saved sign-in ----------
+# Antigravity 2.x (standalone) gets its local CSRF token via stdin, so the local GetUserStatus answers 401.
+# The same quota the app's "Model Quota" screen shows is served by Cloud Code retrieveUserQuotaSummary,
+# using the Google session Antigravity saved in Windows Credential Manager ("gemini:antigravity").
+# The token is only read locally for that one request: never logged, printed, saved or sent to CEO Hub.
+if (-not ('CeoHubCred' -as [type])) {
+  Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class CeoHubCred {
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  private struct CREDENTIAL {
+    public int Flags; public int Type; public IntPtr TargetName; public IntPtr Comment;
+    public System.Runtime.InteropServices.ComTypes.FILETIME LastWritten;
+    public int CredentialBlobSize; public IntPtr CredentialBlob; public int Persist;
+    public int AttributeCount; public IntPtr Attributes; public IntPtr TargetAlias; public IntPtr UserName;
+  }
+  [DllImport("advapi32.dll", EntryPoint = "CredReadW", CharSet = CharSet.Unicode, SetLastError = true)]
+  private static extern bool CredRead(string target, int type, int flags, out IntPtr cred);
+  [DllImport("advapi32.dll")]
+  private static extern void CredFree(IntPtr cred);
+  public static byte[] ReadGeneric(string target) {
+    IntPtr p;
+    if (!CredRead(target, 1, 0, out p) || p == IntPtr.Zero) { return null; }
+    try {
+      CREDENTIAL c = (CREDENTIAL)Marshal.PtrToStructure(p, typeof(CREDENTIAL));
+      if (c.CredentialBlobSize <= 0 || c.CredentialBlobSize > 65536 || c.CredentialBlob == IntPtr.Zero) { return null; }
+      byte[] b = new byte[c.CredentialBlobSize];
+      Marshal.Copy(c.CredentialBlob, b, 0, c.CredentialBlobSize);
+      return b;
+    } finally { CredFree(p); }
+  }
+}
+'@
+}
+
+function ConvertFrom-SavedBlob([byte[]]$Bytes) {
+  if (-not $Bytes -or $Bytes.Length -eq 0) { return '' }
+  $isUtf16 = (($Bytes.Length % 2) -eq 0) -and ((($Bytes[0] -eq 0xFF) -and ($Bytes[1] -eq 0xFE)) -or ([Array]::IndexOf($Bytes, [byte]0) -ge 0))
+  if ($isUtf16) { $t = [System.Text.Encoding]::Unicode.GetString($Bytes) } else { $t = [System.Text.Encoding]::UTF8.GetString($Bytes) }
+  $t = $t.Trim([char]0xFEFF, [char]0, [char]10, [char]13, [char]32)
+  if ($t.StartsWith('go-keyring-base64:')) {
+    try { $t = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($t.Substring(18).Trim())) } catch { return '' }
+  }
+  return $t
+}
+
+function Get-AgySavedToken {
+  # returns @{ Token; ExpiresUtc; Source } or @{ Reason }
+  $raw = ''
+  $src = ''
+  try { $raw = ConvertFrom-SavedBlob ([CeoHubCred]::ReadGeneric('gemini:antigravity')); if ($raw) { $src = 'Windows Credential Manager' } } catch { }
+  if (-not $raw) {
+    $f = Join-Path $env:USERPROFILE '.gemini\antigravity-cli\antigravity-oauth-token'
+    if (Test-Path $f) { try { $raw = ConvertFrom-SavedBlob ([System.IO.File]::ReadAllBytes($f)); if ($raw) { $src = 'agy CLI token file' } } catch { } }
+  }
+  if (-not $raw) { return @{ Reason = 'no saved Antigravity sign-in found (Credential Manager gemini:antigravity)' } }
+  $j = $null
+  try { $j = $raw | ConvertFrom-Json } catch { $raw = ''; return @{ Reason = 'saved Antigravity sign-in is not JSON' } }
+  $raw = ''
+  $node = $j
+  if ($j.PSObject.Properties['token'] -and ($j.token -is [System.Management.Automation.PSCustomObject])) { $node = $j.token }
+  $tok = ''
+  foreach ($k in @('access_token', 'accessToken', 'token', 'bearerToken', 'auth_token', 'authToken')) {
+    $p = $node.PSObject.Properties[$k]
+    if ($p -and ($p.Value -is [string]) -and $p.Value.Trim()) { $tok = $p.Value.Trim(); break }
+  }
+  if (-not $tok) { return @{ Reason = 'saved Antigravity sign-in has no access token' } }
+  $exp = $null
+  foreach ($k in @('expiry', 'expires_at', 'expiresAt')) {
+    $p = $node.PSObject.Properties[$k]
+    if (-not $p -or ($null -eq $p.Value)) { continue }
+    $v = $p.Value
+    $d = 0.0
+    if ($v -is [DateTime]) { $exp = $v.ToUniversalTime(); break }
+    if ([double]::TryParse([string]$v, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$d) -and ($d -gt 0)) {
+      if ($d -lt 1e11) { $d = $d * 1000 }
+      $exp = [DateTimeOffset]::FromUnixTimeMilliseconds([long]$d).UtcDateTime; break
+    }
+    $t = [DateTime]::MinValue
+    if ([DateTime]::TryParse([string]$v, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal, [ref]$t)) { $exp = $t; break }
+  }
+  return @{ Token = $tok; ExpiresUtc = $exp; Source = $src }
+}
+
+function Get-AgyCloudUsage {
+  $r = [PSCustomObject]@{ Ok = $false; Reason = ''; Windows = @(); Extra = '' }
+  $st = Get-AgySavedToken
+  if (-not $st.Token) { $r.Reason = $st.Reason; return $r }
+  if ($st.ExpiresUtc -and ($st.ExpiresUtc -lt [DateTime]::UtcNow.AddSeconds(60))) {
+    $st.Token = ''
+    $r.Reason = 'saved Antigravity sign-in token is expired (it is renewed when Antigravity is used; open Antigravity once)'
+    return $r
+  }
+  $txt = $null
+  $last = ''
+  foreach ($u in @('https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary', 'https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary')) {
+    try {
+      $req = [System.Net.HttpWebRequest]::Create($u)
+      $req.Method = 'POST'
+      $req.Timeout = 15000
+      $req.ReadWriteTimeout = 15000
+      $req.ContentType = 'application/json'
+      $req.Accept = 'application/json'
+      $req.UserAgent = 'antigravity'
+      $req.Headers.Add('Authorization', 'Bearer ' + $st.Token)
+      $b = [System.Text.Encoding]::UTF8.GetBytes('{}')
+      $req.ContentLength = $b.Length
+      $s = $req.GetRequestStream()
+      try { $s.Write($b, 0, $b.Length) } finally { $s.Dispose() }
+      $resp = $req.GetResponse()
+      $rd = New-Object System.IO.StreamReader($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)
+      try { $txt = $rd.ReadToEnd() } finally { $rd.Dispose(); $resp.Close() }
+      $LocalDiag.Add("$u -> 200")
+      break
+    } catch [System.Net.WebException] {
+      $code = 0
+      if ($_.Exception.Response) { $code = [int]$_.Exception.Response.StatusCode }
+      $last = "HTTP $code"
+      $LocalDiag.Add("$u -> HTTP $code")
+      if (($code -eq 401) -or ($code -eq 403)) { break }
+    } catch {
+      $last = 'request failed'
+      $LocalDiag.Add("$u -> request failed")
+    }
+  }
+  $st.Token = ''
+  if (-not $txt) {
+    if ($last -eq 'HTTP 401' -or $last -eq 'HTTP 403') { $r.Reason = "Cloud Code quota rejected the saved sign-in ($last); open Antigravity once so it renews the sign-in" }
+    elseif ($last -eq 'HTTP 0' -or $last -eq 'request failed') { $r.Reason = 'Cloud Code quota not reachable (network / company firewall?)' }
+    else { $r.Reason = "Cloud Code quota failed ($last)" }
+    return $r
+  }
+  try { Set-Content -Path $AgyRawFile -Value $txt -Encoding UTF8 } catch { }
+  $obj = $null
+  try { $obj = $txt | ConvertFrom-Json } catch { $r.Reason = 'Cloud Code quota answer is not JSON'; return $r }
+  $root = $obj
+  if ($obj.PSObject.Properties['response'] -and $obj.response) { $root = $obj.response }
+  $groups = @()
+  if ($root.PSObject.Properties['groups']) { $groups = @($root.groups) }
+  if ($groups.Count -eq 0) { $r.Reason = "Cloud Code quota has no groups (saved to $AgyRawFile)"; return $r }
+  # Canonical bucket ids: gemini-5h / gemini-weekly (Gemini models), 3p-5h / 3p-weekly (Claude / GPT models)
+  $byId = @{}
+  foreach ($g in $groups) {
+    foreach ($bk in @($g.buckets)) {
+      if (-not $bk) { continue }
+      $id = [string]$bk.bucketId
+      $fr = $bk.PSObject.Properties['remainingFraction']
+      if ($id -and $fr -and ($null -ne $fr.Value)) { $byId[$id] = $bk }
+    }
+  }
+  $wins = New-Object System.Collections.Generic.List[object]
+  foreach ($pair in @(@('gemini-5h', '5h', (K '5\uc2dc\uac04')), @('gemini-weekly', 'weekly', (K '\uc8fc\uac04')))) {
+    if ($byId.ContainsKey($pair[0])) {
+      $bk = $byId[$pair[0]]
+      $wins.Add((New-UsageWindow -Key $pair[1] -Label $pair[2] -UsedPercent (100 - ([double]$bk.remainingFraction * 100)) -ResetAt ([string]$bk.resetTime)))
+    }
+  }
+  $ex = @()
+  foreach ($id in @('3p-5h', '3p-weekly')) { if ($byId.ContainsKey($id)) { $ex += ("$id used=" + [int][Math]::Round(100 - ([double]$byId[$id].remainingFraction * 100)) + '%') } }
+  $r.Extra = ($ex -join ', ')
+  if ($wins.Count -eq 0) { $r.Reason = 'Cloud Code quota has no Gemini 5h/weekly bucket (ids: ' + (($byId.Keys | Select-Object -First 8) -join ',') + ')'; return $r }
+  $r.Ok = $true
+  $r.Windows = $wins.ToArray()
+  return $r
+}
+
 function Format-Windows($Windows) {
   return (@($Windows | ForEach-Object { "$($_.key) used=$($_.usedPercent)% reset=$($_.resetAt)" }) -join ', ')
 }
@@ -659,7 +826,11 @@ function Invoke-OfficialCycle([object]$Cfg, [object]$Auth, [bool]$Force) {
   try {
     $a = Get-AgyOfficialUsage
     if ($a.Ok) { Send-OfficialSnapshot -W 'agy' -Windows $a.Windows -Src 'Antigravity GetUserStatus' -Cfg $Cfg -Auth $Auth -Force $Force }
-    else { Write-Log "agy official: $($a.Reason)" }
+    else {
+      $a2 = Get-AgyCloudUsage
+      if ($a2.Ok) { Send-OfficialSnapshot -W 'agy' -Windows $a2.Windows -Src 'Antigravity cloud quota' -Cfg $Cfg -Auth $Auth -Force $Force }
+      else { Write-Log "agy official: local: $($a.Reason) / cloud: $($a2.Reason)" }
+    }
   } catch { Write-Log "agy official error: $($_.Exception.Message)" }
   return $claudeOk
 }
@@ -683,6 +854,14 @@ if ($Diagnose) {
   $a = Get-AgyOfficialUsage
   foreach ($d in $LocalDiag) { Write-Host ('try: ' + $d) }
   if ($a.Ok) { Write-Host ('OK ' + (Format-Windows $a.Windows)) } else { Write-Host ('FAIL ' + $a.Reason) }
+  Write-Host '--- AGY (cloud quota with Antigravity saved sign-in) ---'
+  $LocalDiag.Clear()
+  $sv = Get-AgySavedToken
+  if ($sv.Token) { Write-Host ("saved sign-in: found in $($sv.Source), expires=" + $(if ($sv.ExpiresUtc) { $sv.ExpiresUtc.ToString('o') } else { 'unknown' })) } else { Write-Host ('saved sign-in: ' + $sv.Reason) }
+  $sv = $null
+  $a2 = Get-AgyCloudUsage
+  foreach ($d in $LocalDiag) { Write-Host ('try: ' + $d) }
+  if ($a2.Ok) { Write-Host ('OK ' + (Format-Windows $a2.Windows) + $(if ($a2.Extra) { ' | Claude/GPT: ' + $a2.Extra } else { '' })) } else { Write-Host ('FAIL ' + $a2.Reason) }
   exit 0
 }
 
