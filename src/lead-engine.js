@@ -1168,6 +1168,17 @@ export function buildCompanyContext(db, missionId = '', { compact = false } = {}
 
 // ---------------------------------------------------------------- reports
 
+const OPEN_PROJECT_TASK_STATUSES = new Set(['queued', 'running', 'awaiting_bridge', 'review_pending', 'outsourced', 'blocked']);
+const STALE_LEGACY_URL_RE = /partners\.toss\.im/i;
+
+export function isLeadSynthesisTask(task = {}) {
+  return task?.source === 'lead_synthesis' || /^\s*\[팀장 취합\]/.test(String(task?.title || ''));
+}
+
+function cancelledMilestoneIdSet(mission) {
+  return new Set((mission?.plan?.milestones || []).filter((x) => x.status === 'cancelled').map((x) => x.id));
+}
+
 /**
  * Build the Team Lead's completion report for a batch of tasks that just finished.
  * Returns { title, text, telegram, telegramHtml, needsCeo, checklistGroups, checklistItems, reviewTasks, reportKey }
@@ -1182,12 +1193,30 @@ export function buildCompletionReport(
   if (!mission) return null;
   const agentMap = Object.fromEntries((db.agents || []).map((a) => [a.id, a]));
   const idSet = new Set(taskIds);
+  const cancelledMs = cancelledMilestoneIdSet(mission);
   const batch = (db.tasks || []).filter((t) => idSet.has(t.id));
   if (!batch.length) return null;
 
-  const done = batch.filter((t) => t.status === 'completed');
-  const waitingApproval = batch.filter((t) => t.status === 'awaiting_approval');
-  const notDone = batch.filter((t) => !['completed', 'awaiting_approval', 'rejected'].includes(t.status));
+  const isCleanReportTask = (t) =>
+    !isLeadSynthesisTask(t) &&
+    !(t.milestoneId && cancelledMs.has(t.milestoneId)) &&
+    findScopeViolations(mission, t.title || '').length === 0;
+
+  const done = batch.filter((t) => t.status === 'completed' && isCleanReportTask(t));
+  const waitingApproval = batch.filter((t) => t.status === 'awaiting_approval' && isCleanReportTask(t));
+  const batchNotDone = batch.filter((t) => !['completed', 'awaiting_approval', 'rejected'].includes(t.status) && isCleanReportTask(t));
+  const batchNotDoneIds = new Set(batchNotDone.map((t) => t.id));
+  // 프로젝트 전체에서 아직 대기·진행 중인 실제 핵심 작업도 함께 집계 ("미완료 0" 거짓 보고 방지)
+  const projectOpen = (db.tasks || []).filter(
+    (t) =>
+      t.missionId === missionId &&
+      !batchNotDoneIds.has(t.id) &&
+      t.source !== 'idle_fill' &&
+      !t.twinOf &&
+      OPEN_PROJECT_TASK_STATUSES.has(t.status) &&
+      isCleanReportTask(t)
+  );
+  const notDone = [...batchNotDone, ...projectOpen];
   const needsCeo = [];
 
   const doneSorted = [...done].sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
@@ -1213,7 +1242,7 @@ export function buildCompletionReport(
 
   const lines = [];
   lines.push(`**[팀장 완료 보고] ${mission.title}**`);
-  lines.push(`이번 작업 ${batch.length}건 · 완료 ${done.length} · 결재 대기 ${waitingApproval.length} · 미완료 ${notDone.length}`);
+  lines.push(`이번 완료 ${done.length}건 · 결재 대기 ${waitingApproval.length}건 · 프로젝트 진행·대기 중 ${notDone.length}건`);
 
   // 1) 완료된 작업 (제목 + 담당자 + 깔끔한 줄바꿈 요약)
   if (doneSorted.length) {
@@ -1239,10 +1268,12 @@ export function buildCompletionReport(
   }
   if (notDone.length) {
     lines.push('');
-    lines.push('**⚠️ 미완료 작업**');
-    for (const t of notDone.slice(0, 4)) {
-      lines.push(`- ${t.title} (상태: ${t.status}${t.autoRetryExhausted ? ', 자동 재시도 소진' : ''})`);
+    lines.push('**⚠️ 진행·대기 중인 작업**');
+    for (const t of notDone.slice(0, 5)) {
+      const agName = agentMap[t.assigneeId]?.name || '팀원';
+      lines.push(`- ${t.title} (${agName} · 상태: ${t.status}${t.autoRetryExhausted ? ', 자동 재시도 소진' : ''})`);
     }
+    if (notDone.length > 5) lines.push(`- 외 진행·대기 ${notDone.length - 5}건`);
   }
 
   // 품질·사실 검증 메모
@@ -1287,8 +1318,10 @@ export function buildCompletionReport(
     needsCeo.push(codeFailureHelp(codeApr.codeChange.error));
   }
 
-  // 2) 핵심 요약 (줄바꿈 불릿으로 가독성 개선)
-  const summary = leadLines(mission.finalReport, 3, 180);
+  // 2) 핵심 요약 (금지 범위·죽은 레거시 주소가 섞인 옛 요약 줄은 자동 제외)
+  const summary = leadLines(mission.finalReport, 6, 180)
+    .filter((s) => findScopeViolations(mission, s).length === 0 && !STALE_LEGACY_URL_RE.test(s))
+    .slice(0, 3);
   if (summary.length) {
     lines.push('');
     lines.push('**📝 핵심 요약**');
@@ -1361,6 +1394,7 @@ export function buildCompletionReport(
     checklistGroups,
     checklistItems: allChecklistItems,
     reviewTasks,
+    projectOpenCount: projectOpen.length,
     reportKey
   };
 }
@@ -1455,10 +1489,24 @@ export function buildMissionDigest(db, missionId, maxChars = 2600) {
   const mission = (db.missions || []).find((m) => m.id === missionId);
   if (!mission) return '';
   const agentMap = Object.fromEntries((db.agents || []).map((a) => [a.id, a]));
-  const tasks = (db.tasks || [])
-    .filter((t) => t.missionId === missionId)
-    .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')))
-    .slice(0, 10);
+  const cancelledMs = cancelledMilestoneIdSet(mission);
+  const cancelledTitles = (mission.plan?.milestones || []).filter((x) => x.status === 'cancelled').map((x) => x.title);
+  const allClean = (db.tasks || []).filter(
+    (t) =>
+      t.missionId === missionId &&
+      !isLeadSynthesisTask(t) &&
+      !(t.milestoneId && cancelledMs.has(t.milestoneId)) &&
+      findScopeViolations(mission, t.title || '').length === 0
+  );
+  // 진행·대기 중인 실제 작업을 먼저 보여주고, 그다음 최신 완료 작업을 채워 미완료 누락 방지
+  const openTasks = allClean
+    .filter((t) => OPEN_PROJECT_TASK_STATUSES.has(t.status) || t.status === 'awaiting_approval')
+    .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+  const openIds = new Set(openTasks.map((t) => t.id));
+  const restTasks = allClean
+    .filter((t) => !openIds.has(t.id))
+    .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+  const tasks = [...openTasks, ...restTasks].slice(0, 10);
   const lines = tasks.map(
     (t, i) => `${i + 1}. [${t.status}] ${t.title} (${agentMap[t.assigneeId]?.name || '팀원'}): ${leadLines(t.output || t.description, 2, 160).join(' / ')}`
   );
@@ -1470,8 +1518,9 @@ export function buildMissionDigest(db, missionId, maxChars = 2600) {
     `업무: ${mission.title}`,
     `원래 지시: ${oneLine(mission.directive, 500)}`,
     `목표:\n${describeMissionGoal(mission)}`,
+    cancelledTitles.length ? `범위 제외된 마일스톤(완료 성과로 세지 말 것): ${cancelledTitles.join(', ')}` : '',
     ceoMsgs.length ? `최근 CEO 발언:\n${ceoMsgs.join('\n')}` : '',
-    `작업 현황(최신순):\n${lines.join('\n')}`
+    `작업 현황(진행·대기 우선, 최신순):\n${lines.join('\n')}`
   ]
     .filter(Boolean)
     .join('\n\n')
