@@ -2204,7 +2204,7 @@ async function runTests() {
       assert.equal(orchMod.detectCeoAssignee('Cue에게 맡겨줘', ids), 'agent_cue');
       assert.equal(orchMod.detectCeoAssignee('aside가 준비한게 있으니 내용 받아와', ids), '', 'mentioning Aside as a source is not an assignment');
       assert.equal(orchMod.detectCeoAssignee('피클 말고 진행', ids), '', 'only a negation, no pick');
-      assert.equal(orchMod.detectCeoAssignee('muse로 진행하고 피클로 확인', ids), '', 'two picks are ambiguous → no override');
+      assert.equal(orchMod.detectCeoAssignee('muse로 진행하고 피클로 처리', ids), '', 'two picks are ambiguous → no override');
     }
 
     // Clean reset after tests
