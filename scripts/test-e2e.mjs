@@ -2455,6 +2455,56 @@ async function runTests() {
       assert.equal(new URL('./?view=approvals', ghScope).href, 'https://alpinu83.github.io/ai-ceo-hub/?view=approvals');
     }
 
+    // 37. 스마트 바로 지시(4종 의도 분리 · 고정 지침 오염 방지 · 개발팀 직행) 및 AGY 팀장 실시간 모델 보고
+    {
+      const { detectQuickOrderIntent } = await import('../src/hub/ceo-chat.js');
+      assert.deepEqual(detectQuickOrderIntent('아직 팀장에 agy hydrogen이 있는거 같아 확인해봐'), { mode: 'system_dev', devAction: 'inspect' });
+      assert.deepEqual(detectQuickOrderIntent('결재 알람 누르면 매번 셈노트로 가는데 고쳐줘'), { mode: 'system_dev', devAction: 'code' });
+      assert.deepEqual(detectQuickOrderIntent('앞으로 쇼츠는 40초 이내로 해'), { mode: 'policy', devAction: '' });
+      assert.deepEqual(detectQuickOrderIntent('지금 팀장 무슨 모델이야?'), { mode: 'question', devAction: '' });
+      assert.deepEqual(detectQuickOrderIntent('쇼츠 대본 다시 써줘'), { mode: 'project_task', devAction: '' });
+      assert.deepEqual(detectQuickOrderIntent('쇼츠 결재 빨리 확인해줘'), { mode: 'project_task', devAction: '' });
+
+      // 37b. PC 감시기 폴링 시 ?model=gemini-4-neon 실시간 기록 및 상태 노출
+      const pollRes = await (await fetch(`${BASE}/api/lead-jobs?worker=agy_lead&model=gemini-4-neon&${tokQ}`)).json();
+      assert.equal(pollRes.status?.agyModel, 'gemini-4-neon', 'lead-jobs poll must persist reported leadModel');
+      assert.ok((pollRes.status?.onDutyLabel || '').includes('Neon'), 'onDutyLabel should reflect reported Neon model');
+
+      const beforeState = await (await fetch(`${BASE}/api/state`)).json();
+      assert.equal(beforeState.leadDesk?.agyModel, 'gemini-4-neon', '/api/state must expose live agyModel');
+      const pinnedCountBefore = (beforeState.memory?.facts || []).filter((f) => f.pinned).length;
+
+      // 37c. 바로 지시로 시스템/모델 점검 요청 → 고정 지침 오염 없이 Aside 개발팀 직행
+      const sysCheckRes = await (
+        await fetch(`${BASE}/api/chat/send`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: '아직 팀장에 AGY Hydrogen이 있는 것 같은데 확인해 봐', missionId: '', quickOrder: true })
+        })
+      ).json();
+      assert.equal(sysCheckRes.intake?.mode, 'system_dev', 'system check quickOrder must route as system_dev');
+      assert.ok(/^OUT-/.test(sysCheckRes.intake?.outsourceId || ''), 'system_dev quickOrder must create an outsourcing request');
+      const createdReq = (sysCheckRes.state?.outsourcing || []).find((r) => r.id === sysCheckRes.intake.outsourceId);
+      assert.equal(createdReq?.pinnedWorker, 'aside', 'system inspection quickOrder must route directly to Aside');
+      assert.equal(createdReq?.repo, 'alpinu83/ai-ceo-hub');
+      assert.ok((createdReq?.goal || '').includes('표면 문구·명칭만 대충 바꾸지 말고'), 'goal must forbid superficial label-only changes');
+      const pinnedCountAfterCheck = (sysCheckRes.state?.memory?.facts || []).filter((f) => f.pinned).length;
+      assert.equal(pinnedCountAfterCheck, pinnedCountBefore, '1-off system check quickOrder must NOT pollute pinned permanent directives');
+
+      // 37d. 바로 지시 단순 질문 → 고정 지침·외주 미생성
+      const qRes = await (
+        await fetch(`${BASE}/api/chat/send`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: '지금 팀장 무슨 모델이야?', missionId: '', quickOrder: true })
+        })
+      ).json();
+      assert.equal(qRes.intake?.mode, 'question', 'simple status question must route as question');
+      assert.equal(qRes.intake?.outsourceId || '', '', 'simple question must not create outsourcing request');
+      const pinnedCountAfterQ = (qRes.state?.memory?.facts || []).filter((f) => f.pinned).length;
+      assert.equal(pinnedCountAfterQ, pinnedCountBefore, 'simple question must NOT pollute pinned permanent directives');
+    }
+
     // Clean reset after tests
     await fetch(`${BASE}/api/reset`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: 'RESET-ALL-DATA' }) });
     console.log('✅ All AI CEO Hub E2E tests (REST + Continuous Project Loop + Team Lead Chat + Official MCP SDK + Async Pickle HTTPS Inbox + Heartbeat + Cascade Delete + Web Push + Telegram) passed!');

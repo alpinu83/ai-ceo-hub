@@ -1836,7 +1836,8 @@ export async function classifyChatDirective({ text, mission, tasks = [], agents,
 
   const system = `당신은 AI 조직의 총괄 팀장입니다. 회의실에서 CEO가 한 말이 실제 업무 지시인지 판단하고, 지시라면 1~3개의 구체적 업무로 바꾸세요.
 규칙:
-- 단순 질문·의견·칭찬은 directive가 아닙니다. tasks는 빈 배열.
+- 단순 질문·상태 확인·의견·칭찬은 directive가 아닙니다. tasks는 빈 배열.
+- CEO가 "확인해 봐/점검해 봐/왜 이래"처럼 실제 원인·동작 확인을 요청한 경우, 표면 명칭·문구만 대충 바꾸는 작업으로 왜곡하지 말고 실제 설정·동작·원인을 검증하는 업무로 작성하세요.
 - 최근 대화에서 이미 등록된 업무와 같은 내용이면 중복 업무를 만들지 마세요.
 - 사이트·앱 코드/문구/화면 수정은 isCodeChange=true 이고 IT유지보수팀(agent_it_dev)에 배정하세요.
 - 외부 계정(애드센스·GA4·서치콘솔 등) 확인은 팀이 직접 조회할 수 없으므로 "확인 방법 가이드와 후속 작업 준비"로 업무를 만드세요.
@@ -1949,8 +1950,8 @@ ${
       }
     } else if (ag.tier === 'lead') {
       replyText = actionNote
-        ? `접수했습니다. ${actionNote} (세부 검수·계획은 팀장 업무함에서 주간 AGY Hydrogen · 야간 Gemini 앱이 이어서 처리합니다.)`
-        : '말씀을 기록했습니다. 백그라운드 팀장 판단(검수·작전 계획·마일스톤)은 팀장 업무함(주간 AGY Hydrogen · 야간 Gemini 앱)이 처리합니다.';
+        ? `접수했습니다. ${actionNote} (세부 검수·계획은 팀장 업무함에서 주간 AGY Neon · 야간 Gemini 앱이 이어서 처리합니다.)`
+        : '말씀을 기록했습니다. 백그라운드 팀장 판단(검수·작전 계획·마일스톤)은 팀장 업무함(주간 AGY Neon · 야간 Gemini 앱)이 처리합니다.';
       statusText = '팀장 업무함 접수';
     } else {
       replyText = buildHonestDispatchNotice(ag, userMessage, agTasks);

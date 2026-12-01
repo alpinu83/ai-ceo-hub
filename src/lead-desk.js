@@ -68,25 +68,46 @@ export function leadWorkerOnline(db, worker) {
 export function agyLeadAvailable(db) {
   return leadWorkerOnline(db, 'agy_lead') && !agyUsageLimited(db);
 }
-export function touchLeadWorker(db, worker, action = 'poll') {
+function shortModelLabel(slug = '') {
+  const s = String(slug || '').toLowerCase();
+  if (s.includes('carbon')) return 'Carbon';
+  if (s.includes('neon')) return 'Neon';
+  if (s.includes('hydrogen')) return 'Hydrogen';
+  return slug ? String(slug).slice(0, 24) : 'Neon';
+}
+
+export function leadWorkerModel(db, worker) {
+  return db.agentConnections?.[`lead:${worker}`]?.model || '';
+}
+
+export function touchLeadWorker(db, worker, action = 'poll', { model = '' } = {}) {
   if (!LEAD_WORKERS[worker]) return;
   if (!db.agentConnections || typeof db.agentConnections !== 'object') db.agentConnections = {};
-  db.agentConnections[`lead:${worker}`] = { lastSeenAt: new Date().toISOString(), lastAction: action };
+  const prev = db.agentConnections[`lead:${worker}`] || {};
+  const cleanModel = String(model || prev.model || '').trim().slice(0, 60);
+  db.agentConnections[`lead:${worker}`] = {
+    lastSeenAt: new Date().toISOString(),
+    lastAction: action,
+    ...(cleanModel ? { model: cleanModel } : {})
+  };
 }
 
 /** 지금 팀장 근무 상태 (화면·텔레그램 표시용) */
 export function leadDeskStatus(db) {
   const agy = agyLeadAvailable(db);
+  const agyModel = leadWorkerModel(db, 'agy_lead');
+  const agyTag = shortModelLabel(agyModel);
   const list = jobs(db);
   return {
     enabled: getLeadDeskSettings(db.settings).enabled,
     onDuty: agy ? 'agy_lead' : geminiApiLive() ? 'gemini_api' : 'gemini_app',
     onDutyLabel: agy
-      ? '주간 팀장: AGY (Neon)'
+      ? `주간 팀장: AGY (${agyTag})`
       : geminiApiLive()
         ? `팀장: Gemini API${agyUsageLimited(db) ? ' (AGY 사용량 한도)' : ' (AGY 꺼짐)'}`
         : '당직 팀장: Gemini 앱 (API 한도)',
     agyLimited: agyUsageLimited(db),
+    agyModel: agyModel || '',
     agyLastSeenAt: leadWorkerSeenAt(db, 'agy_lead'),
     geminiAppLastSeenAt: leadWorkerSeenAt(db, 'gemini_app'),
     open: list.filter((j) => ['open', 'claimed'].includes(j.status)).length,
@@ -98,7 +119,8 @@ export function leadDeskStatus(db) {
 export function leadSpeakerProfile(db) {
   if (!getLeadDeskSettings(db?.settings).enabled) return null;
   const agy = agyLeadAvailable(db);
-  if (agy) return { id: 'agent_gemini_neon', name: '총괄 팀장 (AGY · Neon)', roleTitle: '주간 총괄 팀장 · AGY (Neon)', shortCode: 'AG', accent: '#0E6245', onDuty: 'agy_lead' };
+  const agyTag = shortModelLabel(leadWorkerModel(db, 'agy_lead'));
+  if (agy) return { id: 'agent_gemini_neon', name: `총괄 팀장 (AGY · ${agyTag})`, roleTitle: `주간 총괄 팀장 · AGY (${agyTag})`, shortCode: 'AG', accent: '#0E6245', onDuty: 'agy_lead' };
   // AGY가 없으면 실제로 판단하는 쪽: 쓸 수 있는 Gemini API가 있으면 API 팀장, API가 모두 막혔을 때만 Gemini 앱 당직
   return geminiApiLive()
     ? { id: 'agent_gemini_neon', name: '총괄 팀장 (Gemini API)', roleTitle: '총괄 팀장 · Gemini API (Hydrogen)', shortCode: '팀장', accent: '#2563EB', onDuty: 'gemini_api' }
