@@ -702,7 +702,7 @@ export async function applyApprovedCodeChange(aprId) {
 const PC_WATCHER_RULES = [
   { key: 'agy_lead', label: 'AGY 팀장 감시기', re: /^scripts\/windows\/(?:ceo-hub-agy-lead-watcher|install-agy-lead-watcher)\.ps1$/i, cmd: 'scripts/windows/install-agy-lead-watcher.ps1 -UpdateOnly' },
   { key: 'agy_code', label: 'AGY 코딩 감시기', re: /^scripts\/windows\/(?:ceo-hub-agy-watcher|install-agy-watcher)\.ps1$/i, cmd: 'scripts/windows/install-agy-watcher.ps1 -UpdateOnly' },
-  { key: 'usage', label: 'AI 사용량 리포터', re: /^scripts\/windows\/(?:ceo-hub-usage-reporter|install-usage-reporter)\.ps1$/i, cmd: 'scripts/windows/install-usage-reporter.ps1 -UpdateOnly' },
+  { key: 'usage', label: 'AI 사용량 리포터', re: /^scripts\/windows\/ceo-hub-usage-reporter\.ps1$/i, cmd: 'scripts/windows/ceo-hub-usage-reporter.ps1 -Install (최신 main으로 재설치·재시작, 확인: -Status)' },
   { key: 'aside', label: 'Aside 감시기', re: /^scripts\/windows\/ceo-hub-watcher\.ps1$/i, cmd: '로컬 Aside 감시기(%LOCALAPPDATA%\\CeoHubWatcher\\ceo-hub-watcher.ps1)를 최신 main으로 동기화·재시작' }
 ];
 
