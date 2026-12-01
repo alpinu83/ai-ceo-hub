@@ -1,6 +1,6 @@
 // lead-desk.js: 팀장 업무함 (팀장 판단을 깨어 있는 팀장에게 보내고 결과를 받아 적용)
 //
-//  주간 팀장  : AGY 팀장 감시기 (Antigravity, Hydrogen 고정) · 최근 3분 안에 접속했을 때
+//  주간 팀장  : AGY 팀장 감시기 (Antigravity, Neon 고정) · 최근 3분 안에 접속했을 때
 //  야간 당직  : Gemini 앱 예약 작업 (MCP 도구로 가져가 처리, 1시간 안팎 주기)
 //  비상 대비  : 기존 Gemini 무료 API (당직 팀장이 오래 처리하지 않으면)
 //
@@ -21,7 +21,7 @@ function geminiApiLive() {
 }
 
 export const LEAD_WORKERS = {
-  agy_lead: 'AGY 팀장 (Hydrogen)',
+  agy_lead: 'AGY 팀장 (Neon)',
   gemini_app: 'Gemini 앱 당직 팀장'
 };
 export const LEAD_ONLINE_MS = 3 * 60 * 1000; // 감시기가 이 시간 안에 접속했으면 근무 중
