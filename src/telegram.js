@@ -96,11 +96,11 @@ async function deliverApprovalDeliverable(token, chatId, aprId, callbacks) {
   }
   const title = escapeHtml(String(d.title || aprId).slice(0, 200));
   if (!d.sectionCount) {
-    await sendTelegramText(token, chatId, `<b>${title}</b>\n이 안건에는 아직 첨부할 시안·계획서·외주 결과가 없습니다. 결재 카드의 요약이 전부입니다.`).catch(() => {});
+    await sendTelegramText(token, chatId, `<b>${title}</b>\n이 안건에는 아직 첨부할 시안·계획서·협업 결과가 없습니다. 결재 카드의 요약이 전부입니다.`).catch(() => {});
     return { ok: true, text: '첨부할 성과품이 없습니다' };
   }
   try {
-    await sendTelegramDocument(token, chatId, d.filename, d.markdown, `📎 <b>성과품</b> · ${title}\n${d.sectionCount}개 항목(시안·계획서·외주 결과 등). 결정은 결재 카드 버튼으로 해 주세요.`);
+    await sendTelegramDocument(token, chatId, d.filename, d.markdown, `📎 <b>성과품</b> · ${title}\n${d.sectionCount}개 항목(시안·계획서·협업 결과 등). 결정은 결재 카드 버튼으로 해 주세요.`);
     return { ok: true, text: '성과품 파일을 보냈습니다' };
   } catch (err) {
     await sendTelegramText(token, chatId, `성과품 파일 전송 실패: ${escapeHtml(String(err.message || err).slice(0, 200))}`).catch(() => {});
@@ -420,7 +420,7 @@ export async function handleTelegramUpdate(update, callbacks) {
       if (r?.ok && cq.message?.chat?.id) await sendTelegramText(tg.botToken, cq.message.chat.id, escapeHtml(r.text)).catch(() => {});
       return { handled: true, shorts: parts[1] };
     }
-    // 외주: 대표님 개입 후 재개 / 다른 작업자로 넘기기 / 취소
+    // 협업: 대표님 개입 후 재개 / 다른 작업자로 넘기기 / 취소
     if (parts[0] === 'out' && parts.length === 3 && typeof callbacks.onOutsourceCallback === 'function') {
       const r = await callbacks.onOutsourceCallback(parts[1], parts[2]);
       await tgCall(tg.botToken, 'answerCallbackQuery', { callback_query_id: cq.id, text: String(r?.text || '처리됨').slice(0, 180) }).catch(() => {});
@@ -536,7 +536,7 @@ export async function handleTelegramUpdate(update, callbacks) {
       }
     }
 
-    // 외주 라우팅: /route auto|aside|antigravity, /away 3, /office, /out [OUT-ID 작업자]
+    // 협업 라우팅: /route auto|aside|antigravity, /away 3, /office, /out [OUT-ID 작업자]
     const outCmd = text.match(/^\/(route|away|office|out)(?:@\S+)?\s*([\s\S]*)$/i);
     if (outCmd && typeof callbacks.onOutsourceCommand === 'function') {
       const reply = await callbacks.onOutsourceCommand(outCmd[1].toLowerCase(), outCmd[2] || '');

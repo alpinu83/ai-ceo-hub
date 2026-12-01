@@ -1129,7 +1129,7 @@ export async function executeAgentTask({ task, mission, agent, settings, priorOu
 4. 연동된 GitHub 저장소의 코드·SEO·데이터 수정안은 IT 유지보수팀이 \`실코드 수정 · GitHub PR\`로 즉시 반영할 수 있게 **대상 파일 경로와 구체적 변경 내용**을 명확히 제시하세요.
 5. 아래 [CEO 전역 지침]과 [회사 기억]은 이전 대화·결정의 요약입니다. 이미 결정·반려된 내용을 되풀이하지 말고, 그 결정을 전제로 작업하세요.
 6. 당신의 결과물은 팀장이 검토합니다. "정보를 주세요·접근할 수 없습니다"라는 답만 쓰면 완료로 인정되지 않고 다시 배정됩니다. 저장소가 없거나 값을 모르면 가정을 "가정:"으로 밝히고, 바로 쓸 수 있는 결과물(파일 경로와 전체 내용, 완성 문서)을 끝까지 만드세요. 확인이 필요한 항목은 맨 끝 "확인 필요" 목록으로 모으세요.
-7. 오직 로그인이 필요한 계정·콘솔 작업(애드센스·서치콘솔 설정, 결제 수단 등)이나 실제 브라우저 조작이 꼭 필요한 일만 결과 맨 앞줄에 \`[외주 필요: 구체적인 사유]\`를 쓰세요(저장소 미연결·정보 부족은 외주 사유가 아님). 그 아래에 외부 작업자가 바로 시작할 수 있게 해야 할 일·완료 기준·확인할 곳을 정리하세요.`;
+7. 오직 로그인이 필요한 계정·콘솔 작업(애드센스·서치콘솔 설정, 결제 수단 등)이나 실제 브라우저 조작이 꼭 필요한 일만 결과 맨 앞줄에 \`[협업 필요: 구체적인 사유]\`를 쓰세요(저장소 미연결·정보 부족은 협업 사유가 아님). 그 아래에 외부 작업자가 바로 시작할 수 있게 해야 할 일·완료 기준·확인할 곳을 정리하세요.`;
     const companyCtx = companyContextFor(mission?.id);
     const companyCtxCompact = companyContextFor(mission?.id, { compact: true });
     // 작업 유형에 맞는 스킬(절차·출력 형식·자체 점검표) 주입
@@ -1459,7 +1459,7 @@ export async function leadReviewDeliverable({ task, output, mission, agents, set
   2) refinedReport: 팀원 원문을 그대로 복붙하지 말고, 대표님이 원문을 뒤지지 않아도 바로 판단할 수 있게 **## 핵심 결론 / ## 정리된 내용 / ## 리스크·확인 포인트 / ## 팀장 검토 의견** 구조의 양질의 한국어 마크다운 보고서로 재가공하세요. (쇼츠 대본이라면 장면별 자막·핵심 포인트·논조·사실/의견 구분을 사람이 읽기 좋게 정리)
   3) recommendedAction: 승인/조건부 승인/수정 요청 중 팀장 권고안과 근거 1~2문장.
 - 판정 범위는 이 작업의 [요구사항]과 [완료 기준]뿐입니다. 프로젝트 전체 목표나 다른 작업의 일(예: 분석 작업에 코드 수정·PR·배포·색인 요청)을 이 결과물에 요구하지 마세요. 필요한 후속 일은 feedback에 "후속 작업 제안"으로만 적고 판정에는 반영하지 마세요.
-- 팀원은 PR 생성·머지·배포·계정 로그인을 직접 할 수 없습니다(IT팀 코드 반영 절차와 외주가 담당). 그런 실행을 하지 않았다는 이유로 revise 금지.
+- 팀원은 PR 생성·머지·배포·계정 로그인을 직접 할 수 없습니다(IT팀 코드 반영 절차와 협업이 담당). 그런 실행을 하지 않았다는 이유로 revise 금지.
 ${mission ? `\n${buildMissionBrief(mission)}` : ''}`;
   // 저장소 실제 확인: 검수자가 파일 존재 여부를 추측하지 않게 (없는 파일 판정 오류 방지)
   const snapshot = mission?.githubRepo ? await missionRepoSnapshot(mission, settings).catch(() => null) : null;
@@ -1675,6 +1675,39 @@ ${buildComplianceChecklist(mission)}${extraNote ? `\n\n${extraNote}` : ''}`;
 /**
  * Resolve which AI team members should speak in response to a CEO chat message
  */
+// 팀원 이름 뒤에 "아니고/아니라/말고/빼고/제외"가 붙으면 그 팀원을 빼라는 뜻
+const MENTION_NEGATION_RE = '\\s*(이|가|은|는|을|를|한테|에게)?\\s*(아니고|아니라|아닌|말고|빼고|빼|제외|대신)';
+function isNegatedMention(text, aliasRe) {
+  const src = aliasRe.source.replace(/@\?/g, '');
+  try {
+    return new RegExp('(' + src + ')' + MENTION_NEGATION_RE, 'i').test(text);
+  } catch {
+    return false;
+  }
+}
+
+const CEO_ASSIGNEE_ALIASES = [
+  { id: 'agent_muse', re: /뮤즈|muse/i },
+  { id: 'agent_pickle', re: /피클|알렉스|pickle/i },
+  { id: 'agent_cue', re: /큐이|manus\s*cue|\bcue\b|마누스/i },
+  { id: 'agent_vooy', re: /부이|vooy/i },
+  { id: 'agent_instinct', re: /인스팅스|인스팅트|instinct/i },
+  { id: 'agent_aside', re: /\baside\b|어사이드/i },
+  { id: 'agent_agy', re: /\bagy\b|antigravity|안티그래비티/i }
+];
+/** 대표님이 담당자를 직접 정했는지 ("Muse로 진행", "피클이 아니고 Muse로", "Cue에게 맡겨") → 그 팀원 id (빼라고 한 팀원은 제외) */
+export function detectCeoAssignee(text = '', activeIds = []) {
+  const t = String(text || '');
+  const hits = [];
+  for (const a of CEO_ASSIGNEE_ALIASES) {
+    if (!activeIds.includes(a.id)) continue;
+    const src = a.re.source;
+    const assign = new RegExp('(' + src + ')\\s*(으로|로|에게|한테|가|이)\\s*(진행|맡|해|처리|게시|담당|작성|올려|발행)', 'i');
+    if (assign.test(t) && !isNegatedMention(t, a.re)) hits.push(a.id);
+  }
+  return hits.length === 1 ? hits[0] : '';
+}
+
 function pickResponders(text, agents, mission, tasks) {
   const active = agents.filter((a) => a.active);
   const lower = text.toLowerCase();
@@ -1707,7 +1740,8 @@ function pickResponders(text, agents, mission, tasks) {
   }
 
   for (const item of aliasMap) {
-    if (item.re.test(lower)) {
+    // "피클이 아니고 Muse로", "피클 말고"처럼 빼라고 한 팀원은 응답·전달 대상에서 제외
+    if (item.re.test(lower) && !isNegatedMention(lower, item.re)) {
       const ag = active.find((a) => a.id === item.id);
       if (ag && !matched.some((m) => m.id === ag.id)) matched.push(ag);
     }
@@ -1820,6 +1854,9 @@ ${assignmentRules ? `\n${assignmentRules}` : ''}`;
         ...t,
         assigneeId: validIds.has(t.assigneeId) ? t.assigneeId : t.isCodeChange && validIds.has('agent_it_dev') ? 'agent_it_dev' : fallbackWorker.id
       }));
+      // 대표님이 담당자를 직접 지정했으면(예: "블로그 게시는 피클이 아니고 Muse로") 코드 작업이 아닌 일은 그 팀원에게 고정
+      const ceoPick = detectCeoAssignee(text, [...validIds]);
+      if (ceoPick) object.tasks = object.tasks.map((t) => (t.isCodeChange ? t : { ...t, assigneeId: ceoPick }));
       return { ...object, usedModel: m.label || '' };
     } catch {
       // try next model

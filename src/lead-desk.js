@@ -9,6 +9,16 @@
 //  - 서버는 기다리지 않음: 업무함에 올리고 "대기"로 돌려준 뒤, 결과가 제출되면 원래 일을 다시 이어서 처리
 import { appendLog, loadDb, saveDb, uid } from './store.js';
 import { agyUsageLimited } from './subscription-usage.js';
+import { isProviderCooling } from './ai-guard.js';
+
+/** Gemini API 팀장을 지금 쓸 수 있는지 (쿨다운·하루 한도가 아님) */
+function geminiApiLive() {
+  try {
+    return !isProviderCooling('gemini');
+  } catch {
+    return true;
+  }
+}
 
 export const LEAD_WORKERS = {
   agy_lead: 'AGY 팀장 (Hydrogen)',
@@ -70,8 +80,12 @@ export function leadDeskStatus(db) {
   const list = jobs(db);
   return {
     enabled: getLeadDeskSettings(db.settings).enabled,
-    onDuty: agy ? 'agy_lead' : 'gemini_app',
-    onDutyLabel: agy ? '주간 팀장: AGY (Hydrogen)' : agyUsageLimited(db) ? '팀장: Gemini API (AGY 사용량 한도)' : '당직 팀장: Gemini 앱',
+    onDuty: agy ? 'agy_lead' : geminiApiLive() ? 'gemini_api' : 'gemini_app',
+    onDutyLabel: agy
+      ? '주간 팀장: AGY (Hydrogen)'
+      : geminiApiLive()
+        ? `팀장: Gemini API${agyUsageLimited(db) ? ' (AGY 사용량 한도)' : ' (AGY 꺼짐)'}`
+        : '당직 팀장: Gemini 앱 (API 한도)',
     agyLimited: agyUsageLimited(db),
     agyLastSeenAt: leadWorkerSeenAt(db, 'agy_lead'),
     geminiAppLastSeenAt: leadWorkerSeenAt(db, 'gemini_app'),
@@ -84,8 +98,10 @@ export function leadDeskStatus(db) {
 export function leadSpeakerProfile(db) {
   if (!getLeadDeskSettings(db?.settings).enabled) return null;
   const agy = agyLeadAvailable(db);
-  return agy
-    ? { id: 'agent_gemini_neon', name: '총괄 팀장 (AGY · Hydrogen)', roleTitle: '주간 총괄 팀장 · AGY (Hydrogen)', shortCode: 'AG', accent: '#0E6245', onDuty: 'agy_lead' }
+  if (agy) return { id: 'agent_gemini_neon', name: '총괄 팀장 (AGY · Hydrogen)', roleTitle: '주간 총괄 팀장 · AGY (Hydrogen)', shortCode: 'AG', accent: '#0E6245', onDuty: 'agy_lead' };
+  // AGY가 없으면 실제로 판단하는 쪽: 쓸 수 있는 Gemini API가 있으면 API 팀장, API가 모두 막혔을 때만 Gemini 앱 당직
+  return geminiApiLive()
+    ? { id: 'agent_gemini_neon', name: '총괄 팀장 (Gemini API)', roleTitle: '총괄 팀장 · Gemini API (Hydrogen)', shortCode: '팀장', accent: '#2563EB', onDuty: 'gemini_api' }
     : { id: 'agent_gemini_neon', name: '총괄 팀장 (Gemini 앱 당직)', roleTitle: '당직 총괄 팀장 · Gemini 앱', shortCode: '팀장', accent: '#2563EB', onDuty: 'gemini_app' };
 }
 
