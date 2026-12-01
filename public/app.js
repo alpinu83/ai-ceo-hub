@@ -3405,6 +3405,7 @@ function renderIntegrationsView() {
   setConnBadge('status-pickle-live', 'agent_pickle');
   setConnBadge('status-cue-live', 'agent_cue');
   setConnBadge('status-instinct-live', 'agent_instinct');
+  setConnBadge('status-vooy-live', 'agent_vooy'); // 12/1: 부이는 HTML에 '대기 중'이 고정돼 있어 실제 통신 기록이 안 보였음
 
   const tg = s.telegram || {};
   document.getElementById('tg-chat-id').value = tg.chatId || '';
