@@ -28,6 +28,10 @@ self.addEventListener('fetch', (event) => {
   );
 });
 
+function swBaseUrl() {
+  return self.registration?.scope || new URL('./', self.location.href).href;
+}
+
 // Receive Web Push (works even when app is closed / phone screen is locked!)
 self.addEventListener('push', (event) => {
   let data = { title: 'CEO Office', body: '새 알림이 도착했습니다.', url: './?view=approvals', tag: 'ceo-office' };
@@ -38,12 +42,13 @@ self.addEventListener('push', (event) => {
       data.body = event.data.text();
     }
   }
+  const iconUrl = new URL('./icons/icon-192.png', swBaseUrl()).href;
 
   event.waitUntil(
     self.registration.showNotification(data.title || 'CEO Office', {
       body: data.body || '',
-      icon: './icons/icon-192.png',
-      badge: './icons/icon-192.png',
+      icon: iconUrl,
+      badge: iconUrl,
       vibrate: [120, 60, 120],
       tag: data.tag || 'ceo-office',
       renotify: true,
@@ -55,12 +60,13 @@ self.addEventListener('push', (event) => {
 // Focus or open CEO Office directly to the target tab (approvals / missions) when tapped
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const targetUrl = new URL(event.notification.data?.url || './', self.location.origin).href;
+  const baseUrl = swBaseUrl();
+  const targetUrl = new URL(event.notification.data?.url || './', baseUrl).href;
 
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientsList) => {
       for (const client of clientsList) {
-        if (client.url.startsWith(self.location.origin) && 'focus' in client) {
+        if (client.url.startsWith(baseUrl) && 'focus' in client) {
           client.navigate(targetUrl).catch(() => {});
           return client.focus();
         }

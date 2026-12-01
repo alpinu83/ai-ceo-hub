@@ -2446,6 +2446,15 @@ async function runTests() {
       assert.equal(dup, null, 'duplicate PC update for same PR should not be created');
     }
 
+    // 36. PWA Service Worker(public/sw.js): GitHub Pages(/ai-ceo-hub/) 푸시 알림 클릭 시 루트(셈노트)가 아닌 /ai-ceo-hub/?view=approvals로 이동
+    {
+      const swSrc = await (await fetch(`${BASE}/sw.js`)).text();
+      assert.ok(!swSrc.includes('self.location.origin'), 'sw.js must not resolve notificationclick against bare origin');
+      assert.ok(swSrc.includes('self.registration?.scope'), 'sw.js should resolve notification URL against registration scope');
+      const ghScope = 'https://alpinu83.github.io/ai-ceo-hub/';
+      assert.equal(new URL('./?view=approvals', ghScope).href, 'https://alpinu83.github.io/ai-ceo-hub/?view=approvals');
+    }
+
     // Clean reset after tests
     await fetch(`${BASE}/api/reset`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: 'RESET-ALL-DATA' }) });
     console.log('✅ All AI CEO Hub E2E tests (REST + Continuous Project Loop + Team Lead Chat + Official MCP SDK + Async Pickle HTTPS Inbox + Heartbeat + Cascade Delete + Web Push + Telegram) passed!');
