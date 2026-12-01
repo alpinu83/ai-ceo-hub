@@ -158,7 +158,15 @@ export function registerOutsourcingRoutes(app) {
     const db = loadDb();
     if (!outsourceAuthOk(c, db, body)) return c.json({ error: '인증 필요' }, 401);
     try {
-      const req = await requestCeoAction(c.req.param('id'), { worker: body.worker, action: body.action, detail: body.detail });
+      const req = await requestCeoAction(c.req.param('id'), {
+        worker: body.worker,
+        action: body.action,
+        detail: body.detail,
+        why: body.why,
+        steps: body.steps,
+        links: body.links,
+        afterDone: body.afterDone || body.after_done
+      });
       return c.json({ ok: true, request: summarizeRequest(req) });
     } catch (err) {
       return c.json({ ok: false, error: err.message }, 400);

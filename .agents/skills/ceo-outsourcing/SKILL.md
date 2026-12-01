@@ -28,7 +28,8 @@ CEO Office(https://ai-ceo-hub.onrender.com)의 무료 AI 팀이 할 수 없어�
    - **외부 자문**: ① 총평 한 줄 ② 사실과 다르거나 근거 없는 주장 ③ 빠진 리스크 ④ 바로 실행할 개선안 3가지 ⑤ 승인/수정 후 승인/반려 의견. 라이브 사이트와 저장소를 직접 확인하고 확인한 사실과 추정을 구분한다.
    - **브라우저·계정 작업**: 브라우저로 확인한다. 결제·광고비 집행·외부 발송·되돌리기 어려운 변경은 하지 않는다.
    - **리서치·실무**: 출처를 확인하고 적는다. (`대표님 돈벌어다주기` 프로젝트에서 세금·세무 주제는 절대 제안 금지)
-5. 로그인, 2단계 인증, CAPTCHA, 결제·발송 승인처럼 대표님만 할 수 있는 순간이 오면 억지로 진행하지 말고 `request_ceo_action`으로 무엇이 필요한지 한 줄과 방법을 알린 뒤 다음 요청으로 넘어간다. 대표님이 처리하고 재개하면 다시 배정된다.
+5. 로그인, 2단계 인증, CAPTCHA, 결제·발송 승인처럼 대표님만 할 수 있는 순간이 오면 억지로 진행하지 말고 `request_ceo_action`으로 알린 뒤 다음 요청으로 넘어간다.
+   - **작성 규칙 (모바일 10초 컷)**: 내부 정책 번호·파일명(`.md`, `.png`) 나열·작업 로그 덤프 금지. 반드시 `action`(지금 하실 일 1줄), `steps`(따라 할 순서 2~3단계), `links`(바로 열 `https://` 링크), `why`(이유 1줄), `after_done`(완료 버튼 누르면 AI가 이어서 할 일 1줄)을 채운다.
 6. `submit_outsourcing_result`로 제출한다: request_id, worker "antigravity", summary(2~4문장), document(마크다운 전문), 코드면 pr_url.
 7. 남은 요청이 있으면 반복한다.
 
@@ -37,5 +38,5 @@ CEO Office(https://ai-ceo-hub.onrender.com)의 무료 AI 팀이 할 수 없어�
 - 목록: `GET https://ai-ceo-hub.onrender.com/api/outsourcing?worker=antigravity`
 - 잡기: `POST .../api/outsourcing/<ID>/claim` {"worker":"antigravity"}
 - 반려·넘기기: `POST .../api/outsourcing/<ID>/pass` {"worker":"antigravity","to":"aside","reason":"..."}
-- 대표님 필요: `POST .../api/outsourcing/<ID>/need-ceo` {"worker":"antigravity","action":"...","detail":"..."}
+- 대표님 필요: `POST .../api/outsourcing/<ID>/need-ceo` {"worker":"antigravity","action":"지금 하실 일 한 줄","steps":["1단계","2단계"],"links":[{"label":"열어볼 링크","url":"https://..."}],"why":"이유 한 줄","after_done":"완료 후 AI가 이어서 할 일"}
 - 제출: `POST .../api/outsourcing/<ID>/submit` {"worker":"antigravity","summary":"...","document":"...","prUrl":""}

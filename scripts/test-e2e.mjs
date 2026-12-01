@@ -780,8 +780,29 @@ async function runTests() {
     assert.ok(!asideList.requests.some((r) => r.id === out2.request.id), 'aside must not see antigravity-routed requests');
     const agList = await (await fetch(`${BASE}/api/outsourcing?${tokQ}&worker=antigravity`)).json();
     assert.ok(agList.requests.some((r) => r.id === out2.request.id), 'antigravity should see its requests');
-    const needCeo = await (await fetch(`${BASE}/api/outsourcing/${out2.request.id}/need-ceo?${tokQ}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ worker: 'antigravity', action: '콘솔 로그인 필요' }) })).json();
+    const needCeo = await (
+      await fetch(`${BASE}/api/outsourcing/${out2.request.id}/need-ceo?${tokQ}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          worker: 'antigravity',
+          action: '개인 PC에서 콘솔 로그인해 주세요',
+          why: '회사 PC에서 차단되어 있습니다',
+          steps: ['1. 아래 링크 열기', '2. 로그인 후 완료 버튼 누르기'],
+          links: [{ label: '콘솔', url: 'https://github.com/alpinu83/ai-ceo-hub' }, 'blog.naver.com/alpinu', 'javascript:alert(1)'],
+          after_done: 'Aside가 바로 확인합니다'
+        })
+      })
+    ).json();
     assert.equal(needCeo.ok, true, 'need-ceo should succeed');
+    assert.equal(needCeo.request.ceoAction.why, '회사 PC에서 차단되어 있습니다', 'ceoAction.why should be saved');
+    assert.deepEqual(needCeo.request.ceoAction.steps, ['아래 링크 열기', '로그인 후 완료 버튼 누르기'], 'ceoAction.steps should be normalized');
+    assert.equal(needCeo.request.ceoAction.links.length, 2, 'unsafe javascript: link should be filtered out');
+    assert.equal(needCeo.request.ceoAction.links[1].url, 'https://blog.naver.com/alpinu', 'bare domain link should be normalized to https');
+    assert.equal(needCeo.request.ceoAction.afterDone, 'Aside가 바로 확인합니다', 'ceoAction.afterDone should be saved');
+    const inboxAfterCeo = await (await fetch(`${BASE}/api/ceo-inbox`)).json();
+    const outInboxItem = inboxAfterCeo.items.find((it) => it.action?.id === out2.request.id);
+    assert.ok(outInboxItem && !String(outInboxItem.title).startsWith('OUT-'), 'ceo-inbox outsource item title should not expose raw OUT- ID');
     const resumed = await (await fetch(`${BASE}/api/outsourcing/${out2.request.id}/resume`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ worker: 'aside' }) })).json();
     const out2Row = resumed.state.outsourcing.find((r) => r.id === out2.request.id);
     assert.equal(out2Row.status, 'open', 'resume should reopen the request');

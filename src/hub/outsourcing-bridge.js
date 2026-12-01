@@ -314,29 +314,37 @@ export async function handleOutsourceNeedsCeo(id) {
   if (!req?.ceoAction) return;
   const mission = db.missions.find((m) => m.id === req.missionId);
   const a = req.ceoAction;
-  if (mission) leadSay(db, mission, '대표님 개입 필요', `협업 ${req.id} "${req.title}" — ${a.by || '외부 AI'}가 대표님 손이 필요하다고 알렸습니다: ${a.action}${a.detail ? ` (${oneLineText(a.detail, 200)})` : ''}. 처리하신 뒤 "재개"를 눌러 주세요.`);
+  const workerName = OUTSOURCE_WORKER_LABELS[a.by] || a.by || '개발팀 AI';
+  const stepSummary = Array.isArray(a.steps) && a.steps.length ? ` · 순서: ${a.steps.slice(0, 3).join(' → ')}` : '';
+  if (mission) leadSay(db, mission, '대표님 확인 필요', `"${req.title}" — ${workerName}가 대표님 확인을 요청했습니다: ${a.action}${stepSummary}. 완료 후 [다 했어요 · AI 이어서 진행] 버튼을 눌러 주세요.`);
   saveDb(db);
   const tg = db.settings.telegram || {};
   if (tg.botToken && tg.chatId) {
+    const stepsBlock = Array.isArray(a.steps) && a.steps.length
+      ? ['', '<b>📝 하실 순서</b>', ...a.steps.map((s, i) => `${i + 1}. ${escapeTelegramHtml(s)}`)]
+      : a.detail
+        ? ['', escapeTelegramHtml(oneLineText(a.detail, 420))]
+        : [];
+    const linksBlock = Array.isArray(a.links) && a.links.length
+      ? ['', '<b>🔗 바로 열기</b>', ...a.links.map((l) => `• <a href="${escapeTelegramHtml(l.url)}">${escapeTelegramHtml(l.label || l.url)}</a>`)]
+      : [];
     const html = [
-      `<b>🙋 대표님 개입 필요 · ${escapeTelegramHtml(req.id)}</b>`,
+      `<b>🙋 대표님 확인 필요</b>`,
       escapeTelegramHtml(req.title),
       '',
-      `<b>필요한 일:</b> ${escapeTelegramHtml(a.action)}`,
-      a.detail ? escapeTelegramHtml(oneLineText(a.detail, 600)) : '',
-      `<i>알린 작업자: ${escapeTelegramHtml(a.by || '외부 AI')}</i>`
+      `<b>👉 지금 하실 일:</b> ${escapeTelegramHtml(a.action)}`,
+      a.why ? `<b>💡 이유:</b> ${escapeTelegramHtml(a.why)}` : '',
+      ...stepsBlock,
+      ...linksBlock,
+      a.afterDone ? `\n<b>⏭ 완료 후:</b> ${escapeTelegramHtml(a.afterDone)}` : '',
+      `<i>요청한 AI: ${escapeTelegramHtml(workerName)}</i>`
     ]
-      .filter(Boolean)
+      .filter((x) => x !== '')
       .join('\n');
     sendTelegramText(tg.botToken, tg.chatId, html, {
       inline_keyboard: [
-        [{ text: '✅ 처리했어요 · 재개', callback_data: `out:resume:${req.id}` }],
-        [
-          { text: 'Antigravity로 재개', callback_data: `out:ag:${req.id}` },
-          { text: 'Aside로 재개', callback_data: `out:as:${req.id}` }
-        ],
-        ...(['task', 'consult', 'research'].includes(req.kind) ? [[{ text: 'Gemini 앱으로 재개', callback_data: `out:gm:${req.id}` }]] : []),
-        [{ text: '❌ 이 협업 취소', callback_data: `out:cancel:${req.id}` }]
+        [{ text: '✅ 다 했어요 · AI 이어서 진행', callback_data: `out:resume:${req.id}` }],
+        [{ text: '❌ 이 요청 취소', callback_data: `out:cancel:${req.id}` }]
       ]
     }).catch(() => {});
   }
