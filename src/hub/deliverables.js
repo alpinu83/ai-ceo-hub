@@ -1,4 +1,4 @@
-// hub/deliverables.js: 결재 안건의 성과품(시안·계획서·외주 결과·PR)을 마크다운 문서 하나로 묶습니다.
+// hub/deliverables.js: 결재 안건의 성과품(시안·계획서·협업 결과·PR)을 마크다운 문서 하나로 묶습니다.
 // 텔레그램 결재 카드의 [📎 성과품 받기] 버튼과 /doc 명령이 이 문서를 파일로 보내, 대표님이 결재 전에 실제 결과물을 볼 수 있게 합니다.
 // db를 인자로 받는 순수 함수라 저장소(store)를 건드리지 않습니다.
 
@@ -126,7 +126,7 @@ const MISSION_OUTPUT_KINDS = new Set(['stage_gate', 'next_phase', 'deliverable_r
 /**
  * 코드 결재에서 "명시적으로 연결된" 업무 ID 목록. 예전 규칙(연결 업무가 없으면 미션 최근 산출물 자동 연결)으로
  * 잘못 붙어 저장된 taskIds를 걸러낼 때 씁니다.
- * - 외부 개발팀 PR(outsourceId)·개발 설계·시스템 개선 결재: 원래 외주 요청의 taskId만 명시적 연결로 인정
+ * - 외부 개발팀 PR(outsourceId)·개발 설계·시스템 개선 결재: 원래 협업 요청의 taskId만 명시적 연결로 인정
  * - 코드 번들 PR(팀 결정 업무 taskIds로 직접 생성, outsourceId 없음)·taskId가 있는 결재: 저장된 값 유지(null 반환)
  */
 function explicitCodeApprovalTaskIds(db, apr) {
@@ -179,7 +179,7 @@ export function relatedTaskIds(db, apr) {
 
 /**
  * 모든 결재 안건에 관련 성과품(taskIds)과 체크리스트(checklist)를 자동 첨부하고 번들 문서를 반환합니다.
- * - 단일 업무 결재, 관문 결재, 다음 단계 제안, 코드 PR, 외주/MCP 결재 등 모든 결재 유형에 공통 적용됩니다.
+ * - 단일 업무 결재, 관문 결재, 다음 단계 제안, 코드 PR, 협업/MCP 결재 등 모든 결재 유형에 공통 적용됩니다.
  * - 미션 산출물 자동 연결은 관문·다음 단계·성과품 확인 결재에만 합니다. 코드 PR·개발 설계·시스템 개선·일반 단독 결재는
  *   명시적으로 연결된 업무(taskId/taskIds)만 첨부하고, 예전 규칙으로 코드 결재에 잘못 붙은 업무는 정리합니다.
  */
@@ -227,7 +227,7 @@ export function enrichApprovalDeliverables(db, apr) {
     changed = true;
   }
 
-  // 연결된 모든 산출물 + 외주 결과에서 체크리스트 항목 자동 추출·병합 (대표님 핵심 항목만, 최대 CHECKLIST_CORE_MAX건)
+  // 연결된 모든 산출물 + 협업 결과에서 체크리스트 항목 자동 추출·병합 (대표님 핵심 항목만, 최대 CHECKLIST_CORE_MAX건)
   const ckSources = [];
   for (const id of nextIds) {
     const t = (db.tasks || []).find((x) => x.id === id);
@@ -333,7 +333,7 @@ export function buildApprovalDeliverable(db, aprId) {
     });
   }
 
-  // 3) 외주 결과(자문·코드·리서치)
+  // 3) 협업 결과(자문·코드·리서치)
   const consultId = apr.consult?.requestId || apr.consultRequestId || '';
   const outs = (db.outsourcing || []).filter(
     (r) =>
@@ -342,7 +342,7 @@ export function buildApprovalDeliverable(db, aprId) {
   );
   for (const r of outs) {
     sections.push({
-      heading: `외주 결과: ${r.title || r.id} (${r.id})`,
+      heading: `협업 결과: ${r.title || r.id} (${r.id})`,
       meta: [r.result.by, r.result.prUrl].filter(Boolean).join(' · '),
       body: clip([r.result.summary, r.result.document].filter(Boolean).join('\n\n'))
     });

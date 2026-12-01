@@ -251,7 +251,7 @@ export function autoCloseObsoleteTasks(db, now = Date.now()) {
     t.autoClosedAt = nowIso;
     t.updatedAt = nowIso;
     delete t.blockedReason;
-    // 연결된 외주 요청도 함께 닫음 (작업만 닫고 요청이 남아 다른 팀원이 가져가지 않게)
+    // 연결된 협업 요청도 함께 닫음 (작업만 닫고 요청이 남아 다른 팀원이 가져가지 않게)
     if (t.outsourceId) {
       const req = (db.outsourcing || []).find((r) => r.id === t.outsourceId);
       if (req && ['open', 'claimed', 'needs_ceo'].includes(req.status)) {
@@ -356,7 +356,7 @@ export async function runWatchdog() {
             const m = db.missions.find((x) => x.id === t.missionId);
             const kind = m && getMissionRepoCfg(db.settings, m) && isCodeTask(t, ag) ? 'code' : 'task';
             const req = outsourceTask(db, t, { kind, worker: kind === 'code' ? 'antigravity' : 'any', reason: 'AI 엔진으로 3번 실행했지만 결과를 만들지 못함' });
-            actions.push(`재시도 3회 소진 → 외주 ${req.id} "${t.title}"`);
+            actions.push(`재시도 3회 소진 → 협업 ${req.id} "${t.title}"`);
           } else {
             exhausted.push(t.title);
             actions.push(`자동 재시도 3회 소진 "${t.title}"`);

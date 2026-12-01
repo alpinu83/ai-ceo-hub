@@ -215,7 +215,7 @@ export async function autoStartLiveMissionTasks(missionId, { priorRunTaskIds = [
     return Boolean(ag && internalProviders.has(ag.provider));
   });
 
-  // 무료 API 팀원이 실제로 할 수 없는 일(로그인이 필요한 계정·콘솔 작업)은 실행하지 않고 외부 AI 외주로 넘김
+  // 무료 API 팀원이 실제로 할 수 없는 일(로그인이 필요한 계정·콘솔 작업)은 실행하지 않고 외부 AI 협업으로 넘김
   const osCfgRun = getOutsourcingSettings(db.settings);
   if (osCfgRun.enabled && osCfgRun.autoForBrowser) {
     const gd = describeGoogleDataStatus(db.settings);
