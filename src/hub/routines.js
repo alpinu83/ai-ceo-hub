@@ -9,7 +9,7 @@ import { getAiProviderHealth, exportQuotaState } from '../ai-guard.js';
 import { getGithubRepoConfig } from '../it-devops.js';
 import { getOutsourcingSettings } from '../outsourcing.js';
 import { sendTelegramGated } from '../telegram.js';
-import { autoStartLiveMissionTasks, updateMissionStatus } from './missions.js';
+import { autoStartLiveMissionTasks, isCeoStopNote, leadSay, updateMissionStatus } from './missions.js';
 import { flushTelegramQueue, notifyTelegramAnomaly } from './notify.js';
 import { DEV_TEAM, dispatchDevTeamTask } from './dev-policy.js';
 import { getMissionRepoCfg, isCodeTask } from './code-pipeline.js';
@@ -222,6 +222,56 @@ export async function runRoutine(routineId, { slotKeys = [], manual = false } = 
   }
 }
 
+// ================================================================
+// 팀장 자동 정리: 대표님이 이미 접은 일·오래된 곁가지 일을 팀장이 스스로 닫음 (대표님이 따로 정리하지 않아도 되게)
+//   1) 이 업무에 대한 대표님의 가장 최근 직접 결정(ceoDecision)이 중단·종료 지시인데 아직 열려 있는 작업
+//      (예전에 내려진 중단 지시가 당시 규칙으로 반영되지 않아 남은 작업 포함)
+//   2) 놀고 있는 봇 채우기(idle_fill)로 만든 곁가지 작업이 24시간 넘게 열려 있는 경우 (기본 OFF 이후 남은 잔여분)
+//   결재 대기(awaiting_approval)·실행 중(running)·개발팀 작업은 건드리지 않음
+// ================================================================
+export const AUTO_CLOSE_STATUSES = ['queued', 'awaiting_bridge', 'blocked', 'review_pending'];
+export const IDLE_FILL_STALE_MS = 24 * 3600 * 1000;
+
+export function autoCloseObsoleteTasks(db, now = Date.now()) {
+  const closed = [];
+  const nowIso = new Date(now).toISOString();
+  for (const t of db.tasks || []) {
+    if (!AUTO_CLOSE_STATUSES.includes(t.status)) continue;
+    if (DEV_TEAM[t.assigneeId]) continue;
+    const stopNote = String(t.ceoDecision?.feedback || '').trim();
+    const ceoStopped = Boolean(stopNote) && ['revision_requested', 'rejected'].includes(t.ceoDecision?.decision) && isCeoStopNote(stopNote);
+    const created = Date.parse(t.createdAt || t.updatedAt || nowIso);
+    const staleIdle = t.source === 'idle_fill' && Number.isFinite(created) && now - created > IDLE_FILL_STALE_MS;
+    if (!ceoStopped && !staleIdle) continue;
+    const reason = ceoStopped
+      ? `대표님 중단 지시(${String(t.ceoDecision?.at || '').slice(0, 10)}: "${stopNote.slice(0, 80)}")에 따라 팀장이 정리`
+      : '곁가지(놀고 있는 봇 채우기) 작업이 24시간 넘게 남아 팀장이 정리';
+    t.status = 'rejected';
+    t.rejectionReason = `팀장 자동 정리: ${reason}`;
+    t.autoClosedAt = nowIso;
+    t.updatedAt = nowIso;
+    delete t.blockedReason;
+    // 연결된 외주 요청도 함께 닫음 (작업만 닫고 요청이 남아 다른 팀원이 가져가지 않게)
+    if (t.outsourceId) {
+      const req = (db.outsourcing || []).find((r) => r.id === t.outsourceId);
+      if (req && ['open', 'claimed', 'needs_ceo'].includes(req.status)) {
+        req.status = 'cancelled';
+        req.updatedAt = nowIso;
+        if (!Array.isArray(req.history)) req.history = [];
+        req.history.push({ at: nowIso, event: 'cancelled', by: '총괄 팀장(자동 정리)' });
+      }
+    }
+    const mission = (db.missions || []).find((m) => m.id === t.missionId);
+    if (mission) {
+      try {
+        leadSay(db, mission, '자동 정리', `"${t.title}"을(를) 닫았습니다. (${reason})`);
+      } catch {}
+    }
+    closed.push({ id: t.id, title: t.title, reason });
+  }
+  return closed;
+}
+
 /**
  * Self-maintenance: recover stuck work and restart stalled AI tasks without the CEO noticing.
  */
@@ -334,6 +384,13 @@ export async function runWatchdog() {
     if (t.triage) t.triage.scopeRetries = 0;
     relaunch.add(t.missionId);
     actions.push(`지침 위반 판정 재검사 → 위반 아님, 재검수 "${t.title}"`);
+  }
+
+  // 팀장 자동 정리: 대표님이 접은 일·오래된 곁가지 일
+  for (const c of autoCloseObsoleteTasks(db, now)) {
+    const t = db.tasks.find((x) => x.id === c.id);
+    if (t?.missionId) updateMissionStatus(db, t.missionId);
+    actions.push(`팀장 자동 정리 "${c.title}"`);
   }
 
   // 하루 한도 소진 기록을 저장해 서버가 재시작돼도 자정까지 제외가 유지되게 함
