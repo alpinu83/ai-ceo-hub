@@ -171,7 +171,7 @@ export function registerMissionsRoutes(app) {
     const results = await Promise.all(
       targets.map(async (task) => {
         const agent = agentMap[task.assigneeId] || db.agents[0];
-        // 외부 봇 업무는 봇이 직접 가져가야 함: 결재가 필요한 실행 건만 사전 승인 요청을 올리고 나머지는 그대로 둠
+        // 봇 팀원 업무는 봇이 직접 가져가야 함: 결재가 필요한 실행 건만 사전 승인 요청을 올리고 나머지는 그대로 둠
         if (EXTERNAL_PROVIDERS.has(agent.provider) && !task.requiresApproval) return { task, agent, skipped: true };
         try {
           const res = await executeAgentTask({ task, mission, agent, settings: db.settings });
@@ -191,7 +191,7 @@ export function registerMissionsRoutes(app) {
         continue;
       }
       if (EXTERNAL_PROVIDERS.has(item.agent.provider)) {
-        // 외부 봇 실행 전 사전 승인 (예약·결제 등)
+        // 봇 팀원 실행 전 사전 승인 (예약·결제 등)
         item.task.output = item.res.output;
         item.task.executionModeUsed = item.res.executionModeUsed;
         item.task.status = 'awaiting_approval';

@@ -151,15 +151,15 @@ export function registerAgentInboxRoutes(app) {
       externalBotConnected,
       lastExternalSeenAt: connInfo?.lastSeenAt || null,
       statusNote: externalBotConnected
-        ? `실제 외부 봇(${agent.name})의 접속 기록이 있습니다.`
-        : `우리 서버의 ${agent.name} 수신함 주소는 정상 열려있지만, 실제 외부 봇(${agent.name})은 아직 접속한 기록이 없습니다.`,
+        ? `실제 봇 팀원(${agent.name})의 접속 기록이 있습니다.`
+        : `우리 서버의 ${agent.name} 수신함 주소는 정상 열려있지만, 실제 봇 팀원(${agent.name})은 아직 접속한 기록이 없습니다.`,
       inboxSummary,
       company: db.settings.companyName,
       ceoName: db.settings.ceoName || '대표님',
       agent: { id: agent.id, name: agent.name, roleTitle: agent.roleTitle },
       globalDirectives: db.settings.globalDirectives || '',
       companyContext,
-      // 외부 봇도 내부 AI와 같은 스킬(절차·점검표)을 따르도록 업무별 가이드 제공
+      // 봇 팀원도 내부 AI와 같은 스킬(절차·점검표)을 따르도록 업무별 가이드 제공
       skillGuides: pendingTasks.slice(0, 5).map((t) => ({
         taskId: t.id,
         guide: renderSkills(selectSkills({ agent, task: t, purpose: 'task', settings: db.settings }), { compact: true })
