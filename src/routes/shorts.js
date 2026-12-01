@@ -3,7 +3,7 @@
 //  - /api/shorts*       : 대표님 화면용 (CEO 관리자 키)
 import { flushCloudBackup, loadDb, sanitizeStateForClient, saveDb } from '../store.js';
 import { safeEqual } from './auth.js';
-import { claimJobs, ensureShorts, findShortsMission, ingestCandidates, notifyCandidates, parseShortsScript, parseWeeklyScript, pickCandidate, queueShortsJob, recordJobResult, shortsHookToken, kickShortsFactory, SHORTS_FORMATS, ceoViewProfile } from '../hub/shorts.js';
+import { autoPickCandidates, notifyAutoPicks, claimJobs, ensureShorts, findShortsMission, ingestCandidates, notifyCandidates, parseShortsScript, parseWeeklyScript, pickCandidate, queueShortsJob, recordJobResult, shortsHookToken, kickShortsFactory, SHORTS_FORMATS, ceoViewProfile } from '../hub/shorts.js';
 import { computeShortsGoal, maybeCreateWeeklyLongform, recordChannelStats, shortsWeeklySettings } from '../hub/shorts-lead.js';
 import { autoStartLiveMissionTasks } from '../hub/missions.js';
 
@@ -22,10 +22,16 @@ export function registerShortsRoutes(app) {
     const body = await c.req.json().catch(() => ({}));
     const db = loadDb();
     const added = ingestCandidates(db, body.items, body.batch || '');
+    // 자동 운영: 정기 수집(아침·저녁)이면 팀장이 관심도 상위 후보를 바로 골라 대본 작업 시작
+    const auto = body.batch === 'scheduled' ? autoPickCandidates(db) : [];
     saveDb(db);
     await flushCloudBackup(db);
     if (added.length && body.notify !== false) await notifyCandidates(db, added);
-    return c.json({ ok: true, added: added.length, total: ensureShorts(db).candidates.length });
+    if (auto.length) {
+      await notifyAutoPicks(db, auto);
+      autoStartLiveMissionTasks(auto[0].mission.id).catch(() => {});
+    }
+    return c.json({ ok: true, added: added.length, autoPicked: auto.length, total: ensureShorts(db).candidates.length });
   });
 
   // 제작기 → 서버: 만들 작업 가져가기
