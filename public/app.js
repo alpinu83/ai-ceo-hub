@@ -801,7 +801,8 @@ function renderUsageWidget() {
   wrap.classList.remove('is-empty');
   box.innerHTML = workers
     .map((w) => {
-      const pct = Math.max(0, Math.min(100, Number(w.usedPercent) || 0));
+      // 막대 = 남은 양 (73% 남으면 73%만큼 채움, 쓸수록 줄어듦)
+      const pct = Math.max(0, Math.min(100, 100 - (Number(w.usedPercent) || 0)));
       const level = ['ok', 'warn', 'limit'].includes(w.level) ? w.level : 'ok';
       const tip = [
         ...(w.windows?.length ? [`공식 사용량 (${usageRelTime(w.snapshot?.at)} 갱신)`, ...usageWindowLines(w)] : []),
@@ -819,7 +820,7 @@ function renderUsageWidget() {
           <span class="ai-usage-name"><span class="ai-usage-dot${w.online ? ' on' : ''}" aria-hidden="true"></span>${esc(w.label)}</span>
           <span class="ai-usage-val">${esc(usageValueText(w))}</span>
         </span>
-        <span class="ai-usage-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="${esc(w.label)} 사용률"><span class="ai-usage-fill" style="width:${pct}%"></span></span>
+        <span class="ai-usage-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="${esc(w.label)} 남은 양"><span class="ai-usage-fill" style="width:${pct}%"></span></span>
       </button>`;
     })
     .join('');
