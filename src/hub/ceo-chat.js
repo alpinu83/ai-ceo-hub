@@ -16,6 +16,7 @@ import { handleSystemImprovementDecision } from './system-audit.js';
 import { createOutsourcingRequest, getOutsourcingSettings } from '../outsourcing.js';
 import { leadDeskStatus } from '../lead-desk.js';
 import { notifyOutsourceCreated } from './task-results.js';
+import { issueTelegramLogin } from '../routes/auth.js';
 
 export function getTelegramCallbacks() {
   return {
@@ -61,10 +62,19 @@ export function getTelegramCallbacks() {
         `• 진행 중 업무: ${activeMissions}건`,
         `• CEO 결재 대기: <b>${pending}건</b>`,
         ``,
-        `명령어: /todo (대표님 할 일) · /approvals · /doc (결재 성과품 파일) · /order 지시내용 · /out (협업 현황) · /away 3 (PC 자리비움, Aside 건너뜀) · /office · /route`,
+        `명령어: /login (웹 1회용 로그인) · /todo (대표님 할 일) · /approvals · /doc (결재 성과품 파일) · /order 지시내용 · /out (협업 현황) · /away 3 (PC 자리비움, Aside 건너뜀) · /office · /route`,
         `자유 대화: 그냥 메시지를 보내면 총괄 팀장이 답하고, 지시면 실제 업무로 등록합니다. (#업무명 으로 채널 지정, #전체 로 해제)`,
         `알림: /notify 상태 · /report on|off · /quiet 23:00-08:00 · /quiet off`
       ].join('\n');
+    },
+    onLogin: async () => {
+      const issued = issueTelegramLogin();
+      if (issued.ok && !issued.unlocked) {
+        const db = loadDb();
+        appendLog(db, '보안 · 로그인', '대표님이 텔레그램 /login 으로 1회용 로그인 코드·링크를 발급했습니다.', 'info');
+        saveDb(db);
+      }
+      return issued.message;
     },
     onChat: async (text) => handleTelegramChat(text),
     onNotifyCommand: async (cmd, arg) => handleNotifyCommand(cmd, arg),

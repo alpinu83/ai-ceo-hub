@@ -2510,6 +2510,54 @@ async function runTests() {
       assert.equal(pinnedCountAfterQ, pinnedCountBefore, 'simple question must NOT pollute pinned permanent directives');
     }
 
+    // 38. 보안: 비인증 웹 텔레그램 로그인 알림 스팸 차단(403 + IP/UA 로그) · 대표님 전용 /login 발급 검증
+    {
+      const blockedRes = await fetch(`${BASE}/api/auth/telegram-request`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '203.0.113.42', 'user-agent': 'ScannerBot/1.0' },
+        body: JSON.stringify({})
+      });
+      assert.equal(blockedRes.status, 403, 'POST /api/auth/telegram-request must be blocked with 403');
+      const blockedJson = await blockedRes.json();
+      assert.equal(blockedJson.ok, false);
+      assert.equal(blockedJson.code, 'TELEGRAM_BOT_LOGIN_ONLY');
+
+      const stateAfterBlock = await (await fetch(`${BASE}/api/state`)).json();
+      assert.ok(
+        (stateAfterBlock.logs || []).some((l) => String(l.message || '').includes('203.0.113.42') && String(l.message || '').includes('ScannerBot/1.0')),
+        'blocked telegram-request attempt must log IP and User-Agent'
+      );
+
+      const { issueTelegramLogin } = await import('../src/routes/auth.js');
+      const issued = issueTelegramLogin({ force: true });
+      assert.equal(issued.ok, true);
+      assert.match(issued.code, /^\d{6}$/, 'issued code must be 6 digits');
+      assert.match(issued.token, /^[a-f0-9]{48}$/, 'issued token must be 48-char hex');
+      assert.ok(issued.pagesLink.includes('https://alpinu83.github.io/ai-ceo-hub/#login='), 'pagesLink must point to GitHub Pages app');
+      assert.ok(issued.renderLink.includes('/#login='), 'renderLink must include #login= token');
+
+      const { handleTelegramUpdate } = await import('../src/telegram.js');
+      let onLoginCount = 0;
+      const mockCallbacks = {
+        getSettings: () => ({ telegram: { botToken: '123456:ABCDEF_valid_mock_token_1234567890', chatId: '999888777' } }),
+        onLogin: async () => {
+          onLoginCount += 1;
+          return '';
+        }
+      };
+      const stranger = await handleTelegramUpdate({ message: { chat: { id: 111222333 }, text: '/login' } }, mockCallbacks);
+      assert.equal(stranger.handled, false, 'stranger chatId must NOT trigger /login');
+      assert.equal(onLoginCount, 0);
+
+      const ceoLogin = await handleTelegramUpdate({ message: { chat: { id: 999888777 }, text: '/login' } }, mockCallbacks);
+      assert.equal(ceoLogin.handled, true);
+      assert.equal(ceoLogin.command, '/login');
+      assert.equal(onLoginCount, 1, 'verified CEO chatId /login must invoke onLogin');
+
+      const appJsSrc = await (await fetch(`${BASE}/app.js`)).text();
+      assert.ok(!appJsSrc.includes('/api/auth/telegram-request'), 'public/app.js must not call /api/auth/telegram-request');
+    }
+
     // Clean reset after tests
     await fetch(`${BASE}/api/reset`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: 'RESET-ALL-DATA' }) });
     console.log('✅ All AI CEO Hub E2E tests (REST + Continuous Project Loop + Team Lead Chat + Official MCP SDK + Async Pickle HTTPS Inbox + Heartbeat + Cascade Delete + Web Push + Telegram) passed!');

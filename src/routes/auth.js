@@ -1,7 +1,7 @@
 // routes/auth.js: server.js에서 분리 (HTTP 라우트)
 import crypto from 'node:crypto';
-import { loadDb, uid } from '../store.js';
-import { sendTelegramText } from '../telegram.js';
+import { appendLog, loadDb, saveDb, uid } from '../store.js';
+import { publicBaseUrl } from '../outsourcing.js';
 
 // Optional CEO admin lock: set CEO_ADMIN_KEY on the server to require the key for every /api call
 // except health checks and endpoints that carry their own token (agent inbox, MCP, Telegram webhook secret).
@@ -26,17 +26,67 @@ export function safeEqual(a, b) {
   return ab.length === bb.length && crypto.timingSafeEqual(ab, bb);
 }
 
-// Telegram login: the CEO's own Telegram chat receives a one-time code + link, so no key needs to be typed or remembered.
+// Telegram login: issued ONLY when the CEO sends /login from their verified Telegram chat (never via unauthenticated web POST).
 export const telegramLogins = new Map();
- // id -> { token, code, expiresAt, attempts }
+// id -> { token, code, expiresAt, attempts }
 export let lastTelegramLoginAt = 0;
 
 // Global brute-force guard for the 6-digit Telegram login code: 10 wrong codes in an hour locks Telegram login for an hour.
 export const telegramLoginGuard = { fails: [], lockedUntil: 0 };
 
-export function telegramLoginLocked(now) {
+export function telegramLoginLocked(now = Date.now()) {
   telegramLoginGuard.fails = telegramLoginGuard.fails.filter((t) => now - t < 60 * 60 * 1000);
   return telegramLoginGuard.lockedUntil > now;
+}
+
+let lastBlockedReqLogAt = 0;
+let lastVerifyFailLogAt = 0;
+
+function requestClientMeta(c) {
+  const xff = String(c.req.header('x-forwarded-for') || '').split(',')[0].trim();
+  const ip = xff || String(c.req.header('x-real-ip') || c.req.header('cf-connecting-ip') || 'unknown').trim();
+  const origin = String(c.req.header('origin') || c.req.header('referer') || '').trim().slice(0, 120);
+  const ua = String(c.req.header('user-agent') || 'unknown').trim().slice(0, 140);
+  return { ip, origin, ua };
+}
+
+/**
+ * 대표님 본인의 텔레그램 채팅방(/login)에서만 1회용 로그인 코드·링크를 발급합니다.
+ * 외부 스캐너·크롤러가 웹에서 텔레그램 알림을 울리는 스팸을 원천 차단합니다.
+ */
+export function issueTelegramLogin({ force = false, webUrl = 'https://alpinu83.github.io/ai-ceo-hub/' } = {}) {
+  if (!CEO_ADMIN_KEY && !force) {
+    return {
+      ok: true,
+      unlocked: true,
+      message: '현재 서버에 관리자 잠금(CEO_ADMIN_KEY)이 설정되어 있지 않아 별도 로그인 없이 바로 접속할 수 있습니다.'
+    };
+  }
+  const now = Date.now();
+  if (telegramLoginLocked(now)) {
+    return {
+      ok: false,
+      locked: true,
+      message: '로그인 오입력 시도가 너무 많아 1시간 동안 텔레그램 로그인이 잠겼습니다. 잠시 후 다시 시도하거나 관리자 키를 직접 입력해 주세요.'
+    };
+  }
+  lastTelegramLoginAt = now;
+  for (const [id, v] of telegramLogins) if (v.expiresAt < now) telegramLogins.delete(id);
+  const token = crypto.randomBytes(24).toString('hex');
+  const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+  telegramLogins.set(uid('login'), { token, code, expiresAt: now + 10 * 60 * 1000, attempts: 0 });
+  const pagesBase = String(webUrl || 'https://alpinu83.github.io/ai-ceo-hub/').replace(/\/?$/, '/');
+  const renderBase = String(publicBaseUrl() || 'https://ai-ceo-hub.onrender.com').replace(/\/$/, '');
+  const pagesLink = `${pagesBase}#login=${token}`;
+  const renderLink = `${renderBase}/#login=${token}`;
+  const message = [
+    `<b>🔐 CEO Office 로그인 (/login 발급)</b>`,
+    `로그인 코드: <code>${code}</code>`,
+    `• 앱 바로 로그인: ${pagesLink}`,
+    `• 서버 직접 로그인: ${renderLink}`,
+    `(10분 유효 · 1회용. 웹에 코드를 입력하거나 위 링크를 누르면 바로 로그인됩니다.)`
+  ].join('\n');
+  return { ok: true, token, code, pagesLink, renderLink, message };
 }
 
 export function registerAuthRoutes(app) {
@@ -48,37 +98,33 @@ export function registerAuthRoutes(app) {
     return c.json({ error: 'CEO 관리자 키가 필요합니다.', code: 'CEO_KEY_REQUIRED' }, 401);
   });
 
+  // 보안 강화: 비인증 웹 요청으로 대표님 텔레그램에 로그인 알림을 울리는 스팸 원천 차단
   app.post('/api/auth/telegram-request', async (c) => {
-    if (!CEO_ADMIN_KEY) return c.json({ ok: true, unlocked: true });
     const now = Date.now();
-    if (telegramLoginLocked(now)) {
-      return c.json({ ok: false, error: '로그인 시도가 너무 많아 1시간 동안 텔레그램 로그인이 잠겼습니다. 관리자 키를 직접 입력해 주세요.' }, 429);
+    const { ip, origin, ua } = requestClientMeta(c);
+    if (now - lastBlockedReqLogAt > 60 * 1000) {
+      lastBlockedReqLogAt = now;
+      try {
+        const db = loadDb();
+        appendLog(
+          db,
+          '보안 · 로그인',
+          `웹 비인증 텔레그램 로그인 요청 차단 (IP: ${ip}${origin ? `, 출처: ${origin}` : ''}, UA: ${ua})`,
+          'warning'
+        );
+        saveDb(db);
+      } catch {
+        // ignore log failure
+      }
     }
-    if (now - lastTelegramLoginAt < 20000) {
-      return c.json({ ok: false, error: '방금 보냈습니다. 텔레그램을 확인해 주세요. (20초 후 재요청 가능)' }, 429);
-    }
-    const tg = loadDb().settings?.telegram || {};
-    if (!tg.botToken || !tg.chatId) {
-      return c.json({ ok: false, error: '텔레그램 봇이 연결되어 있지 않습니다. 관리자 키를 직접 입력해 주세요.' }, 400);
-    }
-    lastTelegramLoginAt = now;
-    for (const [id, v] of telegramLogins) if (v.expiresAt < now) telegramLogins.delete(id);
-    const token = crypto.randomBytes(24).toString('hex');
-    const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
-    telegramLogins.set(uid('login'), { token, code, expiresAt: now + 10 * 60 * 1000, attempts: 0 });
-    const host = c.req.header('x-forwarded-host') || c.req.header('host') || 'ai-ceo-hub.onrender.com';
-    const proto = /^(localhost|127\.0\.0\.1)/.test(host) ? 'http' : 'https';
-    const link = `${proto}://${host}/#login=${token}`;
-    try {
-      await sendTelegramText(
-        tg.botToken,
-        tg.chatId,
-        `<b>CEO Office 로그인</b>\n로그인 코드: <code>${code}</code>\n또는 이 링크를 여세요: ${link}\n(10분 유효 · 1회용. 직접 요청하지 않았다면 무시하세요.)`
-      );
-    } catch (err) {
-      return c.json({ ok: false, error: `텔레그램 발송 실패: ${err.message}` }, 502);
-    }
-    return c.json({ ok: true });
+    return c.json(
+      {
+        ok: false,
+        code: 'TELEGRAM_BOT_LOGIN_ONLY',
+        error: '보안상 웹에서는 텔레그램 로그인 알림을 보낼 수 없습니다. 텔레그램 봇에 /login 을 입력해 1회용 코드나 링크를 받아 주세요.'
+      },
+      403
+    );
   });
 
   app.post('/api/auth/telegram-verify', async (c) => {
@@ -87,6 +133,7 @@ export function registerAuthRoutes(app) {
     const token = String(body.token || '').trim();
     const code = String(body.code || '').replace(/\D/g, '');
     const now = Date.now();
+    const { ip, ua } = requestClientMeta(c);
     if (telegramLoginLocked(now)) {
       return c.json({ ok: false, error: '로그인 시도가 너무 많아 1시간 동안 텔레그램 로그인이 잠겼습니다.' }, 429);
     }
@@ -97,6 +144,13 @@ export function registerAuthRoutes(app) {
       }
       if ((token && safeEqual(token, v.token)) || (code && safeEqual(code, v.code))) {
         telegramLogins.delete(id);
+        try {
+          const db = loadDb();
+          appendLog(db, '보안 · 로그인', `텔레그램 1회용 로그인 성공 (IP: ${ip}, UA: ${ua})`, 'success');
+          saveDb(db);
+        } catch {
+          // ignore
+        }
         return c.json({ ok: true, key: CEO_ADMIN_KEY });
       }
     }
@@ -107,7 +161,22 @@ export function registerAuthRoutes(app) {
         telegramLoginGuard.lockedUntil = now + 60 * 60 * 1000;
         telegramLogins.clear();
       }
+      if (now - lastVerifyFailLogAt > 30 * 1000) {
+        lastVerifyFailLogAt = now;
+        try {
+          const db = loadDb();
+          appendLog(
+            db,
+            '보안 · 로그인',
+            `텔레그램 로그인 검증 실패 (${telegramLoginGuard.fails.length}회/1시간, IP: ${ip}, UA: ${ua})`,
+            'warning'
+          );
+          saveDb(db);
+        } catch {
+          // ignore
+        }
+      }
     }
-    return c.json({ ok: false, error: '코드가 맞지 않거나 만료됐습니다. 다시 요청해 주세요.' }, 401);
+    return c.json({ ok: false, error: '코드가 맞지 않거나 만료됐습니다. 텔레그램 봇에 /login 을 다시 입력해 주세요.' }, 401);
   });
 }
