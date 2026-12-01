@@ -946,8 +946,12 @@ function Get-AgyCloudUsage {
       foreach ($bk in @($g.buckets)) {
         if (-not $bk) { continue }
         $id = [string]$bk.bucketId
+        if ((-not $id) -or $byId.ContainsKey($id)) { continue }
+        # JSON from Google omits zero values: a bucket with a reset time but no remainingFraction is used up (0 left)
         $fr = $bk.PSObject.Properties['remainingFraction']
-        if ($id -and $fr -and ($null -ne $fr.Value) -and (-not $byId.ContainsKey($id))) { $byId[$id] = $bk }
+        $frac = 0.0
+        if ($fr -and ($null -ne $fr.Value)) { $frac = [double]$fr.Value } elseif (-not $bk.resetTime) { continue }
+        $byId[$id] = [PSCustomObject]@{ remainingFraction = $frac; resetTime = [string]$bk.resetTime }
       }
     }
   }
@@ -989,6 +993,32 @@ function Get-AgyCloudUsage {
   return $r
 }
 
+# A window missing from one answer (e.g. Google sent only the 5h or only the weekly bucket) keeps its last value
+# until its own reset time, so a nearly used-up weekly limit is not forgotten between reads.
+function Merge-CachedWindows([string]$W, $Windows) {
+  $file = Join-Path $BaseDir "official-windows-$W.json"
+  $now = [DateTime]::UtcNow
+  $out = New-Object System.Collections.Generic.List[object]
+  $keys = @{}
+  foreach ($x in @($Windows)) { $out.Add($x); $keys[[string]$x.key] = $true }
+  if (Test-Path $file) {
+    try {
+      # PS 5.1 ConvertFrom-Json returns a JSON array as one object: unroll it with ForEach-Object
+      $cached = Get-Content -Path $file -Raw -Encoding UTF8 | ConvertFrom-Json
+      foreach ($c in @($cached | ForEach-Object { $_ })) {
+        if (-not $c -or $keys.ContainsKey([string]$c.key) -or (-not $c.resetAt)) { continue }
+        $t = [DateTime]::MinValue
+        if ([DateTime]::TryParse([string]$c.resetAt, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal, [ref]$t) -and ($t -gt $now)) {
+          $out.Add(@{ key = [string]$c.key; label = [string]$c.label; usedPercent = [int]$c.usedPercent; resetAt = [string]$c.resetAt })
+          $keys[[string]$c.key] = $true
+        }
+      }
+    } catch { }
+  }
+  try { Set-Content -Path $file -Value (ConvertTo-Json -InputObject @($out.ToArray()) -Depth 4) -Encoding UTF8 } catch { }
+  return $out.ToArray()
+}
+
 function Format-Windows($Windows) {
   return (@($Windows | ForEach-Object { "$($_.key) used=$($_.usedPercent)% reset=$($_.resetAt)" }) -join ', ')
 }
@@ -1027,10 +1057,10 @@ function Invoke-OfficialCycle([object]$Cfg, [object]$Auth, [bool]$Force) {
   } catch { Write-Log "aside official error: $($_.Exception.Message)" }
   try {
     $a = Get-AgyOfficialUsage
-    if ($a.Ok) { Send-OfficialSnapshot -W 'agy' -Windows $a.Windows -Src 'Antigravity GetUserStatus' -Cfg $Cfg -Auth $Auth -Force $Force }
+    if ($a.Ok) { Send-OfficialSnapshot -W 'agy' -Windows (Merge-CachedWindows 'agy' $a.Windows) -Src 'Antigravity GetUserStatus' -Cfg $Cfg -Auth $Auth -Force $Force }
     else {
       $a2 = Get-AgyCloudUsage
-      if ($a2.Ok) { Send-OfficialSnapshot -W 'agy' -Windows $a2.Windows -Src 'Antigravity cloud quota' -Cfg $Cfg -Auth $Auth -Force $Force }
+      if ($a2.Ok) { Send-OfficialSnapshot -W 'agy' -Windows (Merge-CachedWindows 'agy' $a2.Windows) -Src 'Antigravity cloud quota' -Cfg $Cfg -Auth $Auth -Force $Force }
       else { Write-Log "agy official: local: $($a.Reason) / cloud: $($a2.Reason)" }
     }
   } catch { Write-Log "agy official error: $($_.Exception.Message)" }
