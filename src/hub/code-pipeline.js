@@ -136,6 +136,8 @@ export function isCodeTask(task, agent) {
 export function isCodeApproval(db, apr) {
   if (!apr || apr.kind === 'next_phase' || apr.kind === 'dev_design') return false; // 설계 결재는 코드 반영이 아니라 dev-policy가 처리
   if (apr.kind === 'it_pr_merge' || apr.prNumber) return true;
+  // 성과품 확인·시스템 개선·관문 결재는 코드 반영 결재가 아님 (예: 블로그 '글 수정' 성과품 승인이 AGY 코드 작업으로 잘못 넘어가던 문제)
+  if (['deliverable_review', 'system_improvement', 'stage_gate'].includes(apr.kind)) return false;
   const mission = db.missions.find((m) => m.id === apr.missionId);
   if (!getMissionRepoCfg(db.settings, mission)) return false;
   const task = db.tasks.find((t) => t.id === apr.taskId);

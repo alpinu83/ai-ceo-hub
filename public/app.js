@@ -351,9 +351,33 @@ function renderShortsScriptCardHtml(obj) {
   </div>`;
 }
 
+// 한 줄로 길게 이어 쓴 보고서("1. … (1) … 2. …")를 항목마다 줄바꿈해 읽기 쉽게 (코드 블록·표·제목 줄은 그대로, 날짜 "2026. 12. 1."은 건드리지 않음)
+function softBreaks(src = '') {
+  return String(src || '')
+    .split(/(```[\s\S]*?```)/)
+    .map((part, i) => {
+      if (i % 2 === 1) return part;
+      return part
+        .split('\n')
+        .map((line) => {
+          if (line.length < 140 || /^\s*(\||#|>|```)/.test(line)) return line;
+          return line
+            .replace(/^(\s*\[[^\]]{2,30}\])\s+(?=\S)/, '$1\n')
+            .replace(/(?<!\d\.|\d)\s+(?=(?:\d{1,2}\.|\(\d{1,2}\)|[①-⑳])\s+\S)/g, '\n');
+        })
+        .join('\n');
+    })
+    .join('');
+}
+
+// 첨부 원문 맨 앞의 "> 협업 결과 · aside" 같은 머리 줄은 본문과 겹치므로 숨김
+function stripResultHeader(src = '') {
+  return String(src || '').replace(/^\s*>\s*(?:외주|협업)\s*결과[^\n]*\n+/, '');
+}
+
 function renderMarkdown(md = '') {
   const cards = [];
-  let source = String(md || '');
+  let source = softBreaks(String(md || ''));
 
   const makeCardToken = (obj) => {
     const idx = cards.length;
@@ -1991,7 +2015,7 @@ function renderApprovalsView() {
 
     <div class="memo-section">
       <h4>상신 배경 및 요약</h4>
-      <p style="margin:0;font-size:14px;white-space:pre-line;line-height:1.6;">${esc(cleanInhouseCopy(apr.summary))}</p>
+      <p style="margin:0;font-size:14px;white-space:pre-line;line-height:1.6;">${esc(softBreaks(cleanInhouseCopy(apr.summary)))}</p>
     </div>
 
     ${(() => {
@@ -2080,15 +2104,15 @@ function renderApprovalsView() {
       if (attachedTasks.length === 0) return '';
       return `<div class="memo-section">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
-            <h4 style="margin:0;">📎 ${hasLeadBrief ? '실무 팀원 원문 · 첨부 성과품' : '첨부 성과품 · 시안'} (${attachedTasks.length}건)</h4>
+            <h4 style="margin:0;">📎 원문 첨부 (${attachedTasks.length}건) <span style="font-weight:500;color:var(--ink-muted);font-size:12.5px;">본문에 담지 못한 원본 · 필요할 때만 펼치기</span></h4>
             <button type="button" class="btn btn-ghost btn-sm" data-download-deliverable="${esc(apr.id)}">성과품·체크리스트(.md) 다운로드</button>
           </div>
           ${attachedTasks
             .map((t, idx) => {
               const tAg = state.agents.find((a) => a.id === t.assigneeId);
-              return `<details ${idx === 0 && !hasLeadBrief ? 'open' : ''} style="margin-bottom:10px;border:1px solid var(--border);border-radius:8px;background:var(--bg-subtle);padding:10px 14px;">
-                <summary style="cursor:pointer;font-weight:600;font-size:13.5px;">${esc(t.title)} <span style="font-weight:400;color:var(--ink-muted);">(${esc(displayAgentName(t.assigneeId, t))}${hasLeadBrief ? ' · 원문 펼치기' : ''})</span></summary>
-                <div class="markdown-body" style="margin-top:10px;">${renderMarkdown(t.output)}</div>
+              return `<details style="margin-bottom:10px;border:1px solid var(--border);border-radius:8px;background:var(--bg-subtle);padding:10px 14px;">
+                <summary style="cursor:pointer;font-weight:600;font-size:13.5px;">${esc(t.title)} <span style="font-weight:400;color:var(--ink-muted);">(${esc(displayAgentName(t.assigneeId, t))} · 원문 펼치기)</span></summary>
+                <div class="markdown-body" style="margin-top:10px;">${renderMarkdown(stripResultHeader(t.output))}</div>
               </details>`;
             })
             .join('')}
