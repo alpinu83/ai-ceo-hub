@@ -19,6 +19,8 @@ const FIVE_HOURS_MS = 5 * HOUR_MS;
 const KST_OFFSET_MS = 9 * HOUR_MS;
 const ONLINE_MS = 5 * 60 * 1000; // 감시기·루틴이 5분 안에 접속했으면 '접속 중'
 const MAX_LIMIT = 1000;
+// 앱이 직접 주는 공식 사용량(Claude 5시간·주간, AGY Gemini 모델 5시간·주간)은 PC 리포터가 5분마다 올림. 30분 넘게 안 오면 지난 값으로 보고 건수 기준으로 돌아감
+export const OFFICIAL_FRESH_MS = 30 * 60 * 1000;
 
 // 외주 창구 history에서 '작업자가 실제로 한 번 일을 처리한 것'으로 세는 이벤트
 const COUNTED_EVENT_RE = /^(submitted|needs_ceo|passed:|review_rework:|escalated:)/;
@@ -132,7 +134,30 @@ export function saveUsageSnapshot(db, input = {}, by = 'CEO') {
   }
   if (input.limited !== undefined) snap.limited = input.limited === true || input.limited === 'true';
   if (input.note) snap.note = String(input.note).slice(0, 200);
-  if (!hasRemaining && !snap.resetAt && snap.limited === undefined) {
+  // 공식 사용량 창(예: 5시간·주간) — 가장 많이 쓴 창이 실제 제한
+  if (Array.isArray(input.windows)) {
+    const wins = input.windows
+      .slice(0, 4)
+      .map((w) => {
+        const used = Number(w?.usedPercent);
+        if (!Number.isFinite(used)) return null;
+        const out = { key: String(w.key || '').slice(0, 24), label: String(w.label || w.key || '').slice(0, 24), usedPercent: Math.max(0, Math.min(100, Math.round(used))) };
+        if (w.resetAt) {
+          const t = Date.parse(String(w.resetAt));
+          if (Number.isFinite(t)) out.resetAt = new Date(t).toISOString();
+        }
+        return out;
+      })
+      .filter(Boolean);
+    if (wins.length) {
+      snap.windows = wins;
+      const tight = wins.reduce((a, b) => (b.usedPercent > a.usedPercent ? b : a));
+      if (!hasRemaining) snap.remainingPercent = 100 - tight.usedPercent;
+      if (!snap.resetAt && tight.resetAt) snap.resetAt = tight.resetAt;
+    }
+  }
+  if (input.source === 'official') snap.source = 'official';
+  if (!hasRemaining && !snap.resetAt && snap.limited === undefined && !snap.windows) {
     throw badRequest('남은 %(remainingPercent), 리셋 시각(resetAt), 한도 도달(limited) 중 하나는 보내 주세요.');
   }
   db.subscriptionSnapshots[worker] = snap;
@@ -206,11 +231,14 @@ export function computeSubscriptionUsage(db = {}, now = Date.now()) {
       const snapAt = Date.parse(raw.at);
       const resetAt = raw.resetAt ? Date.parse(raw.resetAt) : NaN;
       // 리셋 시각이 있으면 그 전까지, 없으면 지금 집계 구간 안에서 찍은 것만 유효
-      snapshotActive = Number.isFinite(resetAt) ? resetAt > now : Number.isFinite(snapAt) && snapAt >= windowStart;
+      const isOfficial = raw.source === 'official';
+      snapshotActive = isOfficial
+        ? Number.isFinite(snapAt) && now - snapAt < OFFICIAL_FRESH_MS
+        : Number.isFinite(resetAt) ? resetAt > now : Number.isFinite(snapAt) && snapAt >= windowStart;
       sinceSnapshot = Number.isFinite(snapAt) ? mine.filter((e) => e.at > snapAt).length : 0;
       if (snapshotActive && typeof raw.remainingPercent === 'number') {
-        // 추정: 상한 1건 = 100/상한 % 로 보고 이후 처리 건수만큼 차감
-        estimatedRemainingPercent = Math.max(0, Math.round(raw.remainingPercent - sinceSnapshot * (100 / cfg.limit)));
+        // 공식 값은 그대로, 수동 기록은 상한 1건 = 100/상한 % 로 보고 이후 처리 건수만큼 차감
+        estimatedRemainingPercent = isOfficial ? Math.max(0, Math.round(raw.remainingPercent)) : Math.max(0, Math.round(raw.remainingPercent - sinceSnapshot * (100 / cfg.limit)));
       }
       snapshot = { ...raw, active: snapshotActive };
     }
@@ -222,7 +250,7 @@ export function computeSubscriptionUsage(db = {}, now = Date.now()) {
       source = 'limited';
     } else if (estimatedRemainingPercent !== null) {
       usedPercent = 100 - estimatedRemainingPercent;
-      source = 'snapshot';
+      source = raw?.source === 'official' ? 'official' : 'snapshot';
     }
     const level = usedPercent >= 100 ? 'limit' : usedPercent >= 80 ? 'warn' : 'ok';
     const seen = lastSeenFor(db, id);
@@ -243,6 +271,7 @@ export function computeSubscriptionUsage(db = {}, now = Date.now()) {
       snapshot,
       sinceSnapshot,
       estimatedRemainingPercent,
+      windows: snapshotActive && Array.isArray(raw?.windows) ? raw.windows : null,
       online: Boolean(seen) && now - seen < ONLINE_MS,
       lastSeenAt: seen ? new Date(seen).toISOString() : null
     };
@@ -251,7 +280,7 @@ export function computeSubscriptionUsage(db = {}, now = Date.now()) {
   return {
     updatedAt: new Date(now).toISOString(),
     dayStartKst: new Date(dayStart).toISOString(),
-    note: 'Hub가 직접 본 처리 건수 기준입니다. 앱의 실제 남은 한도는 스냅샷으로 기록하세요.',
+    note: 'PC 리포터가 올린 공식 사용량(5시간·주간)이 있으면 그 값을, 없으면 Hub가 직접 본 처리 건수를 보여 줍니다.',
     workers
   };
 }
@@ -263,7 +292,9 @@ export function agyUsageLimited(db, now = Date.now()) {
   const snap = db?.subscriptionSnapshots?.agy;
   if (!snap || snap.limited !== true) return false;
   const resetAt = snap.resetAt ? Date.parse(snap.resetAt) : NaN;
-  if (Number.isFinite(resetAt)) return resetAt > now;
+  if (snap.source !== 'official' && Number.isFinite(resetAt)) return resetAt > now;
   const at = Date.parse(snap.at || '');
+  // 공식 값은 30분 안에 갱신된 것만 믿음 (리포터가 멈추면 3시간 대기 대신 빨리 다시 시도)
+  if (snap.source === 'official') return Number.isFinite(at) && now - at < OFFICIAL_FRESH_MS;
   return Number.isFinite(at) && now - at < AGY_LIMIT_HOLD_MS;
 }

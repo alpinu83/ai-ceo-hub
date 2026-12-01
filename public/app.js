@@ -739,8 +739,21 @@ function usageResetText(iso) {
   return `${sameDay ? '' : `${d.getMonth() + 1}/${d.getDate()} `}${hhmm} 리셋`;
 }
 
+// 공식 사용량 창 중 가장 많이 쓴 창 (실제 제한)
+function usageTightWindow(w) {
+  const wins = Array.isArray(w?.windows) ? w.windows : [];
+  return wins.length ? wins.reduce((a, b) => (b.usedPercent > a.usedPercent ? b : a)) : null;
+}
+
+function usageWindowLines(w) {
+  const wins = Array.isArray(w?.windows) ? w.windows : [];
+  return wins.map((x) => `${x.label} ${x.usedPercent}% 사용 · ${100 - x.usedPercent}% 남음${x.resetAt ? ` · ${usageResetText(x.resetAt)}` : ''}`);
+}
+
 function usageValueText(w) {
-  if (w.source === 'limited') return '한도 도달';
+  const tight = usageTightWindow(w);
+  if (w.source === 'limited') return tight ? `한도 도달 · ${tight.label}` : '한도 도달';
+  if (w.source === 'official' && tight) return `${tight.label} ${100 - tight.usedPercent}% 남음`;
   if (w.source === 'snapshot' && typeof w.estimatedRemainingPercent === 'number') return `잔여 ~${w.estimatedRemainingPercent}%`;
   return `${w.count}/${w.limit}`;
 }
@@ -766,6 +779,7 @@ function renderUsageWidget() {
       const pct = Math.max(0, Math.min(100, Number(w.usedPercent) || 0));
       const level = ['ok', 'warn', 'limit'].includes(w.level) ? w.level : 'ok';
       const tip = [
+        ...(w.windows?.length ? [`공식 사용량 (${usageRelTime(w.snapshot?.at)} 갱신)`, ...usageWindowLines(w)] : []),
         `${w.windowLabel} ${w.count}건 / 상한 ${w.limit}건`,
         w.breakdown ? `협업 큐 ${w.breakdown.outsourcing}건 · 팀장 판단 ${w.breakdown.leadDesk}건` : '',
         `오늘 ${w.today}건 · 최근 5시간 ${w.last5h}건`,
@@ -795,7 +809,9 @@ function renderUsageModalSummary() {
     .map((w) => {
       const snap = w.snapshot;
       let snapText = '잔여량 기록 없음';
-      if (snap) {
+      if (w.windows?.length) {
+        snapText = `공식 사용량 (${usageRelTime(snap?.at)} 갱신): ${usageWindowLines(w).join(' / ')}`;
+      } else if (snap) {
         const parts = [];
         if (typeof snap.remainingPercent === 'number') parts.push(`남은 ${snap.remainingPercent}%`);
         if (snap.limited) parts.push('한도 도달');
