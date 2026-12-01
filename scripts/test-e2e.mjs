@@ -2239,6 +2239,22 @@ async function runTests() {
       assert.equal(milestoneDueAt({ doneWhen: '1/5까지 정리' }, now).toISOString(), '2027-01-06T01:00:00.000Z', 'January in December = next year');
     }
 
+    // 32. 대역폭: 3일 지난 끝난 항목은 화면용 상태에서 본문을 줄이고(_slim), 진행 중·최근 항목은 그대로
+    {
+      const { slimOldItemsForClient } = await import('../src/store.js');
+      const long = 'x'.repeat(1000);
+      const old = '2026-11-20T00:00:00Z';
+      const now = Date.parse('2026-12-01T09:00:00Z');
+      const c = slimOldItemsForClient({ tasks: [{ id: 't1', status: 'completed', updatedAt: old, output: long }, { id: 't2', status: 'running', updatedAt: old, output: long }, { id: 't3', status: 'completed', updatedAt: '2026-11-30T00:00:00Z', output: long }], outsourcing: [{ id: 'o1', status: 'accepted', updatedAt: old, result: { document: long } }], approvals: [{ id: 'a1', status: 'pending', createdAt: old, summary: long }] }, now);
+      assert.ok(c.tasks[0]._slim && c.tasks[0].output.length < 400, 'old finished task is slimmed');
+      assert.equal(c.tasks[1].output.length, 1000, 'running task untouched');
+      assert.equal(c.tasks[2].output.length, 1000, 'recent task untouched');
+      assert.ok(c.outsourcing[0]._slim, 'old finished request slimmed');
+      assert.equal(c.approvals[0].summary.length, 1000, 'pending approval untouched');
+      const full = await (await fetch(`${BASE}/api/items/tasks/nope`)).json();
+      assert.ok(full.error, 'unknown item returns an error');
+    }
+
     // Clean reset after tests
     await fetch(`${BASE}/api/reset`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: 'RESET-ALL-DATA' }) });
     console.log('✅ All AI CEO Hub E2E tests (REST + Continuous Project Loop + Team Lead Chat + Official MCP SDK + Async Pickle HTTPS Inbox + Heartbeat + Cascade Delete + Web Push + Telegram) passed!');
