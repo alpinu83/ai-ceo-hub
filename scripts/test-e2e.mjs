@@ -2286,6 +2286,9 @@ async function runTests() {
       assert.equal(isNaverBlogPublishTask({ title: '네이버 블로그 기존 연금저축 글 수정' }), true, 'Naver blog edit should match');
       assert.equal(isNaverBlogPublishTask({ title: '경제 블로그 신규 글 2건 원고·수치 검증·이미지 blog-drafts 커밋' }), false, 'blog-drafts commit stays with dev team');
       assert.equal(isNaverBlogPublishTask({ title: '네이버 서치 어드바이저 사이트맵 등록' }), false, 'Search Advisor stays with Aside');
+      assert.equal(isNaverBlogPublishTask({ title: '게시 완료 2건 실물 URL·규칙 전수 검수', description: '네이버 블로그 게시 완료 글 비로그인 검수' }), false, 'post-publish URL check stays with Aside');
+      assert.equal(isNaverBlogPublishTask({ title: '네이버 블로그 신규 글 2건 발행 상태 비로그인 검수' }), false, 'non-login review is not a publish task');
+      assert.equal(isNaverBlogPublishTask({ title: '네이버 블로그 발행 글 GA4 유입 분석' }), false, 'post-publish analytics is not a publish task');
       assert.equal(
         assessFeasibility({ title: '네이버 블로그 신규 글 2건 로그인해서 전체 공개 발행' }).outsource,
         false,
