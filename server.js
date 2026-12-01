@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import { getRequestListener } from '@hono/node-server';
 import { handleOfficialMcpHttp } from './src/mcp.js';
 import http from 'node:http';
-import { flushPendingBackupNow, initCloudPersistence, loadDb, saveDb } from './src/store.js';
+import { flushPendingBackupNow, initCloudPersistence, loadDb, saveDb, startBootBackupReconcile } from './src/store.js';
 import path from 'node:path';
 import { setCompanyContextProvider } from './src/orchestrator.js';
 import { setTelegramDeferHandler, syncTelegramPolling } from './src/telegram.js';
@@ -161,6 +161,7 @@ initCloudPersistence()
   .catch(() => {})
   .finally(() => {
     server.listen(PORT, '0.0.0.0', () => {
+      startBootBackupReconcile();
       const db = loadDb();
       importQuotaState(db.aiQuota); // 하루 한도 소진 기록 복원 (자정까지 해당 팀원 제외)
       ensureVapidKeys(db);

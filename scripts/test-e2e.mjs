@@ -2138,6 +2138,34 @@ async function runTests() {
       assert.equal(routinesMod.autoCloseObsoleteTasks(acDb, nowMs).length, 0, 'idempotent: nothing more to close');
     }
 
+
+    // 27. AGY 사용량 한도: 감시기가 접속해 있어도 한도 중이면 팀장 판단·코드 외주를 내주지 않고 API 팀장이 처리
+    {
+      const usageMod = await import('../src/subscription-usage.js');
+      const deskMod = await import('../src/lead-desk.js');
+      const outMod = await import('../src/outsourcing.js');
+      const nowIso = new Date().toISOString();
+      const limitedDb = {
+        settings: { leadDesk: { enabled: true } },
+        agentConnections: { 'lead:agy_lead': { lastSeenAt: nowIso }, 'worker:antigravity': { lastSeenAt: nowIso } },
+        subscriptionSnapshots: { agy: { at: nowIso, by: 'agy-watcher:lead', limited: true } },
+        leadJobs: [{ id: 'ldj_t27', key: 'k27', purpose: 'review', worker: 'agy_lead', status: 'open', createdAt: nowIso, queuedAt: nowIso, updatedAt: nowIso }],
+        outsourcing: [{ id: 'OUT-T27', kind: 'code', status: 'open', pinnedWorker: 'antigravity', history: [], createdAt: nowIso }],
+        logs: []
+      };
+      assert.equal(usageMod.agyUsageLimited(limitedDb), true, 'fresh limited snapshot counts as limited');
+      assert.equal(usageMod.agyUsageLimited({ subscriptionSnapshots: { agy: { at: new Date(Date.now() - 4 * 3600 * 1000).toISOString(), limited: true } } }), false, 'limit without resetAt expires after 3h');
+      assert.equal(usageMod.agyUsageLimited({ subscriptionSnapshots: { agy: { at: new Date(Date.now() - 5 * 3600 * 1000).toISOString(), limited: true, resetAt: new Date(Date.now() + 3600 * 1000).toISOString() } } }), true, 'resetAt in the future keeps the limit');
+      assert.equal(deskMod.agyLeadAvailable(limitedDb), false, 'online but limited AGY is not available as lead');
+      assert.deepEqual(deskMod.listLeadJobs(limitedDb, 'agy_lead'), [], 'limited AGY watcher gets no lead jobs');
+      const viaDesk = deskMod.askLeadDesk({ key: 'k27-new', purpose: 'review', system: 's', prompt: 'p', hasApiFallback: true, db: limitedDb });
+      assert.equal(viaDesk, null, 'with AGY limited and live API, judgment goes straight to API');
+      assert.deepEqual(outMod.listRequests(limitedDb, { worker: 'antigravity' }), [], 'limited AGY coding watcher gets no outsourcing work');
+      assert.equal(outMod.listRequests(limitedDb, {}).length, 1, 'CEO-side list still shows the request');
+      const okDb = { ...limitedDb, subscriptionSnapshots: {} };
+      assert.equal(deskMod.agyLeadAvailable(okDb), true, 'AGY becomes available again once the limit clears');
+    }
+
     // Clean reset after tests
     await fetch(`${BASE}/api/reset`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: 'RESET-ALL-DATA' }) });
     console.log('✅ All AI CEO Hub E2E tests (REST + Continuous Project Loop + Team Lead Chat + Official MCP SDK + Async Pickle HTTPS Inbox + Heartbeat + Cascade Delete + Web Push + Telegram) passed!');

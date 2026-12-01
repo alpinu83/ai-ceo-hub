@@ -255,3 +255,15 @@ export function computeSubscriptionUsage(db = {}, now = Date.now()) {
     workers
   };
 }
+
+// AGY 사용량 한도: 감시기가 "한도 초과"를 보고했거나(대표님 수동 표시 포함) 리셋 전이면 팀장 판단을 맡기지 않음
+// 리셋 시각이 없으면 보고 후 3시간만 유효 (그 뒤 한 번 다시 맡겨 보고, 여전히 막혀 있으면 감시기가 다시 보고)
+export const AGY_LIMIT_HOLD_MS = 3 * 3600 * 1000;
+export function agyUsageLimited(db, now = Date.now()) {
+  const snap = db?.subscriptionSnapshots?.agy;
+  if (!snap || snap.limited !== true) return false;
+  const resetAt = snap.resetAt ? Date.parse(snap.resetAt) : NaN;
+  if (Number.isFinite(resetAt)) return resetAt > now;
+  const at = Date.parse(snap.at || '');
+  return Number.isFinite(at) && now - at < AGY_LIMIT_HOLD_MS;
+}
