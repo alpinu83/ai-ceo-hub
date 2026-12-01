@@ -2216,6 +2216,29 @@ async function runTests() {
       assert.equal(orchMod.detectCeoAssignee('muse로 진행하고 피클로 처리', ids), '', 'two picks are ambiguous → no override');
     }
 
+    // 30. 배포 겹침 3자 병합: 부팅 뒤 이 서버에서 한 취소는 살리고, 옛 서버의 다른 변경도 반영
+    {
+      const { mergeBootReconcile } = await import('../src/store.js');
+      const base = { outsourcing: [{ id: 'Z', status: 'open' }, { id: 'G', status: 'open' }], logs: [{ id: 'l1' }], settings: { a: 1, b: 1 } };
+      const mine = { outsourcing: [{ id: 'Z', status: 'cancelled' }, { id: 'G', status: 'open' }], logs: [{ id: 'l3' }, { id: 'l1' }], settings: { a: 2, b: 1 } };
+      const theirs = { outsourcing: [{ id: 'Z', status: 'open' }, { id: 'G', status: 'claimed' }, { id: 'N', status: 'open' }], logs: [{ id: 'l2' }, { id: 'l1' }], settings: { a: 1, b: 5 } };
+      const m = mergeBootReconcile(base, mine, theirs);
+      assert.equal(m.outsourcing.find((x) => x.id === 'Z').status, 'cancelled', 'cancel made on the new server survives');
+      assert.equal(m.outsourcing.find((x) => x.id === 'G').status, 'claimed', 'old server change is applied');
+      assert.ok(m.outsourcing.some((x) => x.id === 'N'), 'item added on the old server is kept');
+      assert.deepEqual(m.logs.map((x) => x.id), ['l3', 'l2', 'l1'], 'logs from both servers are kept, new ones first');
+      assert.deepEqual(m.settings, { a: 2, b: 5 }, 'settings merge per key');
+    }
+
+    // 31. 관문 안전장치: 완료 기준 날짜 해석 ("12/14까지"는 날짜, "2/2건"은 아님)
+    {
+      const { milestoneDueAt } = await import('../src/hub/lead-ops.js');
+      const now = new Date('2026-12-01T08:00:00Z');
+      assert.equal(milestoneDueAt({ doneWhen: '12/14까지의 일별 DAU 및 광고 수익 데이터 시트 완성' }, now).toISOString(), '2026-12-15T01:00:00.000Z', 'deadline = next day 10:00 KST');
+      assert.equal(milestoneDueAt({ doneWhen: '실제 URL에서 확인 완료(2/2건)' }, now), null, 'a fraction is not a date');
+      assert.equal(milestoneDueAt({ doneWhen: '1/5까지 정리' }, now).toISOString(), '2027-01-06T01:00:00.000Z', 'January in December = next year');
+    }
+
     // Clean reset after tests
     await fetch(`${BASE}/api/reset`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: 'RESET-ALL-DATA' }) });
     console.log('✅ All AI CEO Hub E2E tests (REST + Continuous Project Loop + Team Lead Chat + Official MCP SDK + Async Pickle HTTPS Inbox + Heartbeat + Cascade Delete + Web Push + Telegram) passed!');
