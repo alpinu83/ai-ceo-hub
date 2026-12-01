@@ -5521,7 +5521,8 @@ async function init() {
           // ignore transient network glitches
         }
       };
-      setInterval(syncState, 15000);
+      // 대역폭 절약(12/1): 15초 → 60초 (탭 전환으로 돌아오면 즉시 1회 동기화는 그대로)
+      setInterval(syncState, 60000);
       document.addEventListener('visibilitychange', () => {
         if (!document.hidden) syncState();
       });
