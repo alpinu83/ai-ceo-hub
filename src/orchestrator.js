@@ -1412,7 +1412,7 @@ const LeadReviewSchema = z.object({
   feedback: z.string().describe('revise/escalate일 때 다음 작업자가 바로 고칠 수 있는 구체적 지시 (무엇을, 어떻게). accept면 간단한 검토 메모 또는 빈 문자열'),
   acceptedWithGaps: z.boolean().optional().describe('봇의 도구 제약(유튜브 영상 재생·자막 추출 불가, 로그인 차단 등)으로 확인 불가 항목을 추정 없이 미확인으로 남겼고, 핵심 산출물은 충족돼 한계를 명시한 채 통과시키는 경우 true'),
   botReply: z.string().optional().describe('담당 봇에게 직접 보내는 팀장 피드백 답장(1~3문장): 봇이 보고한 한계·질문을 어떻게 반영했는지(미확인 인정 통과 / 우회 기준 재작업 / 가능한 팀원으로 이관 종료) 명확히 안내해 대표님이 직접 중계하지 않게 함'),
-  executiveSummary: z.string().optional().describe('accept일 때 필수: 대표님이 10초 안에 핵심을 파악하고 결정할 수 있도록 팀장이 직접 재가공한 임원 보고 요약(핵심 결론·근거 수치·주의점·미확인 한계 포함 3~5문장. 봇 원문 복붙·형식적 문구 금지)'),
+  executiveSummary: z.string().optional().describe('accept일 때 필수: 대표님이 10초 안에 핵심을 파악하고 결정할 수 있도록 팀장이 직접 재가공한 임원 보고 요약(핵심 결론·근거 수치·주의점·미확인 한계 포함 3~5문장. 봇 원문 복붙·형식적 문구 금지. 첨부 원문·체크리스트와 같은 문장을 반복하지 말 것)'),
   refinedReport: z.string().optional().describe('accept일 때 필수: 팀원 원문을 대표님 보고용 양질의 마크다운 보고서(## 핵심 결론 / ## 정리된 본문·안건 / ## 리스크 및 검토 의견 / ## 팀장 권고)로 재가공한 본문. 쇼츠 대본처럼 JSON 코드 블록이 포함된 경우 사람이 읽기 좋게 대본을 정리하고 JSON 원문은 건드리지 말 것'),
   recommendedAction: z.string().optional().describe('accept일 때 권장: 대표님께 권고하는 결정(승인/조건부 승인/수정 요청)과 그 이유 1~2문장')
 });
@@ -1614,7 +1614,7 @@ const MilestoneWorkSchema = z.object({
   synthesis: z
     .string()
     .optional()
-    .describe('팀장 취합본(마크다운): 지금까지 팀원 결과물을 하나로 정리. 중복 제거, 의견이 다르면 나란히, 담당·출처 유지, 확인된 사실과 추정 구분, 마지막에 다음 결정·할 일. 새로 취합할 결과물이 없으면 빈 문자열'),
+    .describe('팀장 취합본(마크다운): 지금까지 팀원 결과물을 하나로 정리. 중복 제거, 의견이 다르면 나란히, 담당·출처 유지, 확인된 사실과 추정 구분, 마지막에 다음 결정·할 일. 소제목(##)과 글머리표(-)로 항목마다 줄을 바꿔 쓰고, 한 문단에 번호 여러 개를 이어 쓰지 말 것. 새로 취합할 결과물이 없으면 빈 문자열'),
   tasks: z
     .array(
       z.object({
