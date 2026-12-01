@@ -2464,6 +2464,11 @@ async function runTests() {
       assert.deepEqual(detectQuickOrderIntent('지금 팀장 무슨 모델이야?'), { mode: 'question', devAction: '' });
       assert.deepEqual(detectQuickOrderIntent('쇼츠 대본 다시 써줘'), { mode: 'project_task', devAction: '' });
       assert.deepEqual(detectQuickOrderIntent('쇼츠 결재 빨리 확인해줘'), { mode: 'project_task', devAction: '' });
+      // 사업 프로젝트 버그는 ai-ceo-hub 개발팀 직행이 아니라 해당 프로젝트로
+      assert.deepEqual(detectQuickOrderIntent('세금 계산기 버그 고쳐줘'), { mode: 'project_task', devAction: '' });
+      assert.deepEqual(detectQuickOrderIntent('네이버 블로그 글 오류 수정해줘'), { mode: 'project_task', devAction: '' });
+      // 대표님 실제 원문("확인" 뒤에 '해' 없음)도 개발팀 점검으로
+      assert.deepEqual(detectQuickOrderIntent('Agy hydrogen 팀장이 아직도 일하는건지 확인 (Agy neon)으로 다 바뀌어야 함'), { mode: 'system_dev', devAction: 'inspect' });
 
       // 37b. PC 감시기 폴링 시 ?model=gemini-4-neon 실시간 기록 및 상태 노출
       const pollRes = await (await fetch(`${BASE}/api/lead-jobs?worker=agy_lead&model=gemini-4-neon&${tokQ}`)).json();
