@@ -7,7 +7,7 @@ import { getGithubRepoConfig } from '../it-devops.js';
 import { addLeadNote, getMissionGoal, getMissionScope, rememberFact } from '../lead-engine.js';
 import { applyApprovalDecisionInDb, autoStartLiveMissionTasks, createMissionInDb, updateMissionStatus } from '../hub/missions.js';
 import { handleCodeDecision, isCodeApproval, triggerItPrForMission } from '../hub/code-pipeline.js';
-import { handleDeliverableReviewDecision, handleStageGateDecision, isOpsMission, opsCycle, replanMission } from '../hub/lead-ops.js';
+import { correctMilestone, handleDeliverableReviewDecision, handleStageGateDecision, isOpsMission, opsCycle, replanMission } from '../hub/lead-ops.js';
 import { buildApprovalDeliverable } from '../hub/deliverables.js';
 import { isCeoRequest } from '../hub/outsourcing-bridge.js';
 import { notifyAllApprovalChannels } from '../hub/notify.js';
@@ -141,6 +141,23 @@ export function registerMissionsRoutes(app) {
       setTimeout(() => opsCycle(mission.id).catch((err) => console.warn('ops cycle after milestone advance failed:', err.message)), 1000);
     }
     return c.json({ ok: true, completed: ms, next: nextMs, state: sanitizeStateForClient(db) });
+  });
+
+  // 대표님 정정: 잘못 통과된 관문 되돌리기 등 마일스톤 상태 직접 수정 (todo|doing|waiting|cancelled|done)
+  app.post('/api/missions/:id/milestones/:milestoneId/correct', async (c) => {
+    if (!isCeoRequest(c)) return c.json({ error: 'CEO만 수정할 수 있습니다.' }, 401);
+    const body = await c.req.json().catch(() => ({}));
+    const db = loadDb();
+    const res = correctMilestone(db, c.req.param('id'), c.req.param('milestoneId'), {
+      status: String(body.status || ''),
+      note: String(body.note || ''),
+      waitUntil: String(body.waitUntil || ''),
+      stage: String(body.stage || '')
+    });
+    if (res.error) return c.json({ error: res.error }, 400);
+    saveDb(db);
+    await flushCloudBackup(db);
+    return c.json({ ok: true, milestone: res.milestone, state: sanitizeStateForClient(db) });
   });
 
   app.post('/api/missions/:id/run-all', async (c) => {
