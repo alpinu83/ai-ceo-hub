@@ -256,12 +256,13 @@ export const MAJOR_DECISION_RE = /결제|송금|계약|광고비|예약\s*확정
 
 const SYSTEM_DEV_TOPIC_RE =
   /(ceo\s*office|ai-ceo-hub|홈\s*화면|협업\s*큐|루틴|회의실|결재\s*(알림|알람|푸시|팝업|버튼|화면|탭|버그|오류)|팀장|감시기|조직도|바로\s*지시|알림|알람|푸시|팝업|hydrogen|하이드로젠|neon|네온|모델|시스템|화면|버튼|ui|버그|오류)/i;
+// 버그·오류 같은 일반 증상어는 넣지 않음: "세금 계산기 버그 고쳐줘"처럼 사업 프로젝트 버그가 ai-ceo-hub로 잘못 가는 것 방지
 const SYSTEM_STRONG_TOPIC_RE =
-  /(ceo\s*office|ai-ceo-hub|홈\s*화면|협업\s*큐|감시기|조직도|바로\s*지시|알림|알람|푸시|팝업|hydrogen|하이드로젠|neon|네온|버그|오류|잘려|넘쳐)/i;
+  /(ceo\s*office|ai-ceo-hub|홈\s*화면|협업\s*큐|감시기|조직도|바로\s*지시|알림|알람|푸시|팝업|hydrogen|하이드로젠|neon|네온)/i;
 const BUSINESS_PROJECT_TOPIC_RE =
   /(쇼츠|shorts|유튜브|구국열사|네이버\s*블로그|엔지니어의\s*돈\s*계산|세금|세무|연말정산|korea-tax|계산기|토스|미니앱|돈벌)/i;
 const EXPLICIT_POLICY_RE = /(기억해|기억하고|명심해|앞으로|앛으로|이제부터|지금부터|절대|잊지\s*마|하지\s*마|하지\s*말|금지|이관)/;
-const SYSTEM_INSPECT_RE = /(확인해|점검해|체크해|살펴봐|봐봐|있는\s*것\s*같|있는거\s*같|맞는지|왜\s|원인|실제로)/i;
+const SYSTEM_INSPECT_RE = /(확인해|확인\s*(?:좀|부탁|바람|요망|필요|[(（])|점검해|체크해|살펴봐|봐봐|있는\s*것\s*같|있는거\s*같|맞는지|는지\s*확인|건지|왜\s|원인|실제로)/i;
 const SYSTEM_CODE_FIX_RE = /(고쳐|수정해|바꿔|개선해|추가해|제거해|없애|해결해|안\s*보이|잘려|넘쳐|버그|오류|이상하게)/i;
 const QUICK_PURE_QUESTION_RE = /(진행\s*상황|현황|몇\s*개|몇\s*건|어때|어떻게\s*됐|뭐야|무슨\s*모델|알려\s*줘|[?？]\s*$)/;
 const QUICK_ACTION_VERB_RE = /(해줘|해주세요|해라|하자|해봐|진행|수정|고쳐|바꿔|확인해|점검해|추가|삭제|취소|중단|올려|발행|게시|넘겨)/;
