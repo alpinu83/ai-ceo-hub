@@ -2422,6 +2422,30 @@ async function runTests() {
       assert.ok(facts.includes('라이브 사이트(https://korea-tax-cal.com): HTTP 200'), 'siteUrl HEAD status should be reported');
     }
 
+    // 35. ai-ceo-hub PR 머지 시 scripts/windows/*.ps1 변경 감지 → PC 감시기 업데이트 작업 Aside 자동 배정
+    {
+      const { detectPcWatcherUpdates, maybeQueuePcWatcherUpdate } = await import('../src/hub/code-pipeline.js');
+      const detected = detectPcWatcherUpdates(['src/lead-desk.js', 'scripts/windows/ceo-hub-agy-lead-watcher.ps1', 'scripts/windows/install-agy-lead-watcher.ps1']);
+      assert.equal(detected.length, 1, 'duplicate agy-lead watcher files should deduplicate to 1 update command');
+      assert.equal(detected[0].key, 'agy_lead');
+      assert.equal(detectPcWatcherUpdates(['public/app.js', 'src/store.js']).length, 0, 'non-watcher PR should not trigger PC update');
+
+      const mockDb = { outsourcing: [], logs: [], missions: [], settings: { outsourcing: { enabled: true } } };
+      const req = await maybeQueuePcWatcherUpdate(
+        mockDb,
+        { repo: 'alpinu83/ai-ceo-hub', prNumber: 122, missionId: '', title: 'Neon 승격' },
+        { mergeSha: '1fb5581e', changedFiles: ['scripts/windows/ceo-hub-agy-lead-watcher.ps1'] }
+      );
+      assert.ok(req && req.pinnedWorker === 'aside', 'PC watcher update should be auto-assigned to Aside');
+      assert.ok(req.goal.includes('install-agy-lead-watcher.ps1 -UpdateOnly'), 'goal should include exact update command');
+      const dup = await maybeQueuePcWatcherUpdate(
+        mockDb,
+        { repo: 'alpinu83/ai-ceo-hub', prNumber: 122, missionId: '', title: 'Neon 승격' },
+        { mergeSha: '1fb5581e', changedFiles: ['scripts/windows/ceo-hub-agy-lead-watcher.ps1'] }
+      );
+      assert.equal(dup, null, 'duplicate PC update for same PR should not be created');
+    }
+
     // Clean reset after tests
     await fetch(`${BASE}/api/reset`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: 'RESET-ALL-DATA' }) });
     console.log('✅ All AI CEO Hub E2E tests (REST + Continuous Project Loop + Team Lead Chat + Official MCP SDK + Async Pickle HTTPS Inbox + Heartbeat + Cascade Delete + Web Push + Telegram) passed!');
