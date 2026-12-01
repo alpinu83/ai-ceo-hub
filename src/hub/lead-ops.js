@@ -300,9 +300,50 @@ export function isOpsMission(mission) {
   return Boolean(mission) && mission.mode === 'project' && !mission.isRoutineHub;
 }
 
+// 끝난 마일스톤: 완료 또는 범위 제외(다른 프로젝트로 이관·대표님이 뺀 일. '완료'로 기록하지 않음)
+export const MS_FINISHED = new Set(['done', 'cancelled']);
+
 export function currentMilestone(plan) {
-  return (plan?.milestones || []).find((m) => m.status !== 'done') || null;
+  return (plan?.milestones || []).find((m) => !MS_FINISHED.has(m.status)) || null;
 }
+
+/**
+ * 완료 기준에 날짜가 있으면(예: "12/14까지", "12월 14일", "2026-12-14") 그 날짜가 끝나야 완료로 볼 수 있음.
+ * 반환: 판정 가능해지는 시각(그 날짜 다음 날 10:00 KST, 콘솔 데이터가 하루 늦게 반영되는 것 감안) 또는 null.
+ * "2/2건" 같은 분수는 날짜로 보지 않음 (뒤에 까지·이후·부터·일 등이 붙은 경우만).
+ */
+export function milestoneDueAt(ms, now = new Date()) {
+  const text = `${ms?.doneWhen || ''} ${ms?.title || ''}`;
+  const kst = new Date(now.getTime() + 9 * 3600e3);
+  const curY = kst.getUTCFullYear();
+  const curM = kst.getUTCMonth() + 1;
+  let best = null;
+  const push = (y, mo, d) => {
+    if (!(mo >= 1 && mo <= 12 && d >= 1 && d <= 31)) return;
+    let yy = y || curY;
+    if (!y && mo < curM - 6) yy += 1; // 12월에 "1/5까지" → 내년
+    const t = Date.UTC(yy, mo - 1, d + 1, 1, 0, 0); // 다음 날 10:00 KST
+    if (best === null || t > best) best = t;
+  };
+  for (const m of text.matchAll(/(20\d{2})[-.\/]\s*(\d{1,2})[-.\/]\s*(\d{1,2})/g)) push(+m[1], +m[2], +m[3]);
+  for (const m of text.matchAll(/(?<![\d.\/-])(\d{1,2})\s*\/\s*(\d{1,2})\s*(?=까지|이후|부터|일|\(|에\s|~)/g)) push(0, +m[1], +m[2]);
+  for (const m of text.matchAll(/(\d{1,2})\s*월\s*(\d{1,2})\s*일/g)) push(0, +m[1], +m[2]);
+  return best === null ? null : new Date(best);
+}
+
+/** 완료 기준 날짜가 아직이면 그 시각, 아니면 null */
+export function milestoneNotDueYet(ms, now = new Date()) {
+  const due = milestoneDueAt(ms, now);
+  return due && due.getTime() > now.getTime() ? due : null;
+}
+
+function kstLabel(d) {
+  const k = new Date(d.getTime() + 9 * 3600e3);
+  return `${k.getUTCMonth() + 1}/${k.getUTCDate()} ${String(k.getUTCHours()).padStart(2, '0')}:${String(k.getUTCMinutes()).padStart(2, '0')}`;
+}
+
+// 팀장 보고가 "다른 프로젝트로 옮김/범위에서 뺌"이면 완료가 아니라 범위 제외
+export const SCOPE_DROP_RE = /\[범위 제외\]|이관(하여|했|함|합니다|완료)|범위에서\s*(완전히\s*)?제외|범위\s*제외|별도\s*프로젝트(\([^)]*\))?로|다른\s*프로젝트로\s*(옮|이관)/;
 
 export function deliverablesTextFor(mission, limit = 10) {
   return (mission.deliverables || [])
@@ -311,9 +352,18 @@ export function deliverablesTextFor(mission, limit = 10) {
     .join('\n');
 }
 
-export function createStageGate(db, mission, ms, { reason = '', report = '' } = {}) {
+export function createStageGate(db, mission, ms, { reason = '', report = '', outcome = 'pass' } = {}) {
   const pending = db.approvals.find((a) => a.missionId === mission.id && a.kind === 'stage_gate' && a.status === 'pending');
   if (pending) return pending;
+  // 승인했을 때 실제로 일어날 일을 결재 제목·권고에 그대로 적음 (12/1: '범위 제외'·'기준 미달'을 '통과'로 승인해 완료로 기록된 사고 대응)
+  const gateOutcome = outcome === 'cancel' ? 'cancel' : outcome === 'stuck' ? 'stuck' : 'pass';
+  const titlePrefix = gateOutcome === 'cancel' ? '[범위 제외 확인]' : gateOutcome === 'stuck' ? '[진행 방향 결정]' : '[관문 결재]';
+  const actionText =
+    gateOutcome === 'cancel'
+      ? "승인하면 이 마일스톤을 '범위 제외'(완료 아님)로 닫고 다음 단계로 넘어갑니다. 계속해야 할 일이면 반려하거나 메모로 알려 주세요."
+      : gateOutcome === 'stuck'
+        ? "승인하면 같은 마일스톤을 처음부터 다시 진행합니다(완료 처리 아님). 기준 미달인 채로 끝내려면 메모에 '완료'라고, 이 일을 빼려면 '범위 제외'라고 적어 주세요."
+        : '승인하면 이 관문을 통과한 것으로 보고 팀장이 다음 마일스톤을 바로 진행합니다. 수정 지시를 주시면 메모대로 계획을 고쳐 다시 진행합니다.';
   const apr = {
     id: uid('apr'),
     missionId: mission.id,
@@ -321,7 +371,8 @@ export function createStageGate(db, mission, ms, { reason = '', report = '' } = 
     kind: 'stage_gate',
     milestoneId: ms.id,
     agentId: mission.leadAgentId || 'agent_gemini_neon',
-    title: `[관문 결재] ${ms.title}`,
+    gateOutcome,
+    title: `${titlePrefix} ${ms.title}`,
     category: '관문 결재',
     riskLevel: 'low',
     estimatedCostKRW: 0,
@@ -335,7 +386,7 @@ export function createStageGate(db, mission, ms, { reason = '', report = '' } = 
     ]
       .filter(Boolean)
       .join('\n\n'),
-    proposedAction: '승인하면 이 관문을 통과한 것으로 보고 팀장이 다음 마일스톤을 바로 진행합니다. 수정 지시를 주시면 메모대로 계획을 고쳐 다시 진행합니다.',
+    proposedAction: actionText,
     status: 'pending',
     ceoNote: '',
     createdAt: new Date().toISOString(),
@@ -352,6 +403,31 @@ export function createStageGate(db, mission, ms, { reason = '', report = '' } = 
   return apr;
 }
 
+/** 대표님 정정: 마일스톤 상태를 직접 바로잡음 (잘못 통과된 관문 되돌리기 등). status: todo | doing | waiting | cancelled | done */
+export function correctMilestone(db, missionId, milestoneId, { status, note = '', waitUntil = '', stage = '' } = {}) {
+  const m = db.missions.find((x) => x.id === missionId);
+  const ms = m?.plan?.milestones?.find((x) => x.id === milestoneId);
+  if (!m || !ms) return { error: '마일스톤을 찾을 수 없습니다.' };
+  if (!['todo', 'doing', 'waiting', 'cancelled', 'done'].includes(status)) return { error: '상태 값이 올바르지 않습니다.' };
+  const prev = ms.status;
+  ms.status = status;
+  if (status === 'waiting') {
+    const due = waitUntil ? new Date(waitUntil) : milestoneDueAt(ms);
+    if (!due || Number.isNaN(due.getTime())) return { error: '대기 상태에는 기한(waitUntil)이 필요합니다.' };
+    ms.waitUntil = due.toISOString();
+  } else {
+    delete ms.waitUntil;
+  }
+  if (status === 'done' || status === 'cancelled') ms.doneAt = new Date().toISOString();
+  else delete ms.doneAt;
+  if (status === 'todo' || status === 'waiting') ms.rounds = 0;
+  if (note) ms.decisionNote = String(note).slice(0, 400);
+  if (stage && m.plan) m.plan.stage = String(stage).slice(0, 120);
+  appendLog(db, 'CEO', `[${m.title}] 마일스톤 정정: "${ms.title}" ${prev} → ${status}${note ? ` (${String(note).slice(0, 120)})` : ''}`, 'info');
+  rememberFact(db, { kind: 'decision', missionId: m.id, pinned: true, text: `[마일스톤 정정] ${ms.title}: ${prev} → ${status}${note ? ` — ${String(note).slice(0, 200)}` : ''}`, source: 'milestone_correct' });
+  return { ok: true, mission: m, milestone: ms };
+}
+
 /** 관문 결재 처리: 승인=마일스톤 통과 후 다음 진행 / 수정=메모 반영해 계획 수정 / 반려=마일스톤 보류 후 재계획 */
 export async function handleStageGateDecision(apr, decision, note = '') {
   if (!apr || apr.kind !== 'stage_gate') return null;
@@ -361,10 +437,32 @@ export async function handleStageGateDecision(apr, decision, note = '') {
   if (!m || !ms) return null;
   const memo = String(note || '').trim();
   if (decision === 'approved') {
-    ms.status = 'done';
-    ms.doneAt = new Date().toISOString();
-    if (memo) ms.decisionNote = memo;
-    rememberFact(db, { kind: 'decision', missionId: m.id, pinned: true, text: `[관문 통과] ${ms.title}${memo ? ` — 대표님: ${memo}` : ''}`, source: 'stage_gate' });
+    const outcome = apr.gateOutcome || (/못 미쳤습니다/.test(String(apr.summary || '')) ? 'stuck' : 'pass');
+    const wantsDone = /완료|종료|끝내/.test(memo) && !/범위\s*제외/.test(memo);
+    const wantsDrop = /범위\s*제외|빼|제외/.test(memo);
+    const notDue = milestoneNotDueYet(ms);
+    if ((outcome === 'cancel' && !wantsDone) || (outcome === 'stuck' && wantsDrop)) {
+      ms.status = 'cancelled';
+      ms.doneAt = new Date().toISOString();
+      ms.decisionNote = memo || '대표님 승인 · 범위 제외 (완료 아님)';
+      rememberFact(db, { kind: 'decision', missionId: m.id, pinned: true, text: `[범위 제외] ${ms.title} — 완료가 아니라 이 프로젝트에서 뺌${memo ? ` (대표님: ${memo})` : ''}`, source: 'stage_gate' });
+    } else if (notDue && !wantsDone) {
+      // 완료 기준 날짜 전: 승인해도 완료로 기록하지 않고 그 날짜 뒤에 팀장이 다시 판정
+      ms.status = 'waiting';
+      ms.waitUntil = notDue.toISOString();
+      ms.rounds = 0;
+      ms.decisionNote = `${memo ? `${memo} · ` : ''}대표님 승인 · 완료 기준 날짜 전이라 ${kstLabel(notDue)} 이후 확정`;
+      rememberFact(db, { kind: 'decision', missionId: m.id, pinned: true, text: `[관문 승인·기한 대기] ${ms.title} — ${kstLabel(notDue)} 이후 데이터로 완료 판정`, source: 'stage_gate' });
+    } else if (outcome === 'stuck' && !wantsDone) {
+      ms.status = 'todo';
+      ms.rounds = 0;
+      ms.decisionNote = memo || '대표님 승인 · 같은 마일스톤 다시 진행';
+    } else {
+      ms.status = 'done';
+      ms.doneAt = new Date().toISOString();
+      if (memo) ms.decisionNote = memo;
+      rememberFact(db, { kind: 'decision', missionId: m.id, pinned: true, text: `[관문 통과] ${ms.title}${memo ? ` — 대표님: ${memo}` : ''}`, source: 'stage_gate' });
+    }
   } else if (decision === 'revision_requested') {
     ms.status = 'todo';
     ms.rounds = 0;
@@ -555,7 +653,7 @@ export async function opsCycle(missionId, { depth = 0, fillIdle = null, fillSlot
       }
       db = loadDb();
       m = db.missions.find((x) => x.id === missionId);
-      const keepDone = (m.plan?.milestones || []).filter((x) => x.status === 'done');
+      const keepDone = (m.plan?.milestones || []).filter((x) => MS_FINISHED.has(x.status) || x.status === 'waiting');
       m.plan = { stage: drafted.stage, milestones: [...keepDone, ...drafted.milestones], createdAt: new Date().toISOString(), planner: drafted.planner };
       leadSay(
         db,
@@ -578,6 +676,7 @@ export async function opsCycle(missionId, { depth = 0, fillIdle = null, fillSlot
       return reached ? null : opsCycle(missionId, { depth: depth + 1 });
     }
     if (ms.status === 'gate' || ms.status === 'blocked') return null; // 대표님 결정 대기
+    if (ms.status === 'waiting' && ms.waitUntil && Date.parse(ms.waitUntil) > Date.now()) return null; // 완료 기준 날짜 대기 (그 전에는 판정·관문 상신 안 함)
     // 핵심 마일스톤 작업만 진행 차단으로 카운트 (곁가지 idle_fill · 트윈 복제 작업이 전체 마일스톤을 붙잡지 못하게 차단)
     const openTasks = db.tasks.filter(
       (t) =>
@@ -663,6 +762,33 @@ export async function opsCycle(missionId, { depth = 0, fillIdle = null, fillSlot
         registerDeliverable(db, m, synth, { name: '총괄 팀장 (취합)' });
       }
     }
+    // 판정 안전장치 (12/1 사고: 날짜가 남은 측정을 완료로, 다른 프로젝트로 옮긴 일을 완료로 관문 통과)
+    // 팀장이 report 첫머리에 [범위 제외]라고 명시했을 때만 (다른 마일스톤 이야기 속 '이관' 언급으로 잘못 닫지 않게)
+    const dropped = /^\s*\[범위 제외\]/.test(String(work.report || ''));
+    const notDue = milestoneNotDueYet(msNow);
+    if (dropped) {
+      if (msNow.gate) {
+        createStageGate(db, m, msNow, { reason: '이 마일스톤은 다른 프로젝트로 옮겼거나 범위에서 뺀 일입니다. 완료가 아니라 범위 제외로 닫을지 정해 주세요.', report: work.report, outcome: 'cancel' });
+        saveDb(db);
+        await flushCloudBackup(db);
+        return null;
+      }
+      msNow.status = 'cancelled';
+      msNow.doneAt = new Date().toISOString();
+      msNow.decisionNote = '범위 제외 (팀장 판단 · 완료 아님)';
+      leadSay(db, m, '범위 제외', `"${msNow.title}"은 다른 프로젝트로 옮겼거나 범위에서 뺀 일이라 완료가 아니라 범위 제외로 닫았습니다. ${work.report}`);
+      saveDb(db);
+      await flushCloudBackup(db);
+      return opsCycle(missionId, { depth: depth + 1 });
+    }
+    if (notDue && (work.milestoneDone || !work.tasks.length || Number(msNow.rounds || 0) >= MAX_MILESTONE_ROUNDS)) {
+      msNow.status = 'waiting';
+      msNow.waitUntil = notDue.toISOString();
+      leadSay(db, m, '기한 대기', `"${msNow.title}"은 완료 기준 날짜 전이라 ${kstLabel(notDue)} 이후 데이터로 판정합니다. 그 전에는 완료 처리·관문 결재를 하지 않습니다.${work.report ? ` ${work.report}` : ''}`);
+      saveDb(db);
+      await flushCloudBackup(db);
+      return null;
+    }
     if (work.milestoneDone) {
       // 쇼츠 자동 운영 프로젝트는 관문 결재 없이 다음 단계로 (단, 3번 실패한 경우는 아래에서 대표님께 올림)
       const autoGate = msNow.gate && isShortsAutopilotMission(db, m);
@@ -680,7 +806,7 @@ export async function opsCycle(missionId, { depth = 0, fillIdle = null, fillSlot
       return opsCycle(missionId, { depth: depth + 1 });
     }
     if (Number(msNow.rounds || 0) >= MAX_MILESTONE_ROUNDS || !work.tasks.length) {
-      createStageGate(db, m, msNow, { reason: `${MAX_MILESTONE_ROUNDS}번 시도했지만 완료 기준에 못 미쳤습니다. 방향을 정해 주세요.`, report: work.report });
+      createStageGate(db, m, msNow, { reason: `${MAX_MILESTONE_ROUNDS}번 시도했지만 완료 기준에 못 미쳤습니다. 방향을 정해 주세요.`, report: work.report, outcome: 'stuck' });
       saveDb(db);
       await flushCloudBackup(db);
       return null;
