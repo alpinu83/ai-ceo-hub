@@ -1,5 +1,5 @@
 // hub/ceo-chat.js: server.js에서 분리 (공유 로직)
-import { handleDevDesignDecision } from './dev-policy.js';
+import { handleDevDesignDecision, resolveDevPolicyRoute } from './dev-policy.js';
 import { sendTelegramApprovalCard } from '../telegram.js';
 import { handleTodoCallback, sendInboxTelegram } from './ceo-inbox.js';
 import { handleShortsCallback } from './shorts.js';
@@ -365,6 +365,7 @@ export async function intakeChatDirective(text, missionId, { quickOrder = false 
     if (intent.mode === 'system_dev' && getOutsourcingSettings(db.settings).enabled) {
       const hubMission = db.missions.find((m) => /ai-ceo-hub/i.test(m.githubRepo || '') || /ceo\s*office/i.test(m.title || '')) || null;
       const isCode = intent.devAction === 'code';
+      const devRoute = isCode ? resolveDevPolicyRoute(db.settings, { title: text, description: text }) : null;
       const title = `[바로 지시 · ${isCode ? '시스템 수정' : '시스템 점검'}] ${text.replace(/\s+/g, ' ').trim().slice(0, 64)}`;
       const goal = [
         `대표님이 홈 화면 "바로 지시"로 CEO Office 시스템 ${isCode ? '수정' : '점검·확인'}을 요청하셨습니다.`,
@@ -375,32 +376,39 @@ export async function intakeChatDirective(text, missionId, { quickOrder = false 
         '## 처리 원칙',
         '- 표면 문구·명칭만 대충 바꾸지 말고, 실제 실행 설정(PC 감시기·서버 로직·라이브 상태)과 UI 문구를 함께 확인하세요.',
         isCode
-          ? '- 코드 수정이 필요하면 최신 origin/main 기준 PR을 열어 테스트 통과 후 제출하세요.'
+          ? devRoute.route === 'design_first'
+            ? '- 위험·구조 변경 건으로 분류됐습니다. 먼저 설계서만 제출해 대표님 확인을 받은 뒤 구현을 진행하세요.'
+            : '- 코드 수정이 필요하면 최신 origin/main 기준 PR을 열어 테스트 통과 후 제출하세요.'
           : '- 먼저 실제 원인과 현재 상태를 사실 기준으로 확인해 보고하고, 코드 수정이 필요하면 바로 PR까지 연결하세요.'
       ].join('\n');
       const { request, created } = createOutsourcingRequest(db, {
         kind: isCode ? 'code' : 'task',
-        worker: isCode ? 'antigravity' : 'aside',
-        pinnedWorker: isCode ? 'antigravity' : 'aside',
-        codeWorkflow: isCode ? 'agy_then_aside' : '',
+        worker: isCode ? devRoute.worker : 'aside',
+        pinnedWorker: isCode ? devRoute.pinnedWorker : 'aside',
+        codeWorkflow: isCode ? devRoute.codeWorkflow : '',
+        ...(isCode && devRoute.deliverable ? { deliverable: devRoute.deliverable } : {}),
         missionId: hubMission?.id || '',
         repo: 'alpinu83/ai-ceo-hub',
         branch: 'main',
         siteUrl: 'https://ai-ceo-hub.onrender.com',
         title,
         goal,
-        reason: `대표님 바로 지시 → 개발팀(${isCode ? 'AGY 수정·Aside 검수' : 'Aside 실측·점검'}) 직행`,
+        reason: isCode
+          ? `대표님 바로 지시 → 개발 지침(${devRoute.caseLabel} · ${devRoute.routeLabel})`
+          : '대표님 바로 지시 → 개발팀(Aside 실측·점검) 직행',
         createdBy: 'CEO'
       });
+      if (isCode) request.devCase = devRoute.kase;
       if (created) notifyOutsourceCreated(db, request);
-      appendLog(db, '바로 지시', `개발팀 직행(${request.id}, ${isCode ? 'AGY→Aside' : 'Aside'}): ${text.slice(0, 120)}`, 'info');
+      const routeSummary = isCode ? devRoute.routeLabel : 'Aside 점검·실측';
+      appendLog(db, '바로 지시', `개발팀 직행(${request.id}, ${routeSummary}): ${text.slice(0, 120)}`, 'info');
       saveDb(db);
       await flushCloudBackup(db);
       return {
         mode: 'system_dev',
         outsourceId: request.id,
         missionId: hubMission?.id || '',
-        note: `고정 지침에 넣지 않고 개발팀(${isCode ? 'AGY 1차 수정 → Aside 검수' : 'Aside 점검·실측'})에 원문 그대로 전달했습니다.`
+        note: `고정 지침에 넣지 않고 개발 지침(${routeSummary})에 따라 원문 그대로 전달했습니다.`
       };
     }
     if (!mission) {

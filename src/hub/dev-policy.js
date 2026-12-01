@@ -37,12 +37,16 @@ export function normalizeDevPolicy(input = {}, current = {}) {
 
 const INCIDENT_RE = /(장애|긴급|운영\s*오류|배포\s*실패|서비스\s*다운|접속\s*안\s*됨|먹통)/;
 const RISKY_RE = /(아키텍처|구조\s*변경|마이그레이션|db\.json|데이터\s*(이전|삭제|구조)|인증|토큰|보안\s*(수정|패치)|결제|과금|권한)/i;
+const SMALL_CODE_RE = /(오타|문구|라벨|명칭|색상|여백|폰트|아이콘|배지|뱃지|버튼\s*이름|간격|정렬|안내\s*문구|표기|줄바꿈)/;
+const LARGE_CODE_RE = /(기능|추가|개편|연동|파이프라인|자동화|라우팅|모달|페이지|스마트|버그|오류|안\s*돼|안\s*됨|동작|전체)/;
 
 export function classifyCodeWork(spec = {}) {
   const text = `${spec.title || ''} ${spec.description || ''}`;
   if (spec.incident || INCIDENT_RE.test(text)) return 'incident';
   if (spec.risky || RISKY_RE.test(text)) return 'risky';
   if (spec.codeSize === 'small') return 'small';
+  if (spec.codeSize === 'large') return 'large';
+  if (SMALL_CODE_RE.test(text) && !LARGE_CODE_RE.test(text)) return 'small';
   return 'large';
 }
 
@@ -61,19 +65,36 @@ export function devPolicyRules(settings) {
 const DESIGN_DELIVERABLE =
   '1단계 설계서(마크다운)만 제출: 목표·완료 기준·건드릴 파일과 함수·하위 호환(기존 API 필드 유지)·테스트 계획·위험과 되돌리는 방법. 이 단계에서는 코드를 수정하거나 PR을 열지 말 것. 설계서를 document로 submit하면 대표님 확인 후 AGY가 구현합니다.';
 
-/** 코드 작업을 개발 지침대로 개발팀에 보냄 */
-export function routeCodeTask(db, task, spec = {}) {
-  const policy = getDevPolicy(db.settings);
-  const kase = classifyCodeWork({ ...spec, title: spec.title || task.title, description: spec.description || task.description });
+/** 저장된 개발 지침(devPolicy)에 따라 코드 작업의 담당 작업자·워크플로·설계 단계를 단일 기준으로 결정 */
+export function resolveDevPolicyRoute(settings, spec = {}) {
+  const policy = getDevPolicy(settings);
+  const kase = classifyCodeWork(spec);
   const route = policy[kase];
   const toAside = route === 'aside' || route === 'design_first';
-  const req = outsourceTask(db, task, { kind: 'code', worker: toAside ? 'aside' : 'antigravity', reason: `개발 지침: ${DEV_CASES[kase]} → ${DEV_ROUTES[route]}` });
+  const worker = toAside ? 'aside' : 'antigravity';
+  const codeWorkflow = route === 'agy_aside' ? 'agy_then_aside' : route === 'design_first' ? 'design_first' : '';
+  return {
+    kase,
+    caseLabel: DEV_CASES[kase],
+    route,
+    routeLabel: DEV_ROUTES[route],
+    worker,
+    pinnedWorker: worker,
+    codeWorkflow,
+    deliverable: route === 'design_first' ? DESIGN_DELIVERABLE : ''
+  };
+}
+
+/** 코드 작업을 개발 지침대로 개발팀에 보냄 */
+export function routeCodeTask(db, task, spec = {}) {
+  const resolved = resolveDevPolicyRoute(db.settings, { ...spec, title: spec.title || task.title, description: spec.description || task.description });
+  const req = outsourceTask(db, task, { kind: 'code', worker: resolved.worker, reason: `개발 지침: ${resolved.caseLabel} → ${resolved.routeLabel}` });
   if (!req) return null;
-  req.pinnedWorker = toAside ? 'aside' : 'antigravity';
-  req.codeWorkflow = route === 'agy_aside' ? 'agy_then_aside' : route === 'design_first' ? 'design_first' : '';
-  req.devCase = kase;
-  if (route === 'design_first') req.deliverable = DESIGN_DELIVERABLE;
-  const member = toAside ? 'agent_aside' : 'agent_agy';
+  req.pinnedWorker = resolved.pinnedWorker;
+  req.codeWorkflow = resolved.codeWorkflow;
+  req.devCase = resolved.kase;
+  if (resolved.deliverable) req.deliverable = resolved.deliverable;
+  const member = resolved.worker === 'aside' ? 'agent_aside' : 'agent_agy';
   if (db.agents.some((a) => a.id === member)) task.assigneeId = member;
   return req;
 }

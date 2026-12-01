@@ -2,7 +2,7 @@
 //  1) 서버가 전사 운영 텔레메트리(봇별 반려·장기 대기·도구 한계·배정 불일치·대표님 개입)를 자동 집계 (비용 0원)
 //  2) AGY 팀장 업무함(purpose: 'system_audit')에 회고 판단을 상정
 //  3) 팀장 판단 결과가 도착하면 ① 회사 기억(교훈) 자동 학습, ② 회의실·텔레그램 브리핑, ③ 시스템 개선 결재 카드 자동 상신
-//  4) 대표님이 개선 제안 카드를 1클릭 승인하면 사내 개발팀(AGY 구현 → Aside 검수) PR 작업으로 자동 배정
+//  4) 대표님이 개선 제안 카드를 1클릭 승인하면 저장된 개발 지침(devPolicy)대로 사내 개발팀 PR 작업으로 자동 배정
 import { appendLog, flushCloudBackup, loadDb, saveDb, uid } from '../store.js';
 import { leadSystemAudit } from '../orchestrator.js';
 import { rememberFact } from '../lead-engine.js';
@@ -13,6 +13,7 @@ import { sendTelegramReport } from '../telegram.js';
 import { leadSay } from './missions.js';
 import { notifyAllApprovalChannels } from './notify.js';
 import { notifyOutsourceCreated } from './task-results.js';
+import { resolveDevPolicyRoute } from './dev-policy.js';
 
 const BOT_IDS = ['agent_cue', 'agent_pickle', 'agent_muse', 'agent_vooy', 'agent_instinct'];
 const DEV_IDS = ['agent_aside', 'agent_agy'];
@@ -348,6 +349,7 @@ function applySystemAuditResult(db, record, audit, telemetry, { manual = false }
     existingPendingKeys.add(key);
 
     const targetRepo = resolveAllowedRepo(db, p.targetRepo);
+    const planRoute = p.needsCodeChange ? resolveDevPolicyRoute(db.settings, { title, description: `${p.rationale || ''} ${p.concretePlan || ''}` }) : null;
     const leadBrief = [
       `## 문제 진단 및 배경`,
       p.rationale || audit.executiveSummary,
@@ -358,7 +360,7 @@ function applySystemAuditResult(db, record, audit, telemetry, { manual = false }
       '',
       `## 팀장 검토 의견`,
       `- 우선순위: **${p.priority || 'medium'}** · 유형: **${p.needsCodeChange ? `코드 개선 (${targetRepo})` : '운영 규칙/회사 고정 지침 반영'}**`,
-      `- 대표님 승인 시 ${p.needsCodeChange ? '사내 개발팀(AGY 구현 → Aside 검수)에 바로 PR 작업이 배정됩니다.' : '회사 고정 지침(기억)에 자동 저장되어 전 팀원이 즉시 따릅니다.'}`
+      `- 대표님 승인 시 ${p.needsCodeChange ? `개발 지침(${planRoute.caseLabel} → ${planRoute.routeLabel})대로 사내 개발팀에 바로 작업이 배정됩니다.` : '회사 고정 지침(기억)에 자동 저장되어 전 팀원이 즉시 따릅니다.'}`
     ]
       .filter(Boolean)
       .join('\n');
@@ -379,7 +381,7 @@ function applySystemAuditResult(db, record, audit, telemetry, { manual = false }
       leadBrief,
       workerName: '총괄 팀장 (시스템 회고)',
       proposedAction: p.needsCodeChange
-        ? `승인 시 사내 개발팀(AGY 구현 → Aside 검수)에 ${targetRepo} 개선 PR 작업을 자동 배정합니다.`
+        ? `승인 시 개발 지침(${planRoute.routeLabel})대로 ${targetRepo} 개선 작업을 사내 개발팀에 자동 배정합니다.`
         : '승인 시 해당 운영 규칙을 회사 고정 지침(기억)에 자동 반영합니다.',
       status: 'pending',
       ceoNote: '',
@@ -603,20 +605,23 @@ export async function handleSystemImprovementDecision(apr, decision, ceoNote = '
       ]
         .filter(Boolean)
         .join('\n');
+      const devRoute = resolveDevPolicyRoute(db.settings, { title: p.title, description: `${p.rationale || ''} ${p.concretePlan || ''}` });
       const { request, created } = createOutsourcingRequest(db, {
         kind: 'code',
-        worker: 'antigravity',
-        pinnedWorker: 'antigravity',
-        codeWorkflow: 'agy_then_aside',
+        worker: devRoute.worker,
+        pinnedWorker: devRoute.pinnedWorker,
+        codeWorkflow: devRoute.codeWorkflow,
+        ...(devRoute.deliverable ? { deliverable: devRoute.deliverable } : {}),
         missionId: liveApr.missionId || hubMission?.id || '',
         approvalId: liveApr.id,
         repo: targetRepo,
         branch: 'main',
         title: `[시스템 개선] ${p.title}`.slice(0, 120),
         goal,
-        reason: '총괄 팀장 시스템 회고 제안 → 대표님 승인 → AGY 구현 → Aside 검수',
+        reason: `총괄 팀장 시스템 회고 제안 → 대표님 승인 → 개발 지침(${devRoute.routeLabel})`,
         createdBy: 'CEO'
       });
+      request.devCase = devRoute.kase;
       liveApr.dispatchedOutsourceId = request.id;
       if (created) notifyOutsourceCreated(db, request);
       rememberFact(db, {
@@ -626,7 +631,7 @@ export async function handleSystemImprovementDecision(apr, decision, ceoNote = '
         text: `[시스템 개선 승인·개발 착수] ${p.title}${memo ? ` (대표님: ${memo})` : ''} → 개발팀(${request.id}) 배정`,
         source: 'system_improvement'
       });
-      appendLog(db, '개발팀', `시스템 개선 제안 승인 → AGY 구현 · Aside 검수 배정 (${request.id}): "${p.title}"`, 'success');
+      appendLog(db, '개발팀', `시스템 개선 제안 승인 → 개발 지침(${devRoute.routeLabel}) 배정 (${request.id}): "${p.title}"`, 'success');
     } else {
       rememberFact(db, {
         kind: 'directive',
