@@ -792,7 +792,7 @@ function renderUsageWidget() {
   const wrap = document.getElementById('ai-usage-widget');
   const box = document.getElementById('ai-usage-rows');
   if (!wrap || !box) return;
-  const workers = state?.subscriptionUsage?.workers || [];
+  const workers = usageWorkersShown();
   if (!workers.length) {
     wrap.classList.add('is-empty');
     box.innerHTML = `<p class="ai-usage-empty">${runtimeMode === 'standalone' ? '서버 연결 시 표시됩니다' : '집계 준비 중'}</p>`;
@@ -804,15 +804,10 @@ function renderUsageWidget() {
       // 막대 = 남은 양 (73% 남으면 73%만큼 채움, 쓸수록 줄어듦)
       const pct = Math.max(0, Math.min(100, 100 - (Number(w.usedPercent) || 0)));
       // 색 = 남은 양: 100% 초록 → 50% 노랑 → 0% 빨강 (연속 그라데이션)
-      const barColor = `hsl(${Math.round(pct * 1.2)}, 72%, 42%)`;
+      const barColor = usageColor(pct);
       const level = ['ok', 'warn', 'limit'].includes(w.level) ? w.level : 'ok';
       const tip = [
-        ...(w.windows?.length ? [`공식 사용량 (${usageRelTime(w.snapshot?.at)} 갱신)`, ...usageWindowLines(w)] : []),
-        `${w.windowLabel} ${w.count}건 / 상한 ${w.limit}건`,
-        w.breakdown ? `협업 큐 ${w.breakdown.outsourcing}건 · 팀장 판단 ${w.breakdown.leadDesk}건` : '',
-        `오늘 ${w.today}건 · 최근 5시간 ${w.last5h}건`,
-        w.snapshot?.active && typeof w.snapshot.remainingPercent === 'number' ? `기록한 잔여 ${w.snapshot.remainingPercent}% (${usageRelTime(w.snapshot.at)}) · 이후 ${w.sinceSnapshot}건` : '',
-        w.snapshot?.active && w.snapshot.resetAt ? usageResetText(w.snapshot.resetAt) : '',
+        ...(w.windows?.length ? [`공식 사용량 (${usageRelTime(w.snapshot?.at)} 갱신)`, ...usageWindowLines(w)] : ['공식 사용량이 아직 안 들어왔습니다']),
         usageOnlineText(w)
       ]
         .filter(Boolean)
@@ -829,30 +824,40 @@ function renderUsageWidget() {
   if (document.getElementById('usage-modal-backdrop')?.classList.contains('open')) renderUsageModalSummary();
 }
 
+// 좌측 위젯·팝업에 보이는 AI (Gemini 앱은 공식 사용량 경로가 없어 12/1 대표님 요청으로 표시에서 뺌)
+function usageWorkersShown() {
+  return (state?.subscriptionUsage?.workers || []).filter((w) => w.id !== 'gemini_app');
+}
+
+// 남은 % → 색 (100% 초록 → 50% 노랑 → 0% 빨강)
+function usageColor(remaining) {
+  const r = Math.max(0, Math.min(100, Number(remaining) || 0));
+  return `hsl(${Math.round(r * 1.2)}, 72%, 42%)`;
+}
+
 function renderUsageModalSummary() {
   const el = document.getElementById('usage-modal-summary');
   if (!el) return;
-  const workers = state?.subscriptionUsage?.workers || [];
-  el.innerHTML = workers
+  el.innerHTML = usageWorkersShown()
     .map((w) => {
-      const snap = w.snapshot;
-      let snapText = '잔여량 기록 없음';
-      if (w.windows?.length) {
-        snapText = `공식 사용량 (${usageRelTime(snap?.at)} 갱신): ${usageWindowLines(w).join(' / ')}`;
-      } else if (snap) {
-        const parts = [];
-        if (typeof snap.remainingPercent === 'number') parts.push(`남은 ${snap.remainingPercent}%`);
-        if (snap.limited) parts.push('한도 도달');
-        if (snap.resetAt) parts.push(usageResetText(snap.resetAt));
-        parts.push(`${usageRelTime(snap.at)} 기록`);
-        if (w.sinceSnapshot) parts.push(`이후 Hub 처리 ${w.sinceSnapshot}건`);
-        if (snap.note) parts.push(snap.note);
-        snapText = `${snap.active ? '' : '(지난 기록) '}${parts.join(' · ')}`;
-      }
-      return `<div class="usage-sum-row level-${esc(w.level)}">
-        <div class="usage-sum-head"><strong>${esc(w.label)}</strong><span>${esc(usageValueText(w))}</span></div>
-        <div class="usage-sum-meta">${esc(w.windowLabel)} ${w.count}건 / 상한 ${w.limit}건${w.breakdown ? ` (협업 큐 ${w.breakdown.outsourcing} · 팀장 판단 ${w.breakdown.leadDesk})` : ''} · ${w.window === '5h' ? `오늘 ${w.today}건` : `최근 5시간 ${w.last5h}건`} · ${esc(usageOnlineText(w))}</div>
-        <div class="usage-sum-meta">${esc(snapText)}</div>
+      const wins = Array.isArray(w.windows) ? w.windows : [];
+      const tightLeft = Math.max(0, Math.min(100, 100 - (Number(w.usedPercent) || 0)));
+      const body = wins.length
+        ? wins
+            .map((x) => {
+              const left = Math.max(0, Math.min(100, 100 - (Number(x.usedPercent) || 0)));
+              return `<div class="usage-sum-win" style="display:flex;justify-content:space-between;gap:8px;margin-top:8px;font-size:13px;">
+                  <span>${esc(x.label)}</span>
+                  <span><strong style="color:${usageColor(left)}">${left}% 남음</strong>${x.resetAt ? ` <span style="color:var(--ink-muted);">· ${esc(usageResetText(x.resetAt))}</span>` : ''}</span>
+                </div>
+                <span class="ai-usage-bar" style="margin-top:4px;"><span class="ai-usage-fill" style="width:${left}%;background:${usageColor(left)}"></span></span>`;
+            })
+            .join('')
+        : `<div class="usage-sum-meta">공식 사용량이 아직 안 들어왔습니다 (리포터 확인 필요)</div>`;
+      return `<div class="usage-sum-row" style="border-left-color:${usageColor(tightLeft)}">
+        <div class="usage-sum-head"><strong>${esc(w.label)}</strong><span style="font-size:12.5px;color:var(--ink-muted);">${esc(usageOnlineText(w))}</span></div>
+        ${body}
+        ${wins.length && w.snapshot?.at ? `<div class="usage-sum-meta" style="margin-top:6px;">${esc(usageRelTime(w.snapshot.at))} 갱신</div>` : ''}
       </div>`;
     })
     .join('');
@@ -2210,7 +2215,7 @@ function milestoneLabel(task) {
 }
 
 /** 작전 계획(운영 사이클): 단계 · 마일스톤 상태 · 결과물 */
-const MS_STATUS = { todo: ['badge-neutral', '대기'], doing: ['badge-blue', '진행 중'], gate: ['badge-amber', '관문 결재 대기'], blocked: ['badge-red', '보류'], done: ['badge-green', '완료'] };
+const MS_STATUS = { todo: ['badge-neutral', '대기'], doing: ['badge-blue', '진행 중'], gate: ['badge-amber', '관문 결재 대기'], blocked: ['badge-red', '보류'], waiting: ['badge-neutral', '기한 대기'], cancelled: ['badge-neutral', '범위 제외'], done: ['badge-green', '완료'] };
 /** 유튜브 쇼츠 프로젝트: 뉴스 후보 선택 · 제작 현황 */
 const SHORTS_JOB_LABEL = { queued: ['badge-blue', '제작 대기'], rendering: ['badge-blue', '제작 중'], uploaded: ['badge-green', '비공개 업로드 완료'], needs_fix: ['badge-amber', '대본 형식 오류'], failed: ['badge-red', '제작 실패'] };
 function shortsPanelHtml(mission) {
@@ -2269,7 +2274,7 @@ function missionPlanHtml(mission) {
       const advanceBtn = canAdvance
         ? `<div style="margin:6px 0 2px 4px;"><button type="button" class="btn btn-amber btn-sm" data-advance-milestone="${esc(m.id)}" data-mission-id="${esc(mission.id)}">이 단계 완료 · 다음 단계로 →</button></div>`
         : '';
-      return `<li style="margin:8px 0;"><span class="badge ${cls}">${esc(label)}</span> <strong>${i + 1}. ${esc(m.title)}</strong>${m.gate ? ' <span class="badge badge-neutral">관문</span>' : ''}<div class="routine-sub" style="margin-left:4px;">완료 기준: ${esc(m.doneWhen)}${m.rounds ? ` · 시도 ${m.rounds}회` : ''}${m.decisionNote ? ` · 대표님: ${esc(m.decisionNote)}` : ''}</div>${advanceBtn}</li>`;
+      return `<li style="margin:8px 0;"><span class="badge ${cls}">${esc(label)}</span> <strong>${i + 1}. ${esc(m.title)}</strong>${m.gate ? ' <span class="badge badge-neutral">관문</span>' : ''}<div class="routine-sub" style="margin-left:4px;">완료 기준: ${esc(m.doneWhen)}${m.rounds ? ` · 시도 ${m.rounds}회` : ''}${m.status === 'waiting' && m.waitUntil ? ` · ${esc(formatTime(m.waitUntil))} 이후 판정` : ''}${m.decisionNote ? ` · 대표님: ${esc(m.decisionNote)}` : ''}</div>${advanceBtn}</li>`;
     })
     .join('');
   return `<details class="mission-directive-quote" open>
@@ -2679,10 +2684,26 @@ function renderOutsourcingSettings(force = false) {
     </div>`;
 }
 
+// 추가 검토(Aside 자문)가 승인에 반대·보류 의견이거나 아직 진행 중이면 승인 전에 한 번 더 확인 (12/1: 자문이 '완료 기준 미충족'이라 했는데 2분 만에 승인돼 잘못 통과된 사고 대응)
+const CONSULT_DISAGREE_RE = /수정\s*후\s*승인|반려|보류|되돌|하지 않은 일|미충족|못 미|조기|승인하면 안|아직 (판정|승인)할 수 없/;
+function approvalConsultWarning(apr) {
+  if (!apr) return '';
+  const c = apr.consult;
+  if (c && CONSULT_DISAGREE_RE.test(String(c.summary || ''))) {
+    return `추가 검토(${c.by || '자문'}) 의견이 그대로 승인하지 말라는 쪽입니다.\n\n${String(c.summary || '').slice(0, 400)}\n\n그래도 승인할까요?`;
+  }
+  const req = apr.consultRequestId ? (state.outsourcing || []).find((r) => r.id === apr.consultRequestId) : null;
+  if (!c && req && ['open', 'claimed'].includes(req.status) && apr.kind === 'stage_gate') {
+    return '이 관문은 추가 검토(Aside)가 아직 진행 중입니다. 보통 몇 분 안에 끝나니 의견을 보고 결정하시는 걸 권합니다.\n\n그래도 지금 승인할까요?';
+  }
+  return '';
+}
+
 function renderConsultSection(apr) {
   if (apr?.consult) {
     const c = apr.consult;
-    return `<div class="memo-section">
+    const disagree = CONSULT_DISAGREE_RE.test(String(c.summary || ''));
+    return `<div class="memo-section"${disagree ? ' style="border-left:4px solid var(--accent-danger);padding-left:10px;"' : ''}>${disagree ? '<p style="margin:0 0 6px;font-weight:700;color:var(--accent-danger);">추가 검토 의견: 그대로 승인하지 말 것을 권합니다</p>' : ''}
         <h4>추가 검토 의견 · ${esc(c.by || '')}</h4>
         ${c.summary ? `<p style="margin:0 0 8px;font-size:13.5px;"><strong>요약</strong> ${esc(c.summary)}</p>` : ''}
         <details><summary style="cursor:pointer;font-size:12.5px;color:var(--ink-secondary);">검토 전문 보기</summary><div class="markdown-body">${renderMarkdown(c.document || '')}</div></details>
@@ -4247,6 +4268,8 @@ function bindEvents() {
 
     if (target.dataset.quickApprove) {
       const aprId = target.dataset.quickApprove;
+      const qWarn = approvalConsultWarning(state.approvals.find((a) => a.id === aprId));
+      if (qWarn && !window.confirm(qWarn)) return;
       target.disabled = true;
       target.textContent = '승인 중…';
       try {
@@ -4758,6 +4781,10 @@ function bindEvents() {
       const decision = target.dataset.decision;
       const noteEl = document.getElementById('memo-ceo-note');
       const ceoNote = noteEl ? noteEl.value.trim() : '';
+      if (decision === 'approved') {
+        const dWarn = approvalConsultWarning(state.approvals.find((a) => a.id === aprId));
+        if (dWarn && !window.confirm(dWarn)) return;
+      }
       try {
         const res = await api(`/api/approvals/${aprId}/decide`, {
           method: 'POST',
@@ -5521,7 +5548,7 @@ async function init() {
           // ignore transient network glitches
         }
       };
-      setInterval(syncState, 15000);
+      setInterval(syncState, 60000); // 대역폭 절약 (Render 무료 월 5GB): 15초 → 60초
       document.addEventListener('visibilitychange', () => {
         if (!document.hidden) syncState();
       });

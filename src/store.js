@@ -604,6 +604,8 @@ export function loadDb() {
     }
     parsed.settings.webPush = parsed.settings.webPush || { publicKey: '', privateKey: '' };
     dbCache = parsed;
+    // 배포 겹침 보호: 부팅 직후 처음 읽은 상태를 기준점으로 저장 (옛 서버 백업과 3자 병합할 때 '이 서버에서 바뀐 것'을 가려내는 기준)
+    if (!bootBaseSnapshot && bootHoldUntil && Date.now() < bootHoldUntil) bootBaseSnapshot = JSON.stringify(parsed);
     return parsed;
   } catch {
     const initial = createDefaultState();
@@ -646,10 +648,12 @@ let cloudBackupState = { enabled: false, restored: false, encrypted: true, purge
 // 배포 겹침 보호: Render는 새 서버가 뜬 뒤에 옛 서버를 끄므로, 새 서버가 복원한 백업 이후에
 // 옛 서버가 종료 직전에 올린 최신 백업이 있으면 부팅 직후 몇 분 안에 다시 받아 반영한다.
 // 그동안 새 서버는 백업을 덮어쓰지 않는다 (옛 서버의 마지막 저장을 지우지 않게).
-const BOOT_RECONCILE_MS = 5 * 60 * 1000;
-const BOOT_RECONCILE_CHECKS_SEC = [20, 40, 60, 90, 120, 180, 240, 290];
+// 12/1: 옛 서버의 종료 직전 백업이 5분 넘어 올라와 놓친 경우가 있어 10분으로 늘림 (이제 덮어쓰기가 아니라 병합이라 늘려도 안전)
+const BOOT_RECONCILE_MS = 10 * 60 * 1000;
+const BOOT_RECONCILE_CHECKS_SEC = [20, 40, 60, 90, 120, 180, 240, 300, 360, 450, 540, 590];
 let restoredGistVersion = '';
 let bootHoldUntil = 0;
+let bootBaseSnapshot = '';
 const ownGistVersions = new Set();
 const staleDbObjects = new WeakSet();
 const GIST_ENC_FILENAME = 'ceo-office-db.enc.json';
@@ -1148,10 +1152,84 @@ export async function flushPendingBackupNow() {
     clearTimeout(gistSyncTimer);
     gistSyncTimer = null;
   }
-  const snap = pendingGistSerialized || (dbCache ? JSON.stringify(dbCache) : null);
+  // 올리는 중인 백업이 있으면 끝날 때까지 잠깐 기다림 (기다리지 않으면 마지막 변경이 안 올라가고 사라질 수 있음)
+  for (let i = 0; i < 25 && gistSyncInFlight; i++) await new Promise((r) => setTimeout(r, 200));
+  const snap = dbCache ? JSON.stringify(dbCache) : pendingGistSerialized;
   pendingGistSerialized = null;
   if (!snap || sha256Hex(snap) === lastGistSyncedHash) return true;
+  gistBlockedUntil = 0; // 종료 직전 한 번은 대기 없이 시도
   return patchGistContent(snap, { bypassBootHold: true });
+}
+
+
+// ---- 배포 겹침 3자 병합 (base = 부팅 직후 상태, mine = 이 서버 현재 상태, theirs = 옛 서버 마지막 백업) ----
+const sjM = (v) => JSON.stringify(v === undefined ? null : v);
+function isIdItem(x) {
+  return Boolean(x) && typeof x === 'object' && !Array.isArray(x) && (typeof x.id === 'string' || typeof x.id === 'number');
+}
+function mergeIdArray(b, m, t) {
+  const bMap = new Map(b.filter(isIdItem).map((x) => [String(x.id), sjM(x)]));
+  const mMap = new Map(m.filter(isIdItem).map((x) => [String(x.id), x]));
+  const tIds = new Set(t.filter(isIdItem).map((x) => String(x.id)));
+  const out = [];
+  for (const x of t) {
+    if (!isIdItem(x)) {
+      out.push(x);
+      continue;
+    }
+    const id = String(x.id);
+    const mx = mMap.get(id);
+    if (mx === undefined) {
+      // 이 서버에서 지운 항목: 옛 서버도 손대지 않았다면 지운 상태 유지
+      if (bMap.has(id) && sjM(x) === bMap.get(id)) continue;
+      out.push(x);
+      continue;
+    }
+    out.push(sjM(mx) !== bMap.get(id) ? mx : x);
+  }
+  const added = m.filter((x) => isIdItem(x) && !tIds.has(String(x.id)) && !bMap.has(String(x.id)));
+  if (!added.length) return out;
+  return m.indexOf(added[0]) < m.length / 2 ? [...added, ...out] : [...out, ...added];
+}
+export function mergeBootReconcile(base, mine, theirs, depth = 0) {
+  const b0 = base && typeof base === 'object' ? base : {};
+  const m0 = mine && typeof mine === 'object' ? mine : {};
+  const t0 = theirs && typeof theirs === 'object' ? theirs : {};
+  const out = {};
+  for (const k of new Set([...Object.keys(t0), ...Object.keys(m0)])) {
+    const b = b0[k];
+    const m = m0[k];
+    const t = t0[k];
+    if (!(k in m0)) {
+      out[k] = t;
+      continue;
+    }
+    if (!(k in t0)) {
+      out[k] = m;
+      continue;
+    }
+    const sm = sjM(m);
+    const sb = sjM(b);
+    if (sm === sb) {
+      out[k] = t; // 이 서버에서는 안 바뀜 → 옛 서버 값
+      continue;
+    }
+    const st = sjM(t);
+    if (st === sb || st === sm) {
+      out[k] = m; // 옛 서버는 안 바뀜 → 이 서버 값
+      continue;
+    }
+    if (Array.isArray(m) && Array.isArray(t) && (m.some(isIdItem) || t.some(isIdItem))) {
+      out[k] = mergeIdArray(Array.isArray(b) ? b : [], m, t);
+      continue;
+    }
+    if (m && t && typeof m === 'object' && typeof t === 'object' && !Array.isArray(m) && !Array.isArray(t) && depth < 3) {
+      out[k] = mergeBootReconcile(b, m, t, depth + 1);
+      continue;
+    }
+    out[k] = m; // 같은 값을 양쪽이 다르게 바꿈 → 더 늦게 처리한 이 서버 값
+  }
+  return out;
 }
 
 /** 부팅 직후: 옛 서버가 종료 직전에 올린 더 최신 백업이 있으면 받아서 반영 (배포 겹침 데이터 유실 방지) */
@@ -1182,17 +1260,43 @@ export async function reconcileBootBackupOnce() {
   const raw = await readGistFileContent(gist?.files?.[GIST_ENC_FILENAME], headers);
   const data = raw ? decryptBackupPayload(raw) : null;
   if (!data || !data.settings || !Array.isArray(data.agents) || !Array.isArray(data.missions)) return false;
-  if (dbCache) staleDbObjects.add(dbCache);
-  // 반영 전에 예약돼 있던(옛 데이터 기준) 백업 업로드는 버림
+  // 반영 전에 예약돼 있던 백업 업로드는 버림 (병합 결과로 다시 올림)
   if (gistSyncTimer) {
     clearTimeout(gistSyncTimer);
     gistSyncTimer = null;
   }
   pendingGistSerialized = null;
-  fs.writeFileSync(DB_PATH, JSON.stringify(data), 'utf8');
+  // 덮어쓰지 않고 3자 병합: 부팅 뒤 이 서버에서 바뀐 것(결재·취소 등)은 살리고, 나머지는 옛 서버의 마지막 상태를 반영
+  // (12/1: 부팅 직후 4~5분 사이에 한 외주 취소가 옛 서버 백업으로 통째로 덮여 사라진 사고 대응)
+  const holder = dbCache;
+  let mine = holder;
+  if (!mine && fs.existsSync(DB_PATH)) {
+    try {
+      mine = JSON.parse(fs.readFileSync(DB_PATH, 'utf8'));
+    } catch {
+      mine = null;
+    }
+  }
+  let base = null;
+  try {
+    base = bootBaseSnapshot ? JSON.parse(bootBaseSnapshot) : null;
+  } catch {
+    base = null;
+  }
+  const merged = mine && base ? mergeBootReconcile(base, mine, data) : data;
+  fs.writeFileSync(DB_PATH, JSON.stringify(merged), 'utf8');
   dbCache = null;
+  const fresh = loadDb();
+  // 요청 처리 중에 이미 이 객체를 들고 있는 코드도 병합 결과를 보도록 같은 객체에 덮어씀
+  if (holder && holder !== fresh) {
+    for (const k of Object.keys(holder)) if (!(k in fresh)) delete holder[k];
+    Object.assign(holder, fresh);
+    dbCache = holder;
+  }
+  bootBaseSnapshot = JSON.stringify(data); // 다음 비교 기준 = 이번에 받은 옛 서버 상태
   restoredGistVersion = version;
   lastGistSyncedHash = '';
+  if (mine && base) scheduleGistBackup(JSON.stringify(dbCache || fresh), Math.max(1000, bootHoldUntil - Date.now() + 500));
   cloudBackupState.reconciledAt = new Date().toISOString();
   console.log(`🔁 배포 겹침 보호: 옛 서버의 마지막 백업(${version.slice(0, 7)})을 다시 반영했습니다.`);
   return true;
