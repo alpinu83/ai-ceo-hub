@@ -699,6 +699,87 @@ export async function applyApprovedCodeChange(aprId) {
   return mergeApprovedPr(aprId, 1);
 }
 
+const PC_WATCHER_RULES = [
+  { key: 'agy_lead', label: 'AGY 팀장 감시기', re: /^scripts\/windows\/(?:ceo-hub-agy-lead-watcher|install-agy-lead-watcher)\.ps1$/i, cmd: 'scripts/windows/install-agy-lead-watcher.ps1 -UpdateOnly' },
+  { key: 'agy_code', label: 'AGY 코딩 감시기', re: /^scripts\/windows\/(?:ceo-hub-agy-watcher|install-agy-watcher)\.ps1$/i, cmd: 'scripts/windows/install-agy-watcher.ps1 -UpdateOnly' },
+  { key: 'usage', label: 'AI 사용량 리포터', re: /^scripts\/windows\/(?:ceo-hub-usage-reporter|install-usage-reporter)\.ps1$/i, cmd: 'scripts/windows/install-usage-reporter.ps1 -UpdateOnly' },
+  { key: 'aside', label: 'Aside 감시기', re: /^scripts\/windows\/ceo-hub-watcher\.ps1$/i, cmd: '로컬 Aside 감시기(%LOCALAPPDATA%\\CeoHubWatcher\\ceo-hub-watcher.ps1)를 최신 main으로 동기화·재시작' }
+];
+
+/** 머지된 PR의 변경 파일 중 대표님 PC 감시기 스크립트 업데이트가 필요한 항목 추출 */
+export function detectPcWatcherUpdates(changedFiles = []) {
+  const seen = new Set();
+  const out = [];
+  for (const f of Array.isArray(changedFiles) ? changedFiles : []) {
+    const file = String(f || '').trim();
+    for (const r of PC_WATCHER_RULES) {
+      if (!seen.has(r.key) && r.re.test(file)) {
+        seen.add(r.key);
+        out.push({ key: r.key, label: r.label, cmd: r.cmd });
+      }
+    }
+  }
+  return out;
+}
+
+async function fetchMergedPrFiles(repo, prNumber, settings) {
+  const cfg = getGithubRepoConfig(settings, { repo });
+  const token = cfg?.token || settings?.github?.token || process.env.GITHUB_TOKEN || '';
+  if (!repo || !prNumber || !token) return [];
+  try {
+    const res = await fetch(`https://api.github.com/repos/${repo}/pulls/${prNumber}/files?per_page=100`, {
+      headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'User-Agent': 'ai-ceo-hub' },
+      signal: AbortSignal.timeout(5000)
+    });
+    if (!res.ok) return [];
+    const arr = await res.json();
+    return Array.isArray(arr) ? arr.map((x) => x.filename).filter(Boolean) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** ai-ceo-hub PR 머지 시 scripts/windows/*.ps1이 바뀌었으면 PC Aside에 감시기 자동 업데이트·재시작 작업 생성 */
+export async function maybeQueuePcWatcherUpdate(db, apr, { mergeSha = '', changedFiles = null } = {}) {
+  if (!apr || !/\/ai-ceo-hub$/i.test(String(apr.repo || ''))) return null;
+  if (!getOutsourcingSettings(db.settings).enabled) return null;
+  const knownFiles = Array.isArray(changedFiles)
+    ? changedFiles
+    : Array.isArray(apr.codeChange?.changedFiles) && apr.codeChange.changedFiles.length
+      ? apr.codeChange.changedFiles
+      : Array.isArray(apr.changedFiles) && apr.changedFiles.length
+        ? apr.changedFiles
+        : await fetchMergedPrFiles(apr.repo, apr.prNumber, db.settings);
+  const targets = detectPcWatcherUpdates(knownFiles);
+  if (!targets.length) return null;
+  const labels = targets.map((t) => t.label).join(' · ');
+  const prTag = apr.prNumber ? `PR #${apr.prNumber}` : (mergeSha || '').slice(0, 7) || '최신 머지';
+  const title = `${prTag} 머지 후 PC 감시기 자동 업데이트 (${labels})`;
+  if ((db.outsourcing || []).some((r) => ['open', 'claimed'].includes(r.status) && r.title === title)) return null;
+  const cmds = targets.map((t, i) => `${i + 1}. ${t.label}: \`${t.cmd}\``).join('\n');
+  const { request, created } = createOutsourcingRequest(db, {
+    kind: 'task',
+    worker: 'aside',
+    pinnedWorker: 'aside',
+    createdBy: 'system',
+    missionId: apr.missionId || '',
+    repo: apr.repo,
+    title,
+    reason: `대표님 PR 승인·머지 후 PC 로컬 감시기 자동 반영 (${labels})`,
+    goal: [
+      `대표님이 ${apr.repo} ${prTag}(커밋 ${(mergeSha || '').slice(0, 7) || 'main'})을 승인·머지했습니다.`,
+      '대표님 추가 조작 없이 완료되도록 Windows PC에서 최신 main을 반영해 아래 감시기를 업데이트·재시작하고 정상 동작(-CheckOnce 등)을 확인한 뒤 완료 보고해 주세요.',
+      '',
+      cmds
+    ].join('\n')
+  });
+  if (created) {
+    notifyOutsourceCreated(db, request);
+    appendLog(db, 'IT 유지보수팀', `${prTag} 머지 → PC 감시기 자동 업데이트 작업(${request.id})을 Aside에 배정했습니다 (${labels}).`, 'info');
+  }
+  return request;
+}
+
 export async function mergeApprovedPr(aprId, attempt = 1) {
   let db = loadDb();
   let apr = db.approvals.find((a) => a.id === aprId);
@@ -735,6 +816,7 @@ export async function mergeApprovedPr(aprId, attempt = 1) {
     }
     if (apr.missionId) updateMissionStatus(db, apr.missionId);
 
+    const pcSyncReq = await maybeQueuePcWatcherUpdate(db, apr, { mergeSha: merged.sha || '' }).catch(() => null);
     const label = deployLabelFor(apr.repo);
     const sha7 = merged.sha ? merged.sha.slice(0, 7) : 'merged';
     appendLog(
@@ -747,7 +829,7 @@ export async function mergeApprovedPr(aprId, attempt = 1) {
       db,
       apr.missionId,
       '머지 완료 · 배포 중',
-      `[${apr.repo}] PR #${apr.prNumber}을 main에 머지했습니다 (${sha7}). ${label}가 시작됐고, 배포 결과는 확인되는 대로 보고드리겠습니다.`
+      `[${apr.repo}] PR #${apr.prNumber}을 main에 머지했습니다 (${sha7}). ${label}가 시작됐고, 배포 결과는 확인되는 대로 보고드리겠습니다.${pcSyncReq ? ' PC 감시기 업데이트·재시작도 Aside에 자동 전달했습니다.' : ''}`
     );
     saveDb(db);
     await flushCloudBackup(db);
