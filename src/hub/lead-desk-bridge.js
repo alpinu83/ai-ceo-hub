@@ -5,21 +5,22 @@ import { processTaskResult } from './task-results.js';
 import { opsCycle } from './lead-ops.js';
 import { autoStartLiveMissionTasks, updateMissionStatus } from './missions.js';
 import { appendLog } from '../store.js';
-import { botConnected, isAgentExhausted, pickBotOrDevMember } from '../lead-engine.js';
+import { botConnected, getLeadSettings, isAgentExhausted, pickBotOrDevMember } from '../lead-engine.js';
 import { buildDispatchPrompt } from '../orchestrator.js';
 import { DEV_TEAM, dispatchDevTeamTask } from './dev-policy.js';
 import { leadSay } from './missions.js';
 import { resumeSystemAudit } from './system-audit.js';
 
-const STALE_BRIDGE_MS = 3 * 3600 * 1000; // 봇이 3시간 동안 가져가지 않으면
-const STUCK_BRIDGE_MS = 12 * 3600 * 1000; // 접속은 하는데 12시간째 처리 안 하면
+const STALE_BRIDGE_MS = 45 * 60 * 1000; // 오프라인 봇이 45분 동안 가져가지 않으면 즉시 재배정
+const STUCK_BRIDGE_MS = 2 * 3600 * 1000; // 접속은 하는데 2시간째 처리 안 하면 즉시 재배정
 const nudgedAt = new Map();
 const BOT_IDS = ['agent_cue', 'agent_muse', 'agent_pickle', 'agent_instinct', 'agent_vooy'];
 const IDLE_FILL_MS = 2 * 3600 * 1000;
 let lastIdleFillAt = 0;
 
-/** 접속 중인데 할 일이 0건인 봇 → 진행 중인 프로젝트(할 일이 가장 적은 곳)에서 팀장이 추가 배정 */
+/** 접속 중인데 할 일이 0건인 봇 → 설정(fillIdleBots=true)일 때만 추가 배정 (기본 OFF: 곁가지 서브태스크 증식 방지) */
 async function fillIdleBots(db) {
+  if (!getLeadSettings(db.settings).fillIdleBots) return;
   if (Date.now() - lastIdleFillAt < IDLE_FILL_MS) return;
   const openOf = (id) => (db.tasks || []).filter((t) => t.assigneeId === id && !['completed', 'rejected'].includes(t.status)).length;
   const idle = BOT_IDS.filter((id) => botConnected(db, id, 3) && openOf(id) === 0);
@@ -34,7 +35,7 @@ async function fillIdleBots(db) {
   opsCycle(target.id, { fillIdle: idle }).catch((err) => console.warn('idle fill failed:', err.message));
 }
 
-/** 봇이 안 가져가는 작업 → 성격 맞는 다른 봇 → 개발팀 Aside, 개발팀 배정 작업은 작업 큐로 */
+/** 봇이 안 가져가는 작업 → 성격 맞는 다른 봇 → 2차 지연 시 바로 개발팀 Aside로 승격 */
 function rebalanceBridgeTasks(db) {
   const now = Date.now();
   let changed = 0;
@@ -51,20 +52,27 @@ function rebalanceBridgeTasks(db) {
     const age = now - Date.parse(t.updatedAt || t.createdAt);
     if (age < STALE_BRIDGE_MS) continue;
     const ag = db.agents.find((a) => a.id === t.assigneeId);
-    const offline = seenH(t.assigneeId) > 3;
+    const offline = seenH(t.assigneeId) > 1;
     if (!offline && age < STUCK_BRIDGE_MS) continue;
     if (Number(t.botHandoffs || 0) >= 2) continue;
     t.triage = t.triage || { retries: 0, tried: [] };
     if (ag?.id && !t.triage.tried.includes(ag.id)) t.triage.tried.push(ag.id);
-    const alt = pickBotOrDevMember(db, t, t.triage.tried);
+    // 2차 지연부터는 비동기 봇끼리 핑퐁하지 않고 바로 개발팀 Aside로 승격 (단, 현실 행동 작업·한도 소진 제외)
+    const isRealWorld = /전화|예약\s*확정|결제|송금|대외\s*발송|방문/.test(`${t.title || ''} ${t.description || ''}`);
+    const asideAg = db.agents.find((a) => a.id === 'agent_aside' && a.active && !a.retired);
+    const canEscalateAside = Boolean(!isRealWorld && asideAg && !t.triage.tried.includes('agent_aside') && !isAgentExhausted(asideAg, db.settings));
+    const alt = Number(t.botHandoffs || 0) >= 1 && canEscalateAside
+      ? asideAg
+      : pickBotOrDevMember(db, t, t.triage.tried) || (canEscalateAside ? asideAg : null);
     if (!alt) continue;
     const mission = db.missions.find((m) => m.id === t.missionId);
     t.assigneeId = alt.id;
     t.botHandoffs = Number(t.botHandoffs || 0) + 1;
     t.updatedAt = new Date().toISOString();
-    if (mission) t.dispatchPrompt = buildDispatchPrompt(alt, t, mission);
+    if (mission) t.dispatchPrompt = buildDispatchPrompt(alt, t, mission, db);
     if (DEV_TEAM[alt.id]) dispatchDevTeamTask(db, t);
-    const why = offline ? `${ag?.name || '담당'} 앱이 ${Math.round(age / 3600000)}시간째 가져가지 않음` : `${ag?.name || '담당'}가 ${Math.round(age / 3600000)}시간째 처리하지 않음`;
+    const ageMins = Math.max(1, Math.round(age / 60000));
+    const why = offline ? `${ag?.name || '담당'} 앱이 ${ageMins}분째 가져가지 않음` : `${ag?.name || '담당'}가 ${ageMins}분째 처리하지 않음`;
     appendLog(db, '총괄 팀장', `"${t.title}" → ${alt.name}에게 재배정 (${why})`, 'info');
     if (mission) leadSay(db, mission, '자동 재배정', `"${t.title}"을(를) ${alt.name}에게 넘겼습니다. (${why})`);
     changed += 1;

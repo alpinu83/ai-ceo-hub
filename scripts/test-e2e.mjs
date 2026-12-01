@@ -1915,6 +1915,187 @@ async function runTests() {
       }
     }
 
+    // 25. Fast-Track Orchestration & Unified Shared Mission Context Verification
+    {
+      const leadEngine = await import('../src/lead-engine.js');
+      const orch = await import('../src/orchestrator.js');
+      const leadDesk = await import('../src/lead-desk.js');
+      const leadOps = await import('../src/hub/lead-ops.js');
+      const taskResults = await import('../src/hub/task-results.js');
+
+      assert.equal(leadEngine.LEAD_ENGINE_DEFAULTS.fillIdleBots, false, 'fillIdleBots must default to false (no busywork side-quests)');
+      assert.equal(leadEngine.LEAD_ENGINE_DEFAULTS.enableTwinTasks, false, 'enableTwinTasks must default to false (no duplicate slow bot drag)');
+      assert.equal(leadEngine.LEAD_ENGINE_DEFAULTS.followUpMinutes, 10, 'followUpMinutes tightened to 10m');
+      assert.equal(leadOps.MAX_MILESTONE_ROUNDS, 2, 'MAX_MILESTONE_ROUNDS tightened to 2');
+      assert.equal(taskResults.MAX_REVIEW_ROUNDS, 1, 'MAX_REVIEW_ROUNDS tightened to 1');
+
+      const mockMission = {
+        id: 'msn_fast_1',
+        title: '앱인토스 미니앱 출시',
+        directive: '미니앱 2종 구현 및 콘솔 제출 완료',
+        domain: 'business',
+        phase: 1,
+        plan: {
+          milestones: [
+            { id: 'ms_1', title: '미니앱 MVP 구현', doneWhen: '코드·빌드 테스트 통과', status: 'doing', gate: false },
+            { id: 'ms_2', title: '앱인토스 콘솔 제출', doneWhen: '심사 제출 완료', status: 'todo', gate: true }
+          ]
+        }
+      };
+      const mockDb = {
+        settings: { leadEngine: { ...leadEngine.LEAD_ENGINE_DEFAULTS } },
+        agents: [
+          { id: 'agent_aside', name: '개발팀 Aside', roleTitle: '개발팀', provider: 'aside', connectionMode: 'bridge', active: true },
+          { id: 'agent_pickle', name: '피클', roleTitle: '실행 봇', provider: 'pickle', connectionMode: 'bridge', active: true },
+          { id: 'agent_instinct', name: '인스팅스', roleTitle: '연락 봇', provider: 'instinct', connectionMode: 'bridge', active: true },
+          { id: 'agent_cue', name: 'Manus Cue', roleTitle: '리서치 봇', provider: 'manus', connectionMode: 'bridge', active: true }
+        ],
+        agentConnections: {
+          agent_cue: { lastSeenAt: new Date().toISOString() },
+          agent_pickle: { lastSeenAt: new Date().toISOString() }
+        },
+        memory: {
+          facts: [
+            {
+              id: 'f1',
+              missionId: 'msn_fast_1',
+              kind: 'directive',
+              pinned: true,
+              createdAt: '2026-11-30T06:00:00.000Z',
+              text: 'TOSS 광고대행 약관 동의 완료, 티스토리는 중단하고 미니앱 출시에 집중'
+            }
+          ]
+        },
+        missions: [mockMission],
+        tasks: [
+          {
+            id: 'tsk_done_1',
+            missionId: 'msn_fast_1',
+            milestoneId: 'ms_1',
+            assigneeId: 'agent_aside',
+            title: '미니앱 2종 기본 화면 및 광고 SDK 연동',
+            status: 'completed',
+            output: '구현 완료',
+            review: { executiveSummary: '1분 습관 체크·오늘 지출 한 줄 MVP 및 토스 인앱 광고 연동 완료' }
+          },
+          {
+            id: 'tsk_peer_1',
+            missionId: 'msn_fast_1',
+            milestoneId: 'ms_1',
+            assigneeId: 'agent_aside',
+            title: '빌드 검증 및 출시 패키지 생성',
+            status: 'outsourced'
+          }
+        ]
+      };
+      const targetTask = {
+        id: 'tsk_cur_1',
+        missionId: 'msn_fast_1',
+        milestoneId: 'ms_1',
+        assigneeId: 'agent_pickle',
+        title: '심사 체크리스트 최종 확인',
+        description: '제출 직전 누락 항목 점검',
+        acceptance: ['누락 항목 0건 확인']
+      };
+
+      // Pickle & Cue receive full work order + shared context with KST timestamp (B-4)
+      for (const ag of [mockDb.agents[1], mockDb.agents[3]]) {
+        const prompt = orch.buildDispatchPrompt(ag, { ...targetTask, assigneeId: ag.id }, mockMission, mockDb);
+        assert.ok(prompt.includes('[공유 작전 맥락 — 전 팀원 동기화]'), `${ag.provider} dispatch prompt must include shared context`);
+        assert.ok(prompt.includes('다음 단계: 앱인토스 콘솔 제출'), `${ag.provider} must see next milestone handoff`);
+        assert.ok(prompt.includes('[11/30 15:00] TOSS 광고대행 약관 동의 완료'), `${ag.provider} must see KST-stamped pinned CEO directive`);
+        assert.ok(prompt.includes('1분 습관 체크·오늘 지출 한 줄 MVP'), `${ag.provider} must see completed upstream deliverable`);
+        assert.ok(prompt.includes('빌드 검증 및 출시 패키지 생성'), `${ag.provider} must see active sibling task`);
+      }
+
+      // Instinct (shortOnly, A-5) receives ultraCompact 1-line context preserving SMS format without verbose work order
+      const instinctPrompt = orch.buildDispatchPrompt(mockDb.agents[2], { ...targetTask, assigneeId: 'agent_instinct' }, mockMission, mockDb);
+      assert.ok(instinctPrompt.includes('[공유 맥락]') && instinctPrompt.includes('[인스팅스 문자 지시문]'), 'Instinct gets ultraCompact context + SMS body');
+      assert.ok(!instinctPrompt.includes('[이번 작업 지시서'), 'Instinct must NOT get verbose work order');
+      assert.ok(instinctPrompt.length < 500, 'Instinct prompt stays concise');
+
+      // Reassignment/revision preserves [최신 대표님 지시] at the top (B-2)
+      const ceoRevTask = {
+        ...targetTask,
+        ceoFeedback: '미니앱 2종만 우선 출시하고 티스토리는 완전히 제외해줘',
+        updatedAt: '2026-11-30T07:00:00.000Z'
+      };
+      const reassignedPrompt = orch.buildDispatchPrompt(mockDb.agents[3], ceoRevTask, mockMission, mockDb);
+      assert.ok(reassignedPrompt.startsWith('[최신 대표님 지시'), 'reassigned dispatchPrompt must preserve latest CEO directive at the very top');
+      assert.ok(reassignedPrompt.includes('미니앱 2종만 우선 출시'), 'reassigned dispatchPrompt preserves CEO feedback text');
+
+      // C-1: 예전 ceoFeedback보다 나중에 붙은 대표님 메모(ceo_memo)가 선두에 와야 함 (시각 비교)
+      const staleFbTask = {
+        ...targetTask,
+        ceoFeedback: '예전 지시: 티스토리 글 3편 먼저 작성',
+        ceoDecision: { action: 'revision_requested', feedback: '예전 지시: 티스토리 글 3편 먼저 작성', at: '2026-11-29T01:00:00.000Z' },
+        updatedAt: '2026-12-01T00:00:00.000Z',
+        leadNotes: [
+          {
+            at: '2026-11-30T09:00:00.000Z',
+            kind: 'ceo_memo',
+            text: '[대표님 결재 의견 반영 · 11/30 18:00 · 최신 지시 우선] 티스토리는 중단하고 미니앱 출시에 집중 — 최신 CEO 지시가 이전 본문·이전 메모와 충돌하면 항상 최신 타임스탬프의 CEO 지시가 최우선이며, 이전 반대 내용은 무시한다.'
+          }
+        ]
+      };
+      const staleFbPrompt = orch.buildDispatchPrompt(mockDb.agents[3], staleFbTask, mockMission, mockDb);
+      const headBlock = staleFbPrompt.split('\n\n')[0];
+      assert.ok(headBlock.startsWith('[최신 대표님 지시 · 11/30 18:00 · 최우선]'), 'newest CEO memo (by timestamp) must lead with its own KST stamp');
+      assert.ok(headBlock.includes('티스토리는 중단하고 미니앱 출시에 집중'), 'header carries the newer CEO memo');
+      assert.ok(!headBlock.includes('예전 지시'), 'older ceoFeedback must not be labeled as latest');
+      assert.ok(!headBlock.includes('[대표님 결재 의견 반영'), 'header body is cleaned of note prefix');
+
+      // Dev team (Aside/AGY) outsource context also includes shared mission context & acceptance criteria
+      const outCtx = taskResults.buildOutsourceContext(mockDb, mockMission, targetTask);
+      assert.ok(outCtx.includes('[공유 작전 맥락 — 전 팀원 동기화]'), 'outsource context must include shared mission context');
+      assert.ok(outCtx.includes('[완료 기준]') && outCtx.includes('누락 항목 0건 확인'), 'outsource context must include acceptance criteria');
+
+      // createLeadTasks does NOT auto-spawn twin duplicate task when enableTwinTasks=false
+      const createdNoTwin = leadOps.createLeadTasks(
+        mockDb,
+        mockMission,
+        [{ title: '경쟁 미니앱 정책 리서치', description: '시장 사례 비교', assigneeId: 'agent_cue', isCodeChange: false, milestoneId: 'ms_1' }],
+        'ops_cycle'
+      );
+      assert.equal(createdNoTwin.length, 1, 'createLeadTasks must NOT auto-clone twin task by default');
+
+      // Cooldown-aware hasLiveApiModel (A-2)
+      assert.equal(orch.hasLiveApiModel([]), false, 'empty model chain has no live API fallback');
+      assert.equal(orch.hasLiveApiModel([{ label: 'gemini:gemini-4-hydrogen' }]), true, 'non-cooling provider counts as live API fallback');
+
+      // Race-free injected-DB askLeadDesk tests (A-1 & B-6):
+      // 1) Offline AGY + live API fallback -> returns null immediately (skips 60m Gemini App wait)
+      const isolatedDb = { settings: { leadDesk: { enabled: true } }, agentConnections: {}, leadJobs: [], logs: [] };
+      assert.equal(leadDesk.getLeadDeskSettings(isolatedDb.settings).enabled, true, 'lead desk enabled asserted explicitly');
+      const fastPathRes = leadDesk.askLeadDesk({
+        key: `fastpath-live:${Date.now()}`,
+        purpose: 'review',
+        system: 'sys',
+        prompt: 'p',
+        hasApiFallback: true,
+        db: isolatedDb
+      });
+      assert.equal(fastPathRes, null, 'offline AGY + live API fallback must return null immediately');
+      assert.equal(isolatedDb.leadJobs.length, 0, 'fast-path must not enqueue a lead job');
+
+      // 2) Offline AGY + NO live API fallback (e.g. all APIs cooling) -> enqueues for gemini_app emergency duty
+      let threwPending = false;
+      try {
+        leadDesk.askLeadDesk({
+          key: `fastpath-noapi:${Date.now()}`,
+          purpose: 'review',
+          system: 'sys',
+          prompt: 'p',
+          hasApiFallback: false,
+          db: isolatedDb
+        });
+      } catch (err) {
+        threwPending = leadDesk.isLeadPending(err);
+      }
+      assert.equal(threwPending, true, 'offline AGY + no API fallback must enqueue to gemini_app');
+      assert.equal(isolatedDb.leadJobs[0]?.worker, 'gemini_app', 'queued emergency job targets gemini_app');
+    }
+
     // Clean reset after tests
     await fetch(`${BASE}/api/reset`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: 'RESET-ALL-DATA' }) });
     console.log('✅ All AI CEO Hub E2E tests (REST + Continuous Project Loop + Team Lead Chat + Official MCP SDK + Async Pickle HTTPS Inbox + Heartbeat + Cascade Delete + Web Push + Telegram) passed!');

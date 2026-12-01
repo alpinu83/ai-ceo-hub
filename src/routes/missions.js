@@ -321,7 +321,7 @@ export function registerMissionsRoutes(app) {
         t.title = replaceOld(t.title);
         t.description = replaceOld(t.description);
         const ag = agentMap[t.assigneeId];
-        if (ag) t.dispatchPrompt = buildDispatchPrompt(t, mission, ag);
+        if (ag) t.dispatchPrompt = buildDispatchPrompt(ag, t, mission, db);
       }
       for (const apr of db.approvals) {
         if (apr.missionId !== mission.id) continue;
@@ -482,7 +482,7 @@ export function registerMissionsRoutes(app) {
         createdAt: now,
         updatedAt: now
       };
-      task.dispatchPrompt = buildDispatchPrompt(task, mission, ag);
+      task.dispatchPrompt = buildDispatchPrompt(ag, task, mission, db);
       return task;
     });
 

@@ -1,7 +1,7 @@
 // hub/lead-ops.js: server.js에서 분리 (공유 로직)
 import { registerDeliverable } from './task-results.js';
 import { ensureShorts, findShortsMission } from './shorts.js';
-import { pickTwinBot, ASSIGNMENT_RULES, buildCompletionReport, buildMissionDigest, buildPlanningRoster, collectFollowUps, ensureLeadDefaults, findScopeViolations, getLeadSettings, getMissionGoal, isForbiddenCodeTask, markCeoActivity, missionLeadState, rebalanceAssignments, rememberFact } from '../lead-engine.js';
+import { EXTERNAL_ACTION_RE, pickTwinBot, ASSIGNMENT_RULES, buildCompletionReport, buildMissionDigest, buildPlanningRoster, collectFollowUps, ensureLeadDefaults, findScopeViolations, getLeadSettings, getMissionGoal, isForbiddenCodeTask, markCeoActivity, missionLeadState, rebalanceAssignments, rememberFact } from '../lead-engine.js';
 import { appendLog, appendMessage, flushCloudBackup, loadDb, saveDb, uid } from '../store.js';
 import { buildDispatchPrompt, draftMissionPlan, planLeadFollowUp, planMilestoneWork, missionRepoSnapshot } from '../orchestrator.js';
 import { getAiProviderHealth } from '../ai-guard.js';
@@ -52,7 +52,7 @@ export function leadTelegram(db, title, body, key = '', opts = {}) {
 // 현 단계가 끝나면(작업 완료·배포 완료 후) 팀장이 스스로 다음 단계 제안서를 결재에 올리도록 점검 예약
 export const leadAdvanceTimers = new Map();
 
-export function scheduleLeadAdvanceCheck(missionId, delayMs = 6 * 60 * 1000) {
+export function scheduleLeadAdvanceCheck(missionId, delayMs = 30 * 1000) {
   if (!missionId || process.env.CI) return;
   clearTimeout(leadAdvanceTimers.get(missionId));
   leadAdvanceTimers.set(
@@ -83,6 +83,21 @@ function attachReviewDeliverablesToApproval(db, mission, reviewTasks = [], check
     const mergedCk = [...new Set([...(Array.isArray(existingPending.checklist) ? existingPending.checklist : []), ...checklistItems])].slice(0, 12);
     if (mergedCk.length) existingPending.checklist = mergedCk;
     return { approval: existingPending, created: false };
+  }
+
+  // 운영 사이클 프로젝트의 비관문(gate=false) 중간 단계라도 대표님 직접 실행·외부 권한·체크리스트(EXTERNAL_ACTION_RE)가 있으면 결재를 유지하고,
+  // 순수 중간 산출물(모든 reviewTasks의 소속 마일스톤이 gate=false + 직접 실행/체크리스트 없음)일 때만 자동 결재 생성을 억제
+  if (isOpsMission(mission)) {
+    const milestones = Array.isArray(mission.plan?.milestones) ? mission.plan.milestones : [];
+    const fallbackMs = currentMilestone(mission.plan);
+    const anyGateTask = reviewTasks.some((t) => {
+      const ms = (t.milestoneId && milestones.find((x) => x.id === t.milestoneId)) || fallbackMs;
+      return Boolean(ms?.gate);
+    });
+    const anyDirectAction = checklistItems.length > 0 || reviewTasks.some((t) => EXTERNAL_ACTION_RE.test(String(t.output || '')));
+    if (!anyGateTask && !anyDirectAction) {
+      return { approval: null, created: false };
+    }
   }
 
   // 2) 대기 결재가 없으면 별도 확인이 필요한 성과품·시안·체크리스트 확인 결재를 자동 생성
@@ -229,15 +244,16 @@ export function createLeadTasks(db, mission, specs = [], source = 'lead_followup
       createdAt: now,
       updatedAt: now
     };
-    task.dispatchPrompt = withShortsCandidates(db, task, buildDispatchPrompt(ag, task, mission));
+    task.dispatchPrompt = withShortsCandidates(db, task, buildDispatchPrompt(ag, task, mission, db));
     db.tasks.unshift(task);
     existing.add(task.title);
     // 코드 수정은 개발 지침대로 개발팀(Aside·AGY)에게, 개발팀에 직접 배정한 일반 작업은 작업 큐로 바로
     if (spec.isCodeChange && repoLinked && !agentMap.agent_it_dev?.active) routeCodeTask(db, task, spec);
     else if (DEV_TEAM[task.assigneeId]) dispatchDevTeamTask(db, task);
     created.push({ task, agent: ag });
-    // 같은 일을 다른 봇도 동시에 (리서치 교차 조사 · 문서/카피 대안안) → 팀장이 비교·취합
-    const twin = !spec.isCodeChange && !spec.noTwin ? pickTwinBot(db, task) : null;
+    // 트윈(중복 교차) 배정은 기본 OFF — 설정(enableTwinTasks) 또는 명시적 allowTwin일 때만 실행해 속도 저하 방지
+    const twinEnabled = Boolean(getLeadSettings(db.settings).enableTwinTasks || spec.allowTwin);
+    const twin = twinEnabled && !spec.isCodeChange && !spec.noTwin ? pickTwinBot(db, task) : null;
     if (twin) {
       const twinTitle = `${task.title} · ${twin.mode} (${twin.agent.name})`.slice(0, 140);
       if (!existing.has(twinTitle)) {
@@ -252,7 +268,7 @@ export function createLeadTasks(db, mission, specs = [], source = 'lead_followup
         };
         delete copy.outsourceId;
         delete copy.agyRequestId;
-        copy.dispatchPrompt = withShortsCandidates(db, copy, buildDispatchPrompt(twin.agent, copy, mission));
+        copy.dispatchPrompt = withShortsCandidates(db, copy, buildDispatchPrompt(twin.agent, copy, mission, db));
         db.tasks.unshift(copy);
         existing.add(twinTitle);
         created.push({ task: copy, agent: twin.agent });
@@ -268,7 +284,7 @@ export function createLeadTasks(db, mission, specs = [], source = 'lead_followup
 //   · 단계마다 제안서 결재를 받지 않음. 팀장이 마일스톤을 스스로 굴리고
 //   · 대표님 결정이 꼭 필요한 마일스톤(gate)에서만 "관문 결재"를 올림
 // ======================================================================
-export const MAX_MILESTONE_ROUNDS = 3;
+export const MAX_MILESTONE_ROUNDS = 2;
 
 export const opsCycleRunning = new Set();
 
@@ -555,7 +571,15 @@ export async function opsCycle(missionId, { depth = 0, fillIdle = null, fillSlot
       return reached ? null : opsCycle(missionId, { depth: depth + 1 });
     }
     if (ms.status === 'gate' || ms.status === 'blocked') return null; // 대표님 결정 대기
-    const openTasks = db.tasks.filter((t) => t.missionId === missionId && t.milestoneId === ms.id && ['queued', 'running', 'awaiting_bridge', 'awaiting_approval', 'outsourced', 'review_pending'].includes(t.status));
+    // 핵심 마일스톤 작업만 진행 차단으로 카운트 (곁가지 idle_fill · 트윈 복제 작업이 전체 마일스톤을 붙잡지 못하게 차단)
+    const openTasks = db.tasks.filter(
+      (t) =>
+        t.missionId === missionId &&
+        t.milestoneId === ms.id &&
+        t.source !== 'idle_fill' &&
+        !t.twinOf &&
+        ['queued', 'running', 'awaiting_bridge', 'awaiting_approval', 'outsourced', 'review_pending'].includes(t.status)
+    );
     if (openTasks.length && !fillIdle?.length) return null; // 진행 중 (놀고 있는 봇 채우기는 예외)
 
     // 3) 판정 + 다음 작업

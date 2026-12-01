@@ -4,14 +4,14 @@ import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { createAnthropic } from '@ai-sdk/anthropic';
 import { createOpenAI } from '@ai-sdk/openai';
 import { z } from 'zod';
-import { uid } from './store.js';
+import { loadDb, uid } from './store.js';
 import { buildMissionLiveContext } from './live-context.js';
 import { askLeadDesk, hasLeadDeskWorker, isLeadPending } from './lead-desk.js';
 import { isProviderCooling } from './ai-guard.js';
 import { selectSkills, renderSkills, skillBlock, shouldReview, buildReviewRubric, getSkillSettings } from './skills.js';
 import { getRepoSnapshot, buildCodeEvidence, factCheckOutput } from './grounding.js';
 import { buildAnalyticsContext } from './google-data.js';
-import { AGENT_PROFILES, buildComplianceChecklist, deriveAcceptance, buildMissionBrief, buildTaskWorkOrder, buildTaskRecap, baseTaskDescription, extractChecklistItems } from './lead-engine.js';
+import { AGENT_PROFILES, buildComplianceChecklist, deriveAcceptance, buildMissionBrief, buildMissionSharedContext, buildTaskWorkOrder, buildTaskRecap, baseTaskDescription, extractChecklistItems, kstShort } from './lead-engine.js';
 
 function repoTokenFrom(settings) {
   return String(settings?.providers?.githubRepo?.apiKey || process.env.GITHUB_REPO_TOKEN || '').trim();
@@ -567,17 +567,76 @@ export async function notifyWebhook(settings, eventType, payload) {
   }
 }
 
-export function buildDispatchPrompt(agent, task, mission) {
+const LATEST_CEO_PRIORITY_LINE = '최신 타임스탬프의 CEO 지시가 최우선이며, 이전 본문·이전 메모의 반대 내용은 무시합니다.';
+
+// 대표님 메모 원문만 남김 (실제 노트 형식: "[대표님 결재 의견 반영 · 시각 · 최신 지시 우선] … — 규칙", "대표님 수정 지시(시각, 최신·최우선): … — 규칙")
+const CEO_NOTE_PLACEHOLDERS = new Set(['수정 지시 후 재상신 요청', '대표님 수정 지시 (상세 메모 없음)', '대표님 결재 반려']);
+function cleanCeoNoteText(text = '') {
+  return String(text || '')
+    .replace(/^\[대표님 결재 의견 반영[^\]]*\]\s*/, '')
+    .replace(/^대표님\s*(수정 지시|중단·종료 지시|결재 반려|피드백\(보류 해제\))\s*(\([^)]*\))?\s*:\s*/, '')
+    .replace(/\s+—\s+(최신 CEO 지시가|이 업무는 접고).*$/s, '')
+    .replace(/\s*\(최신 타임스탬프[^)]*\)\s*$/, '')
+    .trim();
+}
+
+/** 이 업무에 남은 대표님 지시 중 시각이 가장 늦은 것 (ceoFeedback · ceo/ceo_memo 노트 비교, 시각 모르면 표기 생략) */
+function extractLatestCeoNote(task = {}) {
+  const cands = [];
+  const fb = String(task?.ceoFeedback || '').trim();
+  if (fb && !CEO_NOTE_PLACEHOLDERS.has(fb)) {
+    cands.push({ text: fb, at: task?.ceoDecision?.at || task?.lastDecision?.at || '', order: 0 });
+  }
+  (Array.isArray(task?.leadNotes) ? task.leadNotes : []).forEach((n, i) => {
+    if (!n || !['ceo', 'ceo_memo'].includes(n.kind)) return;
+    const text = cleanCeoNoteText(n.text);
+    if (!text || CEO_NOTE_PLACEHOLDERS.has(text) || CEO_NOTE_PLACEHOLDERS.has(String(n.text || '').trim())) return;
+    cands.push({ text, at: n.at || '', order: i + 1 });
+  });
+  if (!cands.length) return null;
+  const ts = (c) => {
+    const v = Date.parse(c.at || '');
+    return Number.isFinite(v) ? v : -Infinity;
+  };
+  // 시각이 가장 늦은 지시 우선. 시각이 같거나 모두 없으면 ceoFeedback → 최신 노트(leadNotes는 최신이 앞) 순
+  cands.sort((a, b) => ts(b) - ts(a) || a.order - b.order);
+  const best = cands[0];
+  return { text: best.text, at: Number.isFinite(ts(best)) ? best.at : '' };
+}
+
+export function buildDispatchPrompt(agent, task, mission, db = null) {
   const approvalRule = task.requiresApproval
     ? '⚠️ [CEO 결재 게이트] 결제, 예약 확정, 외부 이메일/문자 발송, 프로덕션 배포 전에는 절대 실행하지 말고 후보·금액·리스크를 정리해 멈춘 뒤 CEO 승인을 요청하세요.'
     : '완료 후 핵심 3줄 요약과 실행 산출물(표·체크리스트·링크)을 함께 보고하세요.';
-  // 외부 봇에도 같은 작업 지시서(완료 기준·팀장 피드백·반복 금지 실수)를 맨 앞에 붙임
-  if (mission && !['pickle', 'instinct'].includes(agent.provider)) {
-    const order = buildTaskWorkOrder(task, mission, { compact: true });
+  let assembled = '';
+  if (mission) {
     const body = buildDispatchPromptBody(agent, { ...task, description: baseTaskDescription(task) }, mission, approvalRule);
-    return `${order}\n\n${body}`;
+    let sharedCtx = '';
+    try {
+      sharedCtx = buildMissionSharedContext(db || loadDb(), mission, task, {
+        compact: true,
+        ultraCompact: agent?.provider === 'instinct'
+      });
+    } catch {
+      sharedCtx = '';
+    }
+    // 인스팅스(shortOnly)는 문자 지시문 형식을 깨지 않도록 1~2줄 최소 맥락만 부착, 피클·기타 팀원은 전체 작업 지시서 + 공유 맥락 부착
+    if (agent?.provider === 'instinct') {
+      assembled = [sharedCtx, body].filter(Boolean).join('\n');
+    } else {
+      const order = buildTaskWorkOrder(task, mission, { compact: true });
+      assembled = [order, sharedCtx, body].filter(Boolean).join('\n\n');
+    }
+  } else {
+    assembled = buildDispatchPromptBody(agent, task, mission, approvalRule);
   }
-  return buildDispatchPromptBody(agent, task, mission, approvalRule);
+  // 재배정·재작업 경로에서도 대표님 최신 지시 선두 우선순위가 유실되지 않게 자동 보존
+  const latestCeo = extractLatestCeoNote(task);
+  if (latestCeo && !assembled.startsWith('[최신 대표님 지시')) {
+    const stamp = latestCeo.at ? kstShort(latestCeo.at) : '';
+    assembled = `[최신 대표님 지시${stamp ? ` · ${stamp}` : ''} · 최우선]\n${latestCeo.text}\n※ ${LATEST_CEO_PRIORITY_LINE}\n\n${assembled}`;
+  }
+  return assembled;
 }
 
 function buildDispatchPromptBody(agent, task, mission, approvalRule) {
@@ -872,11 +931,30 @@ function buildLeadModelChain(leadAgent, settings, agents = null) {
   return chain;
 }
 
+export function hasLiveApiModel(models = []) {
+  return (
+    Array.isArray(models) &&
+    models.some((m) => {
+      const raw = String(m?.label || '');
+      const colon = raw.indexOf(':');
+      const prov = (colon >= 0 ? raw.slice(0, colon) : raw).replace(/-openai$|-backup$/, '');
+      const model = colon >= 0 ? raw.slice(colon + 1) : '';
+      return Boolean(prov) && !isProviderCooling(prov, model);
+    })
+  );
+}
+
 async function generateObjectChain(models, opts) {
   // 팀장 업무함: 깨어 있는 팀장(AGY 주간 · Gemini 앱 당직)에게 먼저. 답이 없으면 LeadPendingError, 쓰지 않으면 아래 API 체인
   if (opts.leadDesk) {
     const { leadDesk, ...rest } = opts;
-    const viaDesk = askLeadDesk({ ...leadDesk, system: rest.system, prompt: rest.prompt, schema: rest.schema });
+    const viaDesk = askLeadDesk({
+      ...leadDesk,
+      system: rest.system,
+      prompt: rest.prompt,
+      schema: rest.schema,
+      hasApiFallback: hasLiveApiModel(models)
+    });
     if (viaDesk) return viaDesk;
     opts = rest;
   } else if ('leadDesk' in opts) {
@@ -1066,8 +1144,14 @@ export async function executeAgentTask({ task, mission, agent, settings, priorOu
     const checklistBlock = [buildComplianceChecklist(mission), recap].filter(Boolean).join('\n');
     const workOrder = buildTaskWorkOrder(task, mission);
     const workOrderCompact = buildTaskWorkOrder(task, mission, { compact: true });
+    let sharedMissionCtx = '';
+    try {
+      sharedMissionCtx = buildMissionSharedContext(loadDb(), mission, task, { compact: true });
+    } catch {
+      sharedMissionCtx = '';
+    }
     const baseDesc = baseTaskDescription(task);
-    const prompt = `${workOrder}
+    const prompt = `${workOrder}${sharedMissionCtx ? `\n\n${sharedMissionCtx}` : ''}
 
 미션: ${mission.title}
 CEO 원지시: ${mission.directive}
@@ -1357,7 +1441,9 @@ export async function leadReviewDeliverable({ task, output, mission, agents, set
 당신의 의무는 단순히 "규정 위반만 없으면 통과시키는 전달자"가 아니라, ① 엄격한 품질 검증 후 ② 대표님이 바로 의사결정할 수 있는 **양질의 임원 보고서로 재가공**해 올리고, ③ 봇 팀원이 도구 제약·차단을 보고했을 때 **직접 피드백을 주고받아 대표님이 중계하지 않게 해결**하는 것입니다.
 
 판정 및 재가공 원칙:
-- accept: 완료 기준을 모두 충족하고, 사실 근거·구체성·실행력이 충분할 때.
+- accept: 완료 기준을 충족하고 실제 다음 단계로 넘길 수 있는 실행 가능한 산출물일 때.
+- **실행 속도 우선 원칙 (불필요한 반려 지연 금지)**: 핵심 산출물(코드·대본·실측 표·실행안)이 이미 목표 달성에 충분하다면, 사소한 표현·서식·부가 항목 때문에 \`revise\`로 몇 시간씩 지연시키지 말고 \`accept\`로 즉시 통과시키세요. 다듬기가 필요하면 팀장이 \`refinedReport\`에서 직접 정리해 다음 단계로 바로 넘깁니다.
+- **전 팀원 맥락 일관성 & 연계 품질 검증**: [공유 작전 맥락]의 대표님 최신 확정 지침(중단·완료·우선순위) 및 선행 완료 산출물과 모순되지 않는지, 그리고 다음 단계 담당자가 별도 재질문 없이 그대로 실행·복사할 수 있는 완성도인지 반드시 확인하세요. 앞선 확정 결정을 뒤집거나 이미 중단된 항목을 억지로 포함한 결과는 accept 금지.
 - **봇 도구 제약 및 2방향 피드백 원칙 (매우 중요)**:
   1) 봇이 도구 제약(예: 유튜브 영상 직접 재생·자막 추출 불가, 비공개 스튜디오/GSC/GA4 로그인 불가 등)을 솔직히 보고하고 확인 불가 항목을 추정 없이 '미확인'으로 남겼다면, 같은 봇에게 불가능한 작업을 반복 revise하지 마세요.
   2) 핵심 산출물(예: 조회수 기준 사례 수집·출처 URL·비교표 등)이 충족됐다면 \`verdict: "accept"\` + \`acceptedWithGaps: true\`로 통과시키고, \`missing\`과 \`executiveSummary\`/\`refinedReport\`에 "도구 제약으로 미확인 처리된 항목과 사유"를 투명하게 기록하세요.
@@ -1404,8 +1490,14 @@ ${mission ? `\n${buildMissionBrief(mission)}` : ''}`;
   const workerInfoLine = workerAgent
     ? `[담당 팀원 및 도구 제약] ${workerAgent.name} (${workerAgent.roleTitle})${workerProfile?.bad ? ` — 불가/주의: ${workerProfile.bad}` : ''}`
     : '';
+  let sharedMissionCtx = '';
+  try {
+    sharedMissionCtx = mission ? buildMissionSharedContext(loadDb(), mission, task, { compact: true }) : '';
+  } catch {
+    sharedMissionCtx = '';
+  }
   const prompt = `[업무] ${task.title}
-${workerInfoLine ? `${workerInfoLine}\n` : ''}[CEO 결재 상신 여부] ${task.requiresApproval ? '예 — 통과 시 대표님 결재함에 바로 올라갑니다. executiveSummary·refinedReport·recommendedAction을 대표님 보고 품질로 반드시 작성하세요.' : '아니오 — 통과 시 완료 보고로 기록됩니다. executiveSummary와 refinedReport로 핵심을 깔끔히 정리하세요.'}
+${workerInfoLine ? `${workerInfoLine}\n` : ''}${sharedMissionCtx ? `${sharedMissionCtx}\n` : ''}[CEO 결재 상신 여부] ${task.requiresApproval ? '예 — 통과 시 대표님 결재함에 바로 올라갑니다. executiveSummary·refinedReport·recommendedAction을 대표님 보고 품질로 반드시 작성하세요.' : '아니오 — 통과 시 완료 보고로 기록됩니다. executiveSummary와 refinedReport로 핵심을 깔끔히 정리하세요.'}
 [요구사항] ${baseTaskDescription(task).slice(0, 1500)}
 [완료 기준]
 ${acceptance.map((x, i) => `${i + 1}. ${x}`).join('\n')}
@@ -1488,10 +1580,11 @@ export async function draftMissionPlan({ mission, digest, agents, settings }) {
   const leadAgent = agents.find((a) => a.id === (mission?.leadAgentId || 'agent_gemini_neon')) || agents[0];
   const chain = buildLeadModelChain(leadAgent, settings, agents);
   if (!chain.length && !hasLeadDeskWorker()) throw new Error('사용 가능한 AI 엔진 없음');
-  const system = `당신은 총괄 팀장(${leadAgent.name})입니다. 이 프로젝트의 목표까지 가는 "작전 계획"을 세우세요.
-- 마일스톤은 결과 중심으로 2~6개, 순서대로. 각 마일스톤은 팀이 1~2주 안에 끝낼 수 있는 크기.
-- doneWhen은 검증 가능한 결과(결과물·숫자·대표님 결정)로. "보고서 작성" 같은 활동은 기준이 될 수 없음.
-- 대표님 결정이 꼭 필요한 지점(방향 선택, 비용, 외부 계정 가입, 출시·발송)만 gate=true. 나머지는 팀장 전결로 진행.
+  const system = `당신은 총괄 팀장(${leadAgent.name})입니다. 이 프로젝트의 목표까지 최단 경로로 가는 "당일 실행 작전 계획"을 세우세요.
+- 마일스톤은 실제 결과물(코드·PR·배포·영상·대본·출시 제출) 중심으로 최소 단계(2~4개, 최대 6개)만 순서대로. 각 마일스톤은 수 시간~당일 안에 끝낼 수 있는 실행 단위로 압축하세요.
+- 목표가 이미 분명한 실행형 프로젝트(앱 출시, 쇼츠 제작, 기능 구현)에서 "시장 조사 → 요약표 → 기획서 → 초안 → 안내문구"처럼 서류 단계를 억지로 쪼개지 말고, 바로 구현/제작 → 검수/출시로 직행하세요.
+- doneWhen은 검증 가능한 결과(동작하는 코드·PR·업로드·숫자·대표님 결정)로. "보고서 작성"·"요약표 작성" 같은 중간 활동은 기준이 될 수 없음.
+- 대표님 결정이 꼭 필요한 지점(방향 선택, 비용, 외부 계정 가입, 최종 출시·공개)만 gate=true. 나머지는 팀장 전결로 바로 진행.
 - 업무 브리핑의 "절대 하지 말 것"을 어기는 마일스톤은 만들지 마세요.
 ${companyContextFor(mission?.id, { compact: true })}`;
   const { object, label } = await generateObjectChain(chain, {
@@ -1534,8 +1627,8 @@ const MilestoneWorkSchema = z.object({
         risky: z.boolean().optional().describe('코드 작업일 때: 구조 변경·데이터·보안·돈이 걸리면 true')
       })
     )
-    .max(6)
-    .describe('milestoneDone=false일 때 완료 기준까지 남은 차이를 메울 작업. 이미 한 일 반복 금지')
+    .max(4)
+    .describe('milestoneDone=false일 때 완료 기준까지 남은 차이를 메울 필수 핵심 작업 1~3개 (최대 4개). 곁가지·이미 한 일 반복 금지')
 });
 
 /** 현재 마일스톤: 완료 판정 + 남은 차이를 메울 작업 계획 (팀원 역량에 맞게 배정) */
@@ -1543,10 +1636,10 @@ export async function planMilestoneWork({ mission, milestone, digest, agents, se
   const leadAgent = agents.find((a) => a.id === (mission?.leadAgentId || 'agent_gemini_neon')) || agents[0];
   const chain = buildLeadModelChain(leadAgent, settings, agents);
   if (!chain.length && !hasLeadDeskWorker()) throw new Error('사용 가능한 AI 엔진 없음');
-  const system = `당신은 지휘자(Orchestrator)인 총괄 팀장(${leadAgent.name})입니다. 지금 마일스톤을 끝내기 위해 팀을 움직이세요.
-- 먼저 지금까지의 결과물이 마일스톤 완료 기준을 충족하는지 판정하세요(milestoneDone).
-- 아직이면, 완료 기준까지 남은 차이를 메울 작업을 최대 6개. 각 작업마다 검증 가능한 완료 기준(acceptance)을 쓰세요.
-- 팀원 역량에 맞게, 대기 중인 팀원부터 서로 다른 팀원에게 나눠 배정하세요. 접속 중인 봇 팀원은 일을 많이 해도 되니 놀지 않게 각자 맞는 일을 주세요. 실제 웹 조사는 웹 조사가 되는 팀원에게.
+  const system = `당신은 속도 중심 지휘자(Orchestrator)인 총괄 팀장(${leadAgent.name})입니다. 지금 마일스톤을 가장 빠르고 확실한 경로로 끝내세요.
+- 먼저 지금까지의 결과물이 마일스톤 완료 기준을 충족하는지 판정하세요(milestoneDone). 핵심 조건이 이미 충족됐으면 사소한 추가 조사 없이 바로 milestoneDone=true로 다음 마일스톤으로 넘어가세요.
+- 아직이면, 완료 기준 달성에 **꼭 필요한 핵심 작업 1~3개만** 배정하세요(최대 4개). 놀고 있는 봇을 채우기 위해 곁가지 조사·요약표·안내문구를 억지로 만들지 마세요.
+- 앱/코드 구현·배포·자동화·콘솔 실측처럼 목표가 분명한 실행 작업은 느린 비동기 봇을 거치지 말고 개발팀(Aside·AGY)에 바로 직행시키세요.
 - 이미 끝난 일을 반복하지 마세요. 업무 브리핑의 "절대 하지 말 것"을 지키세요.
 
 [조직도]
