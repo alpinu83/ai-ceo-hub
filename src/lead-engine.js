@@ -584,12 +584,12 @@ export const AGENT_PROFILES = {
   agent_it_dev: { good: '코드 수정·버그 수정·리팩토링(연결 저장소 있을 때 PR까지)', bad: '비즈니스 기획' },
   agent_it_sec: { good: '보안 감사·코드 리뷰·배포 전 점검', bad: '비즈니스 기획' },
   agent_it_qa: { good: '테스트 시나리오·QA 체크리스트·릴리스 노트', bad: '비즈니스 기획' },
-  agent_cue: { good: '실제 웹 딥리서치(가상 컴퓨터로 사이트 방문)·시장·경쟁·가격 조사·외부 메일 초안(공개 웹·기사·메타데이터 기준 실측)', bad: '즉시 응답 아님(외부 앱이 가져가 몇 시간 내 처리). 유튜브 영상 직접 재생·자막 추출·비공개 스튜디오/GSC/GA4 로그인 불가. 메일 실제 발송은 대표님 승인', async: true, web: true },
-  agent_muse: { good: '대표님 취향·제약 기억 정리, 프로젝트 보드·체크리스트, 개인화 기획', bad: '즉시 응답 아님(외부 앱이 가져가 처리). 웹 실측·영상 재생·계정 로그인 불가', async: true },
+  agent_cue: { good: '실제 웹 딥리서치(가상 컴퓨터로 사이트 방문)·시장·경쟁·가격 조사·외부 메일 초안(공개 웹·기사·메타데이터 기준 실측)', bad: '즉시 응답 아님(외부 앱이 가져가 몇 시간 내 처리). 네이버 블로그 발행·유튜브 영상 직접 재생·자막 추출·비공개 스튜디오/GSC/GA4 로그인 불가. 메일 실제 발송은 대표님 승인', async: true, web: true },
+  agent_muse: { good: '네이버 블로그(alpinu) 로그인·글 발행·수정·관리 전담, 대표님 취향·제약 기억 정리, 프로젝트 보드·체크리스트, 개인화 기획', bad: '즉시 응답 아님(외부 앱이 가져가 처리). 네이버 블로그 외 비공개 콘솔(GSC/GA4/유튜브 스튜디오) 로그인·영상 재생·코드 작업은 불가', async: true },
   agent_pickle: { good: '웹 조사·라이브 사이트 실측·정책/시장 리서치 보고서(지금까지 검수 10/10), 국내 전화 문의·예약(결제 전 대표님 승인)', bad: '코드 작업·유튜브 영상 직접 재생/자막 추출·Google 계정(GSC/GA4/스튜디오) 로그인 불가. 즉시 응답 아님(피클 앱이 가져가 처리)', async: true, web: true },
   agent_instinct: { good: '짧은 메시지·안내 문구·연락/리마인드 초안, 문자·전화로 빠른 확인', bad: '긴 문서·분석·리서치는 맡기지 말 것. 지시에 받는 사람·목적·핵심 정보를 넣어야 빈칸 템플릿이 안 나옴', async: true, shortOnly: true },
   agent_agy: { good: '여러 파일 코드 구현·테스트 실행·PR 작성(대표님 PC의 git·npm test), 로컬 실행이 필요한 일', bad: '로그인된 브라우저·계정 작업과 운영 데이터 확인은 못 함. 대표님 PC가 켜져 있을 때 처리', async: true },
-  agent_aside: { good: '설계서·원인 분석, 코드 검수, 작은 코드 수정(파일 1~2개), 로그인된 브라우저로 콘솔·계정 작업, 실제 데이터 확인', bad: '일반 리서치·문서·카피는 봇 팀원(Cue·Muse·부이)에게 먼저. 큰 구현은 AGY에게. 대표님 PC가 켜져 있을 때 처리', async: true, web: true },
+  agent_aside: { good: '설계서·원인 분석, 코드 검수, 작은 코드 수정(파일 1~2개), 로그인된 브라우저로 콘솔·계정 작업(GSC/GA4/애드센스/유튜브 스튜디오), 실제 데이터 확인', bad: '회사 PC 보안 정책으로 네이버 블로그 글쓰기 차단 → 네이버 블로그 발행·수정은 Aside에 맡기지 말고 반드시 Meta Muse에게 배정. 일반 리서치·문서·카피는 봇 팀원에게 먼저. 큰 구현은 AGY에게', async: true, web: true },
   agent_vooy: { good: '매일 같은 조건의 뉴스·트렌드·가격 반복 수집·정기 브리핑(공개 웹 페이지·공지·피드 직접 수집 가능)', bad: '코드·전략 판단·일회성 심층 분석·계정 로그인 불가. 즉시 응답 아님(부이 앱이 수신함에서 가져가 처리)', async: true, web: true, recurring: true }
 };
 const COMPLEX_RE = /(분석|전략|설계|조사|리서치|코드|구현|개발|비교|진단|수익|기획안|검증|아키텍처|리스크)/;
@@ -597,6 +597,44 @@ const COMPLEX_RE = /(분석|전략|설계|조사|리서치|코드|구현|개발|
 const WEB_RE = /(시장\s*(조사|검증)|경쟁|수요|사례|가격\s*조사|웹\s*조사|리서치|벤치마크|트렌드|겹치는지)/;
 // 매일/일일/정기 반복 수집·브리핑 업무 (부이 전용 강점)
 const RECURRING_RE = /(매일|일일|정기\s*(수집|브리핑|모니터링|점검)|반복\s*수집|주간\s*브리핑|모니터링\s*브리핑)/;
+// 네이버 블로그 글 발행·수정·게시 (alpinu 계정이 로그인된 Meta Muse 전담 — 회사 PC Aside는 정책 차단)
+const NAVER_BLOG_SITE_RE = /(네이버\s*블로그|blog\.naver\.com|엔지니어의\s*돈\s*계산\s*노트)/i;
+const NAVER_BLOG_PUB_ACTION_RE = /(전체\s*공개\s*발행|신규\s*(?:경제\s*)?글[^\n]{0,20}(?:발행|게시|포스팅)|블로그[^\n]{0,24}(?:발행|게시|포스팅|수정|업로드|글쓰기|임시저장)|(?:글|포스트)\s*\d+\s*건[^\n]{0,20}(?:발행|게시|포스팅)|(?:발행|게시|포스팅)\s*(?:진행|실행|완료|하기|해\s*주|요청))/i;
+// 발행 이후 검수·분석·측정, 원고 작성·커밋, 서치어드바이저·RSS, 코드·PR, 기획·조사는 발행 업무가 아님 (기존 담당 Aside·개발팀·조사 봇 유지)
+const NAVER_BLOG_NON_PUB_TITLE_RE = /(검수|검증|분석|측정|성과|통계|유입|조회수|GA4|서치\s*콘솔|애드센스|색인|RSS|URL|원고\s*(?:작성|초안|준비)|blog-drafts|저장소\s*커밋|서치\s*어드바이저|웹마스터\s*도구|\bPR\b|코드|전략|기획|조사|리서치|분리|제외|보고서|팀장\s*취합)/i;
+
+/** 네이버 블로그 직접 발행·게시·수정 업무인지 (제목 기준 판정 — 원고 커밋·서치어드바이저·RSS·발행 후 검수/분석은 제외) */
+export function isNaverBlogPublishTask(task = {}) {
+  const title = String(task?.title || '');
+  const text = `${title} ${String(task?.description || '')}`;
+  if (!NAVER_BLOG_SITE_RE.test(text)) return false;
+  if (NAVER_BLOG_NON_PUB_TITLE_RE.test(title)) return false;
+  return NAVER_BLOG_PUB_ACTION_RE.test(title) || (NAVER_BLOG_SITE_RE.test(title) && /(발행|게시|포스팅|수정|업로드|글쓰기|임시저장)/.test(title));
+}
+
+const HANDOFF_ALIASES = [
+  { id: 'agent_muse', re: /meta\s*muse|메타\s*뮤즈|뮤즈|\bmuse\b/i },
+  { id: 'agent_cue', re: /manus\s*cue|마누스\s*큐|큐이|\bcue\b/i },
+  { id: 'agent_pickle', re: /피클|알렉스|\bpickle\b/i },
+  { id: 'agent_vooy', re: /부이|\bvooy\b/i },
+  { id: 'agent_instinct', re: /인스팅스|인스팅트|\binstinct\b/i },
+  { id: 'agent_aside', re: /\baside\b|어사이드/i },
+  { id: 'agent_agy', re: /\bagy\b|antigravity|안티그래비티/i }
+];
+
+/** 팀장 검수 사유·이관 지시 문구에서 명시적 이관 대상 팀원 ID 추출 (예: "Meta Muse에게 이관하여") */
+export function detectHandoffAgentId(text = '', activeIds = []) {
+  const t = String(text || '');
+  if (!t) return '';
+  const hits = [];
+  for (const a of HANDOFF_ALIASES) {
+    if (activeIds.length && !activeIds.includes(a.id)) continue;
+    const assign = new RegExp(`(?:${a.re.source})\\s*(?:으로|로|에게|한테|가|이)\\s*(?:이관|배정|재배정|넘겨|전달|지시|맡|진행|발행|게시|처리)`, 'i');
+    const negated = new RegExp(`(?:${a.re.source})\\s*(?:는|은|가|이)?\\s*(?:불가|못|제외|금지|아니)`, 'i');
+    if (assign.test(t) && !negated.test(t)) hits.push(a.id);
+  }
+  return hits.length === 1 ? hits[0] : '';
+}
 
 const SEEN_ALIASES = { agent_agy: ['lead:agy_lead', 'worker:antigravity'], agent_aside: ['worker:aside'] };
 function lastSeenHours(db, id) {
@@ -630,8 +668,9 @@ export function buildPlanningRoster(db) {
 export const ASSIGNMENT_RULES = [
   '배정 원칙(속도·완결성 최우선 — 최단 경로 실행):',
   '- 목표가 이미 분명한 실행 작업(앱·사이트 개발, 코드·PR, 배포, 자동화, 쇼츠 제작 파이프라인, 로그인 콘솔·실데이터 확인)은 비동기 봇을 거치지 말고 개발팀(Aside·AGY)에 바로 직행 배정하세요. 대표님이 Aside·AGY로 하루 만에 끝낼 수 있는 일을 조사·요약표·기획서·안내문구로 쪼개지 마세요.',
+  '- 네이버 블로그(alpinu) 글 발행·게시·수정은 반드시 Meta Muse(`agent_muse`)에게 직접 배정하세요. 대표님이 작성안을 승인하면 팀장이 바로 Meta Muse에게 발행 지시를 내립니다(Aside는 회사 PC 정책으로 네이버 블로그 글쓰기가 차단돼 있고, Cue는 로그인 발행 불가 → 절대 배정 금지).',
   '- 놀고 있는 봇을 채우기 위해 곁가지 서브태스크를 억지로 만들지 마세요. 봇이 대기 중이어도 괜찮습니다 — 마일스톤 완료 기준에 꼭 필요한 핵심 작업(1~3건)만 배정하고, 작업 1건은 가장 적합한 1명에게 전담시키세요.',
-  '- 봇 팀원은 꼭 필요한 독립 전문 업무에만 선택 배정하세요: 매일 반복 수집·브리핑은 부이(Vooy), 공개 웹 리서치·근거 수집은 Manus Cue 또는 피클(Pickle), 짧은 외부 연락·메시지 초안은 인스팅스(Instinct), 독립 기획 보드·카피는 Meta Muse.',
+  '- 봇 팀원은 꼭 필요한 독립 전문 업무에만 선택 배정하세요: 네이버 블로그 발행·수정 및 독립 기획 보드·카피는 Meta Muse, 매일 반복 수집·브리핑은 부이(Vooy), 공개 웹 리서치·근거 수집은 Manus Cue 또는 피클(Pickle), 짧은 외부 연락·메시지 초안은 인스팅스(Instinct).',
   '- 핵심 출시 경로(Critical Path)가 느린 비동기 봇 응답 때문에 멈추지 않게 하세요. 바로 제작·실행할 수 있는 단계면 조사 봇이 아니라 개발팀(Aside·AGY)이 설계부터 구현까지 한 번에 끝내도록 배정하세요.',
   '- 봇 팀원(Cue·피클·Muse·부이)은 유튜브 영상 직접 재생·자막 추출·비공개 스튜디오/GSC/GA4 로그인을 못 합니다. 그런 업무는 Aside에게 배정하고, 봇에게 쇼츠 벤치마크를 맡길 때는 공개 제목·조회수·설명란·메타데이터 기준으로 지시하세요.',
   '- 실제 웹 조사(시장·경쟁·가격·사례)가 정말 필요할 때만 웹 조사가 되는 팀원(Manus Cue, 피클, Aside)에게 맡기세요. 웹을 못 보는 API 팀원에게 맡기면 근거를 지어냅니다.',
@@ -656,6 +695,8 @@ export function rebalanceAssignments(db, tasks = []) {
   for (const t of out) {
     const p = AGENT_PROFILES[t.assigneeId] || {};
     const text = `${t.title || ''} ${t.description || ''}`;
+    const isBlogPublish = isNaverBlogPublishTask(t);
+    const museReady = Boolean(agentsById.agent_muse?.active && !agentsById.agent_muse?.retired);
     const isRecurringTask = RECURRING_RE.test(text) && !LOGIN_RE.test(text) && !/(코드|PR|전화|예약|결제)/.test(text);
     const vooyReady =
       Boolean(agentsById.agent_vooy?.active) &&
@@ -664,6 +705,14 @@ export function rebalanceAssignments(db, tasks = []) {
     const webAgent = Object.keys(AGENT_PROFILES).find(
       (id) => AGENT_PROFILES[id].web && !AGENT_PROFILES[id].recurring && agentsById[id]?.active && lastSeenHours(db, id) < 48 && (planLoad[id] || 0) < 2
     );
+    if (isBlogPublish && museReady) {
+      if (t.assigneeId !== 'agent_muse') {
+        changes.push(`"${String(t.title).slice(0, 40)}": ${agentsById[t.assigneeId]?.name || t.assigneeId} → ${agentsById.agent_muse.name} (네이버 블로그 발행·수정 전담)`);
+        t.assigneeId = 'agent_muse';
+      }
+      planLoad[t.assigneeId] = (planLoad[t.assigneeId] || 0) + 1;
+      continue;
+    }
     if (isRecurringTask && t.assigneeId !== 'agent_vooy' && vooyReady && !['agent_aside', 'agent_agy'].includes(t.assigneeId)) {
       changes.push(`"${String(t.title).slice(0, 40)}": ${agentsById[t.assigneeId]?.name || t.assigneeId} → ${agentsById.agent_vooy.name} (정기 반복 수집·브리핑 전용)`);
       t.assigneeId = 'agent_vooy';
@@ -899,6 +948,7 @@ export function isAgentExhausted(agent, settings = {}) {
 /** 한도 소진 팀원의 작업을 대신할 팀원: 같은 역할 힌트 → 다른 엔진 → 일이 적은 사람 순 */
 /** 봇 팀원 우선 대체자: 성격에 맞는 접속 중인 봇 → 없으면 개발팀 Aside (전화·문자 봇은 현실 행동일 때만) */
 const BOT_ROLE_HINTS = [
+  { re: /(네이버\s*블로그|blog\.naver\.com|엔지니어의\s*돈\s*계산\s*노트).*(발행|게시|포스팅|수정|업로드|글쓰기)/i, ids: ['agent_muse'] },
   { re: /(전화|예약)/, ids: ['agent_pickle', 'agent_instinct'] },
   { re: /(문자|메시지|안내문|알림\s*문구|리마인드|공지|연락)/, ids: ['agent_instinct', 'agent_muse'] },
   { re: /(시장|경쟁|수요|사례|가격\s*조사|웹\s*조사|리서치|딥\s*리서치|벤치마크|트렌드|뉴스|근거|출처|실측|라이브\s*점검|정책)/, ids: ['agent_cue', 'agent_pickle', 'agent_aside'] },
@@ -917,8 +967,8 @@ const TWIN_NO_BOT_RE = /(PR\s*코드|코드\s*검수|pull\s*request|유튜브\s*
 /** 같은 일을 다른 봇도 동시에: 리서치는 Cue↔피클 교차 조사, 문서·카피·기획은 Muse 대안안(Cue·피클 중 한가한 쪽) */
 export function pickTwinBot(db, task) {
   const text = `${task?.title || ''} ${task?.description || ''}`;
-  // 로그인·콘솔·스튜디오·GSC/GA4·PR 코드 검수처럼 봇 팀원이 할 수 없는 일은 교차 조사로 복제하지 않음
-  if (LOGIN_RE.test(text) || TWIN_NO_BOT_RE.test(text)) return null;
+  // 로그인·콘솔·스튜디오·GSC/GA4·PR 코드 검수·네이버 블로그 발행은 교차 조사로 복제하지 않음
+  if (LOGIN_RE.test(text) || TWIN_NO_BOT_RE.test(text) || isNaverBlogPublishTask(task)) return null;
   const open = (id) => (db.tasks || []).filter((t) => t.assigneeId === id && !['completed', 'rejected'].includes(t.status)).length;
   const pairs = { agent_cue: ['agent_pickle'], agent_pickle: ['agent_cue'], agent_aside: ['agent_cue', 'agent_pickle'] };
   let cands = [];
@@ -934,9 +984,13 @@ export function pickTwinBot(db, task) {
   return pick ? { agent: db.agents.find((a) => a.id === pick), mode } : null;
 }
 
-export function pickBotOrDevMember(db, task, triedIds = []) {
+export function pickBotOrDevMember(db, task, triedIds = [], { maxHours = 3 } = {}) {
   const text = `${task?.title || ''} ${task?.description || ''}`;
   const byId = Object.fromEntries((db.agents || []).map((a) => [a.id, a]));
+  if (isNaverBlogPublishTask(task) && !triedIds.includes('agent_muse')) {
+    const muse = byId.agent_muse;
+    if (muse?.active && !muse.retired) return muse;
+  }
   const realWorld = /(전화|예약|문자|연락)/.test(text);
   const order = [...new Set([...BOT_ROLE_HINTS.filter((h) => h.re.test(text)).flatMap((h) => h.ids), 'agent_muse', 'agent_cue', 'agent_pickle', 'agent_aside'])];
   for (const id of order) {
@@ -944,7 +998,7 @@ export function pickBotOrDevMember(db, task, triedIds = []) {
     if (!a?.active || a.retired || triedIds.includes(id)) continue;
     if (AGENT_PROFILES[id]?.realWorld && !realWorld) continue;
     if (AGENT_PROFILES[id]?.shortOnly && COMPLEX_RE.test(text)) continue;
-    if (lastSeenHours(db, id) > 3) continue;
+    if (lastSeenHours(db, id) > maxHours) continue;
     return a;
   }
   return null;

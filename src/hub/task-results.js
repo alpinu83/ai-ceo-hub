@@ -2,7 +2,7 @@
 import { OUTSOURCE_KIND_LABELS, OUTSOURCE_WORKER_LABELS, createOutsourcingRequest, extractOutsourceFlag, getOutsourcingSettings, resolveTarget } from '../outsourcing.js';
 import { appendLog, appendMessage } from '../store.js';
 import { buildDispatchPrompt, createApprovalForTask, leadReviewDeliverable } from '../orchestrator.js';
-import { pickBotOrDevMember, buildMissionSharedContext, classifyBlocker, deriveAcceptance, detectNonResult, findOutputViolations, getLeadSettings, pickAlternateMember, rebalanceAssignments, triageGuidance, addLeadNote, addReviewLesson } from '../lead-engine.js';
+import { pickBotOrDevMember, buildMissionSharedContext, classifyBlocker, deriveAcceptance, detectHandoffAgentId, detectNonResult, findOutputViolations, getLeadSettings, isNaverBlogPublishTask, pickAlternateMember, rebalanceAssignments, triageGuidance, addLeadNote, addReviewLesson } from '../lead-engine.js';
 import { saysNothingToDo } from '../grounding.js';
 import { sendTelegramReport } from '../telegram.js';
 import { getMissionRepoCfg, isCodeTask, maybeScheduleCodeBundle } from './code-pipeline.js';
@@ -119,42 +119,51 @@ function recordLeadReplyToBot(db, task, agent, mission, { verdict = '', accepted
   }
 }
 
-/** 상위 처리: 다른(더 맞는) 팀원 → 협업 → 대표님 확인 순 */
+/** 상위 처리: 팀장 명시 이관 대상·네이버 블로그(Muse) → 다른(더 맞는) 팀원 → 협업 → 대표님 확인 순 */
 export function escalateTask(db, task, agent, mission, reason, { botReply = '' } = {}) {
   task.triage = task.triage || { retries: 0, tried: [] };
   if (agent?.id && !task.triage.tried.includes(agent.id)) task.triage.tried.push(agent.id);
   const nowIso = new Date().toISOString();
-  if (!task.triage.escalated) {
+  const activeAgents = (db.agents || []).filter((a) => a.active && !a.retired);
+  const activeIds = activeAgents.map((a) => a.id);
+  const explicitId = detectHandoffAgentId(reason, activeIds) || (isNaverBlogPublishTask(task) && activeIds.includes('agent_muse') ? 'agent_muse' : '');
+  const explicitTarget =
+    explicitId && explicitId !== agent?.id && !task.triage.tried.includes(explicitId)
+      ? activeAgents.find((a) => a.id === explicitId && a.team !== 'dev')
+      : null;
+
+  let next = explicitTarget || null;
+  if (!next && !task.triage.escalated) {
     const rb = rebalanceAssignments(db, [{ ...task, assigneeId: agent?.id }]);
-    let next = rb.tasks[0].assigneeId !== agent?.id ? db.agents.find((a) => a.id === rb.tasks[0].assigneeId) : null;
+    next = rb.tasks[0].assigneeId !== agent?.id && !task.triage.tried.includes(rb.tasks[0].assigneeId) ? activeAgents.find((a) => a.id === rb.tasks[0].assigneeId && a.team !== 'dev') : null;
     if (!next) next = pickAlternateMember(db, task, task.triage.tried);
     // API 팀원이 없으면 성격에 맞는 접속 중인 봇 팀원(Cue·Muse·부이)에게 먼저. 개발팀은 아래 작업 큐 순서로
     if (!next) {
-      const bot = pickBotOrDevMember(db, task, task.triage.tried);
+      const bot = pickBotOrDevMember(db, task, task.triage.tried, { maxHours: 48 });
       if (bot && bot.team !== 'dev') next = bot;
     }
-    if (next) {
-      const handoffReply =
-        String(botReply || '').trim() ||
-        `보고한 한계(${String(reason).slice(0, 140)})를 반영해 이 업무는 ${next.name}에게 이관했습니다. ${agent?.name || '이전 담당자'}는 이 업무를 추가 재시도하지 않아도 됩니다.`;
-      recordLeadReplyToBot(db, task, agent, mission, {
-        verdict: 'escalate',
-        botReply: handoffReply,
-        feedback: reason,
-        postToRoom: false
-      });
-      task.triage.escalated = true;
-      task.assigneeId = next.id;
-      task.status = next.connectionMode === 'bridge' || ['manus', 'muse', 'pickle', 'instinct', 'vooy'].includes(next.provider) ? 'awaiting_bridge' : 'queued';
-      task.description = `${task.description || ''}\n\n[팀장 검수 → 담당 변경] ${String(reason).slice(0, 600)}`.slice(0, 6000);
-      addLeadNote(task, 'escalate', `담당 변경(${agent?.name || '이전 담당'} → ${next.name}): ${String(reason).slice(0, 600)}`);
-      task.previousOutput = String(task.output || '').slice(0, 1500);
-      task.output = '';
-      task.updatedAt = nowIso;
-      task.dispatchPrompt = buildDispatchPrompt(next, task, mission);
-      leadSay(db, mission, '팀장 검수', `@${agent?.name || '담당자'} "${task.title}"은(는) 도구 제약으로 ${next.name}에게 이관했습니다. ${agent?.name || '이전 담당자'}는 추가 재시도 불필요합니다. (${String(reason).slice(0, 100)})`);
-      return { handled: true, requeued: task.status === 'queued' };
-    }
+  }
+  if (next) {
+    const handoffReply =
+      String(botReply || '').trim() ||
+      `보고한 한계(${String(reason).slice(0, 140)})를 반영해 이 업무는 ${next.name}에게 이관했습니다. ${agent?.name || '이전 담당자'}는 이 업무를 추가 재시도하지 않아도 됩니다.`;
+    recordLeadReplyToBot(db, task, agent, mission, {
+      verdict: 'escalate',
+      botReply: handoffReply,
+      feedback: reason,
+      postToRoom: false
+    });
+    task.triage.escalated = true;
+    task.assigneeId = next.id;
+    task.status = next.connectionMode === 'bridge' || next.connectionMode === 'mcp' || ['manus', 'muse', 'pickle', 'instinct', 'vooy'].includes(next.provider) ? 'awaiting_bridge' : 'queued';
+    task.description = `${task.description || ''}\n\n[팀장 검수 → 담당 변경] ${String(reason).slice(0, 600)}`.slice(0, 6000);
+    addLeadNote(task, 'escalate', `담당 변경(${agent?.name || '이전 담당'} → ${next.name}): ${String(reason).slice(0, 600)}`);
+    task.previousOutput = String(task.output || '').slice(0, 1500);
+    task.output = '';
+    task.updatedAt = nowIso;
+    task.dispatchPrompt = buildDispatchPrompt(next, task, mission);
+    leadSay(db, mission, '팀장 검수', `@${agent?.name || '담당자'} "${task.title}"은(는) 도구 제약으로 ${next.name}에게 이관했습니다. ${agent?.name || '이전 담당자'}는 추가 재시도 불필요합니다. (${String(reason).slice(0, 100)})`);
+    return { handled: true, requeued: task.status === 'queued' };
   }
   const osOn = getOutsourcingSettings(db.settings).enabled && !task.outsourceDeclined;
   if (osOn) {
@@ -447,6 +456,12 @@ export function leadTriageResult(db, task, agent, mission, output, osFlag = '', 
   }
 
   if (blocker === 'login' && osOn) {
+    if (isNaverBlogPublishTask(task) && agent?.id !== 'agent_muse' && !task.triage.tried.includes('agent_muse')) {
+      const muse = (db.agents || []).find((a) => a.id === 'agent_muse' && a.active && !a.retired);
+      if (muse) {
+        return escalateTask(db, task, agent, mission, `네이버 블로그 로그인·발행은 Meta Muse에게 이관: ${nr.reason}`);
+      }
+    }
     recordLeadReplyToBot(db, task, agent, mission, {
       verdict: 'escalate',
       botReply: `로그인·비공개 콘솔 권한이 필요한 업무로 확인돼 개발팀(Aside)으로 이관했습니다. ${agent?.name || '담당자'}는 이 업무를 종료 처리해도 됩니다.`,

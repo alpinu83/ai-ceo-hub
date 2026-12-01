@@ -2276,6 +2276,64 @@ async function runTests() {
       assert.ok(full.error, 'unknown item returns an error');
     }
 
+    // 33. 네이버 블로그 발행 → Meta Muse 전담 배정 및 팀장 명시 이관("Meta Muse에게 이관") 시 협업 큐(Aside)로 넘기지 않음
+    {
+      const { isNaverBlogPublishTask, detectHandoffAgentId, rebalanceAssignments } = await import('../src/lead-engine.js');
+      const { assessFeasibility } = await import('../src/outsourcing.js');
+      const { escalateTask } = await import('../src/hub/task-results.js');
+
+      assert.equal(isNaverBlogPublishTask({ title: '네이버 블로그 신규 경제 글 2건 전체 공개 발행' }), true, 'Naver blog publish should match');
+      assert.equal(isNaverBlogPublishTask({ title: '네이버 블로그 기존 연금저축 글 수정' }), true, 'Naver blog edit should match');
+      assert.equal(isNaverBlogPublishTask({ title: '경제 블로그 신규 글 2건 원고·수치 검증·이미지 blog-drafts 커밋' }), false, 'blog-drafts commit stays with dev team');
+      assert.equal(isNaverBlogPublishTask({ title: '네이버 서치 어드바이저 사이트맵 등록' }), false, 'Search Advisor stays with Aside');
+      assert.equal(isNaverBlogPublishTask({ title: '게시 완료 2건 실물 URL·규칙 전수 검수', description: '네이버 블로그 게시 완료 글 비로그인 검수' }), false, 'post-publish URL check stays with Aside');
+      assert.equal(isNaverBlogPublishTask({ title: '네이버 블로그 신규 글 2건 발행 상태 비로그인 검수' }), false, 'non-login review is not a publish task');
+      assert.equal(isNaverBlogPublishTask({ title: '네이버 블로그 발행 글 GA4 유입 분석' }), false, 'post-publish analytics is not a publish task');
+      assert.equal(
+        assessFeasibility({ title: '네이버 블로그 신규 글 2건 로그인해서 전체 공개 발행' }).outsource,
+        false,
+        'Naver blog publish must not auto-outsource to Aside'
+      );
+
+      const leadReason = '현재 배정된 Manus Cue는 공개 발행 금지 제약 및 네이버 블로그 로그인·편집기 접근 불가로 본 작업을 수행할 수 없습니다. 네이버 계정(alpinu) 로그인 및 브라우저 발행이 가능한 Meta Muse에게 이관하여 전체 공개 발행을 진행하도록 하세요.';
+      assert.equal(detectHandoffAgentId(leadReason, ['agent_cue', 'agent_muse', 'agent_aside']), 'agent_muse', 'explicit Meta Muse handoff should be detected');
+
+      const mockDb = {
+        agents: [
+          { id: 'agent_cue', name: 'Manus Cue', provider: 'manus', connectionMode: 'mcp', active: true },
+          { id: 'agent_muse', name: 'Meta Muse', provider: 'muse', connectionMode: 'mcp', active: true },
+          { id: 'agent_aside', name: 'Aside', provider: 'bridge', connectionMode: 'bridge', team: 'dev', active: true }
+        ],
+        tasks: [],
+        missions: [{ id: 'm_blog', title: '네이버 블로그 「엔지니어의 돈 계산 노트」 운영', mode: 'project' }],
+        messages: [],
+        logs: [],
+        outsourcing: [],
+        settings: { outsourcing: { enabled: true } },
+        agentConnections: {}
+      };
+      const rb = rebalanceAssignments(mockDb, [
+        { title: '네이버 블로그 신규 경제 글 2건 전체 공개 발행', description: 'blog-drafts 원고를 발행', assigneeId: 'agent_cue' }
+      ]);
+      assert.equal(rb.tasks[0].assigneeId, 'agent_muse', 'rebalanceAssignments should pin Naver blog publish to Meta Muse');
+
+      const task = {
+        id: 'tsk_blog_pub',
+        missionId: 'm_blog',
+        title: '네이버 블로그 신규 경제 글 2건 전체 공개 발행',
+        description: '신규 경제 글 2건 발행',
+        assigneeId: 'agent_cue',
+        status: 'review_pending',
+        triage: { retries: 1, tried: ['agent_cue'], escalated: true }
+      };
+      mockDb.tasks.push(task);
+      const escRes = escalateTask(mockDb, task, mockDb.agents[0], mockDb.missions[0], leadReason);
+      assert.equal(escRes.handled, true, 'escalateTask should handle handoff');
+      assert.equal(task.assigneeId, 'agent_muse', 'escalateTask must hand off to Meta Muse instead of outsourcing to Aside');
+      assert.equal(task.status, 'awaiting_bridge', 'Meta Muse task should await MCP bridge pickup');
+      assert.equal(mockDb.outsourcing.length, 0, 'no outsourcing request should be created for Aside');
+    }
+
     // Clean reset after tests
     await fetch(`${BASE}/api/reset`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: 'RESET-ALL-DATA' }) });
     console.log('✅ All AI CEO Hub E2E tests (REST + Continuous Project Loop + Team Lead Chat + Official MCP SDK + Async Pickle HTTPS Inbox + Heartbeat + Cascade Delete + Web Push + Telegram) passed!');
