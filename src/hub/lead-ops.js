@@ -1,6 +1,6 @@
 // hub/lead-ops.js: server.js에서 분리 (공유 로직)
 import { registerDeliverable } from './task-results.js';
-import { ensureShorts, findShortsMission } from './shorts.js';
+import { ensureShorts, findShortsMission, isShortsAutopilotMission } from './shorts.js';
 import { EXTERNAL_ACTION_RE, pickTwinBot, ASSIGNMENT_RULES, buildCompletionReport, buildMissionDigest, buildPlanningRoster, collectFollowUps, ensureLeadDefaults, findScopeViolations, getLeadSettings, getMissionGoal, isForbiddenCodeTask, markCeoActivity, missionLeadState, rebalanceAssignments, rememberFact } from '../lead-engine.js';
 import { appendLog, appendMessage, flushCloudBackup, loadDb, saveDb, uid } from '../store.js';
 import { buildDispatchPrompt, draftMissionPlan, planLeadFollowUp, planMilestoneWork, missionRepoSnapshot } from '../orchestrator.js';
@@ -664,7 +664,9 @@ export async function opsCycle(missionId, { depth = 0, fillIdle = null, fillSlot
       }
     }
     if (work.milestoneDone) {
-      if (msNow.gate) {
+      // 쇼츠 자동 운영 프로젝트는 관문 결재 없이 다음 단계로 (단, 3번 실패한 경우는 아래에서 대표님께 올림)
+      const autoGate = msNow.gate && isShortsAutopilotMission(db, m);
+      if (msNow.gate && !autoGate) {
         createStageGate(db, m, msNow, { reason: '마일스톤 결과가 나와 대표님 결정이 필요합니다.', report: work.report });
         saveDb(db);
         await flushCloudBackup(db);
@@ -672,7 +674,7 @@ export async function opsCycle(missionId, { depth = 0, fillIdle = null, fillSlot
       }
       msNow.status = 'done';
       msNow.doneAt = new Date().toISOString();
-      leadSay(db, m, '마일스톤 완료', `"${msNow.title}" 완료. ${work.report}`);
+      leadSay(db, m, '마일스톤 완료', `"${msNow.title}" 완료.${autoGate ? ' (쇼츠 자동 운영: 관문 자동 통과)' : ''} ${work.report}`);
       saveDb(db);
       await flushCloudBackup(db);
       return opsCycle(missionId, { depth: depth + 1 });
