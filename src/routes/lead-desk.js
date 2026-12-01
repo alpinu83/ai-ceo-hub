@@ -10,7 +10,8 @@ export function registerLeadDeskRoutes(app) {
     const db = loadDb();
     if (!outsourceAuthOk(c, db)) return c.json({ error: '인증 필요 (x-ceo-key 또는 Authorization: Bearer MCP토큰)' }, 401);
     const worker = String(c.req.query('worker') || '');
-    if (LEAD_WORKERS[worker]) touchLeadWorker(db, worker, 'poll');
+    const model = String(c.req.query('model') || '').trim();
+    if (LEAD_WORKERS[worker]) touchLeadWorker(db, worker, 'poll', { model });
     const list = listLeadJobs(db, LEAD_WORKERS[worker] ? worker : '');
     saveDb(db);
     const base = publicBaseUrl();

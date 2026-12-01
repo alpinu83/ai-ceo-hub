@@ -121,7 +121,7 @@ export function createDefaultState() {
         monthlyCapKRW: 0,
         spentKRW: 0,
         domains: ['business', 'content', 'dev', 'life'],
-        strengths: '비상 대기 모드 — 주간 AGY(Hydrogen)·야간 Gemini 앱이 모두 처리 못 할 때와 회의실 즉답에만 자동 개입 (평소 실무 배정 제외)',
+        strengths: '비상 대기 모드 — 주간 AGY(Neon)·야간 Gemini 앱이 모두 처리 못 할 때와 회의실 즉답에만 자동 개입 (평소 실무 배정 제외)',
         bridgeGuide: '팀장 업무함(주간 AGY · 야간 Gemini 앱) 가동 중에는 비상 대기 모드로 유지됩니다.',
         active: true,
         accent: '#0E6245'
@@ -322,7 +322,7 @@ export function createDefaultState() {
         monthlyCapKRW: 0,
         spentKRW: 0,
         domains: ['dev', 'it_ops', 'business'],
-        strengths: '대표님 PC의 Antigravity: 여러 파일 구현, git·npm test 실행, PR 작성. 주간에는 팀장 업무함(Hydrogen)도 맡음',
+        strengths: '대표님 PC의 Antigravity: 여러 파일 구현, git·npm test 실행, PR 작성. 주간에는 팀장 업무함(Neon)도 맡음',
         active: true,
         accent: '#1A73E8'
       },
@@ -484,6 +484,7 @@ export function loadDb() {
             shortCode: 'GM',
             roleTitle: '비상 대기 팀장 (Gemini API · 평소 대기)',
             modelId: 'gemini-4-hydrogen',
+            strengths: String(a.strengths || '').replace(/주간\s*AGY\(Hydrogen\)/g, '주간 AGY(Neon)'),
             connectionMode: 'api',
             costTier: 'free',
             reportsTo: 'ceo'
@@ -526,6 +527,9 @@ export function loadDb() {
             roleTitle: 'IT팀 보안 감사·아키텍처 리뷰 (OR 무료 · 자동 백업)',
             modelId: 'nvidia/nemotron-3.5-lightning:free'
           };
+        }
+        if (a.id === 'agent_agy' && /팀장\s*업무함\(Hydrogen\)/.test(String(a.strengths || ''))) {
+          a = { ...a, strengths: String(a.strengths).replace(/팀장\s*업무함\(Hydrogen\)/g, '팀장 업무함(Neon)') };
         }
         return {
           reportsTo: a.tier === 'lead' ? 'ceo' : 'agent_gemini_neon',
@@ -595,6 +599,13 @@ export function loadDb() {
       // Remove orphaned messages belonging to deleted missions (e.g. deleted sample mission)
       const validMissionIds = new Set(parsed.missions.map((m) => m.id));
       parsed.messages = parsed.messages.filter((m) => !m.missionId || validMissionIds.has(m.missionId));
+    }
+    if (Array.isArray(parsed.routines)) {
+      parsed.routines.forEach((r) => {
+        if (r && typeof r.description === 'string' && /AGY\s*Hydrogen/i.test(r.description)) {
+          r.description = r.description.replace(/AGY\s*Hydrogen/gi, 'AGY Neon');
+        }
+      });
     }
     if (!parsed.agentConnections || typeof parsed.agentConnections !== 'object') {
       parsed.agentConnections = {};

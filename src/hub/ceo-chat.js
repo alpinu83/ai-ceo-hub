@@ -13,6 +13,9 @@ import { handleOutsourceTelegramCallback, handleOutsourceTelegramCommand } from 
 import { handleDeliverableReviewDecision, handleStageGateDecision } from './lead-ops.js';
 import { buildApprovalDeliverable } from './deliverables.js';
 import { handleSystemImprovementDecision } from './system-audit.js';
+import { createOutsourcingRequest, getOutsourcingSettings } from '../outsourcing.js';
+import { leadDeskStatus } from '../lead-desk.js';
+import { notifyOutsourceCreated } from './task-results.js';
 
 export function getTelegramCallbacks() {
   return {
@@ -117,8 +120,9 @@ export async function processCeoChat(text, reqMissionIdRaw = '', { channel = 'we
   ensureLeadDefaults(db);
   db.leadState.lastCeoMissionId = mission?.id || '';
   db.leadState.lastCeoAt = new Date().toISOString();
+  const quickIntent = quickOrder ? detectQuickOrderIntent(text, { hasExplicitMission: Boolean(mission) }) : null;
   let memoryNote = '';
-  if (isStandingOrder(text)) {
+  if (isStandingOrder(text) && (!quickIntent || quickIntent.mode === 'policy')) {
     // 업무 채널에서 말한 지침은 그 업무에만, 전체 채널에서 말한 지침은 회사 전체에 고정
     rememberFact(db, { kind: 'directive', missionId: mission?.id || '', pinned: true, text: `대표님 상시 지침: ${text}`, source: channel });
     memoryNote = mission
@@ -142,7 +146,15 @@ export async function processCeoChat(text, reqMissionIdRaw = '', { channel = 'we
     if (intake.missionId) markCeoActivity(db2, intake.missionId);
     saveDb(db2);
   }
+  const liveLeadNote =
+    /(팀장|감시기|hydrogen|하이드로젠|neon|네온|모델)/i.test(text)
+      ? (() => {
+          const st = leadDeskStatus(db2);
+          return `[현재 팀장 실시간 상태] ${st.onDutyLabel}${st.agyModel ? ` (감시기 보고 모델: ${st.agyModel})` : ''} · 대기 ${st.open}건 · 오늘 처리 ${st.doneToday}건`;
+        })()
+      : '';
   const actionNote = [
+    liveLeadNote,
     intake.note || '',
     intake.taskIds?.length ? '작업이 끝나면 총괄 팀장이 결과를 자동으로 보고합니다(회의실·텔레그램).' : '',
     memoryNote
@@ -177,7 +189,13 @@ export async function processCeoChat(text, reqMissionIdRaw = '', { channel = 'we
   return {
     ceoMessage: ceoMsg,
     replies: savedReplies,
-    intake: { note: intake.note || '', taskIds: intake.taskIds || [], missionId: intake.missionId || '' },
+    intake: {
+      mode: intake.mode || '',
+      note: intake.note || '',
+      taskIds: intake.taskIds || [],
+      missionId: intake.missionId || '',
+      outsourceId: intake.outsourceId || ''
+    },
     memoryNote,
     missionId: mission2?.id || ''
   };
@@ -236,6 +254,46 @@ export async function handleTelegramChat(rawText) {
 
 export const MAJOR_DECISION_RE = /결제|송금|계약|광고비|예약\s*확정|최종\s*예약|실제\s*발송|대외\s*발송/;
 
+const SYSTEM_DEV_TOPIC_RE =
+  /(ceo\s*office|ai-ceo-hub|홈\s*화면|협업\s*큐|루틴|회의실|결재\s*(알림|알람|푸시|팝업|버튼|화면|탭|버그|오류)|팀장|감시기|조직도|바로\s*지시|알림|알람|푸시|팝업|hydrogen|하이드로젠|neon|네온|모델|시스템|화면|버튼|ui|버그|오류)/i;
+// 버그·오류 같은 일반 증상어는 넣지 않음: "세금 계산기 버그 고쳐줘"처럼 사업 프로젝트 버그가 ai-ceo-hub로 잘못 가는 것 방지
+const SYSTEM_STRONG_TOPIC_RE =
+  /(ceo\s*office|ai-ceo-hub|홈\s*화면|협업\s*큐|감시기|조직도|바로\s*지시|알림|알람|푸시|팝업|hydrogen|하이드로젠|neon|네온)/i;
+const BUSINESS_PROJECT_TOPIC_RE =
+  /(쇼츠|shorts|유튜브|구국열사|네이버\s*블로그|엔지니어의\s*돈\s*계산|세금|세무|연말정산|korea-tax|계산기|토스|미니앱|돈벌)/i;
+const EXPLICIT_POLICY_RE = /(기억해|기억하고|명심해|앞으로|앛으로|이제부터|지금부터|절대|잊지\s*마|하지\s*마|하지\s*말|금지|이관)/;
+const SYSTEM_INSPECT_RE = /(확인해|확인\s*(?:좀|부탁|바람|요망|필요|[(（])|점검해|체크해|살펴봐|봐봐|있는\s*것\s*같|있는거\s*같|맞는지|는지\s*확인|건지|왜\s|원인|실제로)/i;
+const SYSTEM_CODE_FIX_RE = /(고쳐|수정해|바꿔|개선해|추가해|제거해|없애|해결해|안\s*보이|잘려|넘쳐|버그|오류|이상하게)/i;
+const QUICK_PURE_QUESTION_RE = /(진행\s*상황|현황|몇\s*개|몇\s*건|어때|어떻게\s*됐|뭐야|무슨\s*모델|알려\s*줘|[?？]\s*$)/;
+const QUICK_ACTION_VERB_RE = /(해줘|해주세요|해라|하자|해봐|진행|수정|고쳐|바꿔|확인해|점검해|추가|삭제|취소|중단|올려|발행|게시|넘겨)/;
+
+/**
+ * 바로 지시 의도 4종 분류:
+ * - policy: 영구·반복 지침 ("앞으로 ~", "절대 ~ 금지", "기억해 ~") → 고정 지침 저장
+ * - system_dev: CEO Office 시스템·감시기·UI·팀장 모델 점검/수정 → 개발팀(Aside/AGY) 직행 (고정 지침 미저장)
+ * - question: 단순 질문·현황 확인 → 사실 답변만 (고정 지침·작업 미생성)
+ * - project_task: 특정 프로젝트 실행 개입
+ */
+export function detectQuickOrderIntent(text = '', { hasExplicitMission = false } = {}) {
+  const t = String(text || '').trim();
+  if (!t) return { mode: 'question', devAction: '' };
+  const isSystemDev =
+    !hasExplicitMission &&
+    SYSTEM_DEV_TOPIC_RE.test(t) &&
+    (SYSTEM_INSPECT_RE.test(t) || SYSTEM_CODE_FIX_RE.test(t)) &&
+    (!BUSINESS_PROJECT_TOPIC_RE.test(t) || SYSTEM_STRONG_TOPIC_RE.test(t));
+  if (EXPLICIT_POLICY_RE.test(t) && isStandingOrder(t)) return { mode: 'policy', devAction: '' };
+  if (isSystemDev) {
+    const devAction = SYSTEM_INSPECT_RE.test(t) && !/고쳐|수정해|바꿔|개선해|추가해|제거해|없애|해결해/.test(t) ? 'inspect' : 'code';
+    return { mode: 'system_dev', devAction };
+  }
+  if (isStandingOrder(t)) return { mode: 'policy', devAction: '' };
+  if (!hasExplicitMission && QUICK_PURE_QUESTION_RE.test(t) && !QUICK_ACTION_VERB_RE.test(t)) {
+    return { mode: 'question', devAction: '' };
+  }
+  return { mode: 'project_task', devAction: '' };
+}
+
 /** 바로 지시(전체 시스템)가 기존 프로젝트·시스템 유지보수 미션 중 어디에 개입해야 하는지 자동 탐색 */
 function resolveQuickOrderMission(db, text) {
   const active = (db.missions || []).filter((m) => m.status !== 'completed' && !m.isRoutineHub);
@@ -260,6 +318,10 @@ function resolveQuickOrderMission(db, text) {
     const m = active.find((x) => /돈벌/i.test(x.title || ''));
     if (m) return m;
   }
+  if (/(네이버\s*블로그|엔지니어의\s*돈\s*계산)/i.test(t)) {
+    const m = active.find((x) => /블로그|엔지니어/i.test(x.title || ''));
+    if (m) return m;
+  }
   if (/(ceo\s*office|홈\s*화면|루틴|회의실|결재|팀장|감시기|조직도|외주|협업|바로\s*지시|시스템|화면|버튼|ui|버그|오류|복구)/i.test(t)) {
     const m = active.find((x) => x.domain === 'it_ops' || /ai-ceo-hub/i.test(x.githubRepo || '') || /ceo\s*office/i.test(x.title || ''));
     if (m) return m;
@@ -269,10 +331,73 @@ function resolveQuickOrderMission(db, text) {
 
 export async function intakeChatDirective(text, missionId, { quickOrder = false } = {}) {
   const db = loadDb();
-  let mission = missionId ? db.missions.find((m) => m.id === missionId) || null : null;
-  if (!mission && quickOrder) {
-    mission = resolveQuickOrderMission(db, text);
+  const hasExplicitMission = Boolean(missionId && db.missions.some((m) => m.id === missionId));
+  let mission = hasExplicitMission ? db.missions.find((m) => m.id === missionId) || null : null;
+
+  // 스마트 바로 지시: 영구 지침 / 시스템 개발팀 점검·수정 / 단순 질문 / 프로젝트 개입을 정확히 분리
+  if (quickOrder) {
+    const intent = detectQuickOrderIntent(text, { hasExplicitMission });
+    if (intent.mode === 'policy' && !hasExplicitMission) {
+      // processCeoChat에서 isStandingOrder(text)로 이미 pinned 저장되므로 중복 저장 없이 깔끔히 안내
+      appendLog(db, '바로 지시', `영구 고정 지침 반영: ${text.slice(0, 140)}`, 'info');
+      saveDb(db);
+      return {
+        mode: 'policy',
+        note: '영구 고정 지침(회사 기억)에 반영했습니다. 앞으로 모든 프로젝트·팀장 판단에 적용됩니다.'
+      };
+    }
+    if (intent.mode === 'question' && !hasExplicitMission) {
+      return {
+        mode: 'question',
+        note: '단순 질문으로 처리해 고정 지침이나 새 작업을 만들지 않고 상태만 확인했습니다.'
+      };
+    }
+    if (intent.mode === 'system_dev' && getOutsourcingSettings(db.settings).enabled) {
+      const hubMission = db.missions.find((m) => /ai-ceo-hub/i.test(m.githubRepo || '') || /ceo\s*office/i.test(m.title || '')) || null;
+      const isCode = intent.devAction === 'code';
+      const title = `[바로 지시 · ${isCode ? '시스템 수정' : '시스템 점검'}] ${text.replace(/\s+/g, ' ').trim().slice(0, 64)}`;
+      const goal = [
+        `대표님이 홈 화면 "바로 지시"로 CEO Office 시스템 ${isCode ? '수정' : '점검·확인'}을 요청하셨습니다.`,
+        '',
+        `## 대표님 원문`,
+        text,
+        '',
+        '## 처리 원칙',
+        '- 표면 문구·명칭만 대충 바꾸지 말고, 실제 실행 설정(PC 감시기·서버 로직·라이브 상태)과 UI 문구를 함께 확인하세요.',
+        isCode
+          ? '- 코드 수정이 필요하면 최신 origin/main 기준 PR을 열어 테스트 통과 후 제출하세요.'
+          : '- 먼저 실제 원인과 현재 상태를 사실 기준으로 확인해 보고하고, 코드 수정이 필요하면 바로 PR까지 연결하세요.'
+      ].join('\n');
+      const { request, created } = createOutsourcingRequest(db, {
+        kind: isCode ? 'code' : 'task',
+        worker: isCode ? 'antigravity' : 'aside',
+        pinnedWorker: isCode ? 'antigravity' : 'aside',
+        codeWorkflow: isCode ? 'agy_then_aside' : '',
+        missionId: hubMission?.id || '',
+        repo: 'alpinu83/ai-ceo-hub',
+        branch: 'main',
+        siteUrl: 'https://ai-ceo-hub.onrender.com',
+        title,
+        goal,
+        reason: `대표님 바로 지시 → 개발팀(${isCode ? 'AGY 수정·Aside 검수' : 'Aside 실측·점검'}) 직행`,
+        createdBy: 'CEO'
+      });
+      if (created) notifyOutsourceCreated(db, request);
+      appendLog(db, '바로 지시', `개발팀 직행(${request.id}, ${isCode ? 'AGY→Aside' : 'Aside'}): ${text.slice(0, 120)}`, 'info');
+      saveDb(db);
+      await flushCloudBackup(db);
+      return {
+        mode: 'system_dev',
+        outsourceId: request.id,
+        missionId: hubMission?.id || '',
+        note: `고정 지침에 넣지 않고 개발팀(${isCode ? 'AGY 1차 수정 → Aside 검수' : 'Aside 점검·실측'})에 원문 그대로 전달했습니다.`
+      };
+    }
+    if (!mission) {
+      mission = resolveQuickOrderMission(db, text);
+    }
   }
+
   const tasks = mission ? db.tasks.filter((t) => t.missionId === mission.id) : [];
   const rejected = mission
     ? db.approvals
@@ -293,14 +418,14 @@ export async function intakeChatDirective(text, missionId, { quickOrder = false 
     assignmentRules: ASSIGNMENT_RULES
   });
   if (cls.kind !== 'directive') {
-    if (quickOrder && !mission) {
-      rememberFact(db, { kind: 'directive', missionId: '', pinned: true, text: `대표님 바로 지시(전체 시스템): ${text}`, source: 'quick_order' });
-      appendLog(db, '바로 지시', `전체 시스템 지침 반영: ${text.slice(0, 120)}`, 'info');
-      saveDb(db);
-      await flushCloudBackup(db);
-      return { note: '전체 시스템 지침(회사 기억)에 바로 반영했습니다 (새 업무 미생성).' };
+    if (quickOrder) {
+      return {
+        mode: 'question',
+        missionId: mission?.id || '',
+        note: '실행 지시가 아닌 확인·질문으로 판단해 고정 지침이나 새 작업을 만들지 않았습니다.'
+      };
     }
-    return { note: '' };
+    return { mode: 'question', note: '' };
   }
   if (Array.isArray(cls.tasks) && cls.tasks.length && mission) {
     const before = cls.tasks.length;
@@ -313,14 +438,19 @@ export async function intakeChatDirective(text, missionId, { quickOrder = false 
     if (rb.changes.length) appendLog(db, '총괄 팀장', `회의실 지시 배정 보정: ${rb.changes.join(' / ')}`.slice(0, 600), 'info');
   }
 
-  // 바로 지시(전체 시스템): 별도의 새 업무를 생성하지 않고 전체 시스템 지침으로 즉시 반영
+  // 바로 지시(전체 시스템)인데 특정 프로젝트도 매칭되지 않은 경우: 상시 지침일 때만 고정, 아니면 개발팀/확인 안내
   if (!mission && quickOrder) {
-    rememberFact(db, { kind: 'directive', missionId: '', pinned: true, text: `대표님 바로 지시(전체 시스템): ${text}`, source: 'quick_order' });
-    appendLog(db, '바로 지시', `전체 시스템 지침 반영(별도 업무 미생성): ${text.slice(0, 140)}`, 'info');
-    saveDb(db);
-    await flushCloudBackup(db);
+    if (isStandingOrder(text)) {
+      appendLog(db, '바로 지시', `전체 시스템 고정 지침 반영: ${text.slice(0, 140)}`, 'info');
+      saveDb(db);
+      return {
+        mode: 'policy',
+        note: '전체 시스템 고정 지침(회사 기억)에 반영했습니다 (별도 업무 미생성).'
+      };
+    }
     return {
-      note: '전체 시스템 고정 지침(회사 기억)에 바로 반영했습니다. 모든 프로젝트와 팀장 판단에 즉시 적용됩니다 (별도 업무 미생성).'
+      mode: 'question',
+      note: '특정 프로젝트가 지정되지 않아 고정 지침으로 저장하지 않았습니다. 대상을 프로젝트로 골라 다시 지시해 주세요.'
     };
   }
 
@@ -328,6 +458,7 @@ export async function intakeChatDirective(text, missionId, { quickOrder = false 
   if (!mission) {
     const created = await createMissionInDb({ directive: text, domain: 'business' });
     return {
+      mode: 'project_task',
       note: `새 업무 "${created.mission.title}"로 등록해 ${created.tasks.length}개 작업으로 나눠 배정하고 자동 실행을 시작했습니다.`,
       missionId: created.mission.id,
       taskIds: created.tasks.map((t) => t.id)
@@ -343,7 +474,8 @@ export async function intakeChatDirective(text, missionId, { quickOrder = false 
   const parts = [];
   const taskIds = [];
 
-  if (quickOrder) {
+  // 1회성 점검·작업 요청은 고정 지침에 넣지 않고, 상시/반복 지침(isStandingOrder)일 때만 프로젝트 고정 지침 저장
+  if (quickOrder && isStandingOrder(text)) {
     rememberFact(fresh, { kind: 'directive', missionId: m.id, pinned: true, text: `대표님 바로 지시: ${text}`, source: 'quick_order' });
   }
 
@@ -398,18 +530,19 @@ export async function intakeChatDirective(text, missionId, { quickOrder = false 
   }
 
   if (!taskIds.length) {
-    if (quickOrder) {
+    if (quickOrder && isStandingOrder(text)) {
       saveDb(fresh);
       await flushCloudBackup(fresh);
-      return { note: `"${m.title}" 지침에 바로 반영했습니다 (별도 업무 미생성).`, missionId: m.id };
+      return { mode: 'policy', note: `"${m.title}" 고정 지침에 바로 반영했습니다 (별도 업무 미생성).`, missionId: m.id };
     }
-    return { note: '' };
+    return { mode: 'question', note: '', missionId: m.id };
   }
   m.status = 'in_progress';
   appendLog(fresh, quickOrder ? '바로 지시 개입' : '회의실 지시 반영', `${m.title}: ${parts.join(' / ')}`, 'info');
   saveDb(fresh);
   await flushCloudBackup(fresh);
   return {
+    mode: 'project_task',
     note: `${parts.join(' / ')} — 바로 개입해 자동 실행을 시작했습니다.`,
     missionId: m.id,
     startMissionId: m.id,

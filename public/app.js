@@ -610,9 +610,18 @@ function getAgent(id) {
   return state?.agents?.find((a) => a.id === id) || null;
 }
 
+function agyLeadModelLabel() {
+  const raw = String(state?.leadDesk?.agyModel || state?.agentConnections?.['lead:agy_lead']?.model || '').trim();
+  const low = raw.toLowerCase();
+  if (low.includes('carbon')) return 'Carbon';
+  if (low.includes('hydrogen')) return 'Hydrogen';
+  if (low.includes('neon')) return 'Neon';
+  return raw ? raw.slice(0, 24) : 'Neon';
+}
+
 function activeLeadDisplayName() {
   const onDuty = state?.leadDesk?.onDuty;
-  if (onDuty === 'agy_lead') return '총괄 팀장 (AGY · Neon)';
+  if (onDuty === 'agy_lead') return `총괄 팀장 (AGY · ${agyLeadModelLabel()})`;
   if (onDuty === 'gemini_api') return '총괄 팀장 (Gemini API)';
   if (onDuty === 'gemini_app') return '총괄 팀장 (Gemini 앱 당직)';
   return '총괄 팀장';
@@ -1542,7 +1551,7 @@ function renderOfficeView() {
         <div class="desk-person">
           <span class="agent-avatar sm" style="background:${agyOn ? '#0E6245' : '#2563EB'}">${agyOn ? 'AG' : '팀장'}</span>
           <div style="min-width:0;">
-            <div class="desk-name">${agyOn ? '총괄 팀장 · AGY (Neon)' : '총괄 팀장 · Gemini 앱'}</div>
+            <div class="desk-name">${agyOn ? `총괄 팀장 · AGY (${esc(agyLeadModelLabel())})` : '총괄 팀장 · Gemini 앱'}</div>
           </div>
         </div>
         <span class="desk-status">${isLeadSpeaking ? '발언 중' : agyOn ? '주간 근무' : '야간 당직'}</span>
@@ -2801,8 +2810,8 @@ function renderOutsourcingSettings(force = false) {
       <div class="out-guide-grid">
         <div>
           <h4>AGY (Antigravity) · 구현 · 주간 팀장</h4>
-          <p class="routine-desc">코딩 감시기: ${esc(connAgo('worker:antigravity'))}<br />팀장 감시기: ${esc(connAgo('lead:agy_lead'))}</p>
-          <p class="routine-desc">대표님 PC에서 감시기 2개가 돕니다. 코딩 감시기는 1분마다 AGY 몫 작업을, 팀장 감시기는 30초마다 팀장 판단(Hydrogen)을 가져갑니다. 처음 설치하거나 업데이트할 때 아래 명령을 PowerShell에 붙여 넣으세요.</p>
+          <p class="routine-desc">코딩 감시기: ${esc(connAgo('worker:antigravity'))}<br />팀장 감시기: ${esc(connAgo('lead:agy_lead'))}${state?.leadDesk?.agyModel ? ` (${esc(state.leadDesk.agyModel)})` : ''}</p>
+          <p class="routine-desc">대표님 PC에서 감시기 2개가 돕니다. 코딩 감시기는 1분마다 AGY 몫 작업을, 팀장 감시기는 30초마다 팀장 판단(${esc(agyLeadModelLabel())})을 가져갑니다. 처음 설치하거나 업데이트할 때 아래 명령을 PowerShell에 붙여 넣으세요.</p>
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
             <button type="button" class="btn btn-primary btn-sm" data-copy-cmd="irm https://raw.githubusercontent.com/alpinu83/ai-ceo-hub/main/scripts/windows/install-agy-watcher.ps1 | iex">코딩 감시기 설치 명령</button>
             <button type="button" class="btn btn-primary btn-sm" data-copy-cmd="irm https://raw.githubusercontent.com/alpinu83/ai-ceo-hub/main/scripts/windows/install-agy-lead-watcher.ps1 | iex">팀장 감시기 설치 명령</button>
@@ -3006,7 +3015,9 @@ function renderRosterView() {
   const gemAt = seen('lead:gemini_app');
   const agyOn = agyAt && Date.now() - Date.parse(agyAt) < 3 * 60 * 1000;
   const gemOn = Boolean(gemAt && Date.now() - Date.parse(gemAt) < 90 * 60 * 1000);
-  const dutyName = agyOn ? 'AGY (Neon)' : 'Gemini 앱 당직';
+  const agyTag = agyLeadModelLabel();
+  const agyModelRaw = state?.leadDesk?.agyModel || state?.agentConnections?.['lead:agy_lead']?.model || '';
+  const dutyName = agyOn ? `AGY (${agyTag})` : 'Gemini 앱 당직';
   const ago = (iso) => (iso ? formatTime(iso) : '기록 없음');
   const isStandbyLead = (ag) => leadDeskOn && ag.tier === 'lead' && ag.active;
 
@@ -3024,7 +3035,7 @@ function renderRosterView() {
   const agyLeadPill = `<div class="org-node-pill ${agyOn ? '' : 'inactive'}">
     <span class="agent-avatar sm" style="background:#0E6245">AG</span>
     <div style="text-align:left;">
-      <div class="org-node-name">${agyOn ? '총괄 팀장 · AGY (Neon)' : '주간 팀장 대기 · AGY (Neon)'}</div>
+      <div class="org-node-name">${agyOn ? `총괄 팀장 · AGY (${esc(agyTag)})` : `주간 팀장 대기 · AGY (${esc(agyTag)})`}</div>
       <div class="org-node-role">${agyOn ? '주간 근무 중 · 30초 감시' : '오프라인 대기 (PC 꺼짐)'}</div>
     </div>
     <i class="dot ${agyOn ? 'dot-green' : 'dot-amber'}"></i>
@@ -3128,7 +3139,7 @@ function renderRosterView() {
       </div>
       <p class="agent-strengths">검수 · 작전 계획 · 마일스톤 판단을 지금 깨어 있는 팀장이 맡습니다.</p>
       <div class="routine-sub" style="line-height:1.7;">
-        1. 주간: AGY 팀장 감시기 (Hydrogen) · 마지막 접속 ${esc(ago(agyAt))}<br />
+        1. 주간: AGY 팀장 감시기 (${esc(agyTag)}${agyModelRaw ? ` · ${esc(agyModelRaw)}` : ''}) · 마지막 접속 ${esc(ago(agyAt))}<br />
         2. 야간·부재: Gemini 앱 예약 작업 · 마지막 실행 ${esc(ago(gemAt))}<br />
         3. 비상 대기: Gemini 4 Hydrogen API (${apiLead ? '대기 중 · 위 둘이 처리 못 할 때만 자동 개입' : '완전 휴직 중'})
       </div>
@@ -3998,14 +4009,30 @@ function bindEvents() {
       state = res.state;
       input.value = '';
       const replies = (res.replies || []).slice(0, 2);
+      const mode = res.intake?.mode || '';
+      const modeMeta = {
+        system_dev: { badge: '🛠️ 개발팀 직행', cls: 'badge-blue', toast: '고정 지침에 넣지 않고 개발팀 협업 큐로 원문 그대로 전달했습니다.' },
+        policy: { badge: '📌 고정 지침 반영', cls: 'badge-green', toast: '영구 고정 지침(회사 기억)에 반영했습니다.' },
+        question: { badge: '💬 상태 확인', cls: 'badge-neutral', toast: '고정 지침이나 새 작업 없이 현재 상태만 확인했습니다.' },
+        project_task: { badge: '📋 프로젝트 개입', cls: 'badge-amber', toast: '선택한 프로젝트·업무에 지시를 반영했습니다.' }
+      }[mode] || { badge: '📨 전달 완료', cls: 'badge-neutral', toast: res.intake?.note ? '바로 지시를 반영했습니다.' : '팀장에게 전달했습니다.' };
       const note = res.intake?.note || res.memoryNote || '';
+      const outsourceBtn = res.intake?.outsourceId
+        ? `<button type="button" class="btn-inline-edit" data-jump-view="outsourcing">협업 큐에서 보기</button>`
+        : '';
       out.innerHTML = `<div class="mission-directive-quote" style="margin:0;">
-          <div class="routine-sub">→ ${esc(targetName)}${note ? ` · <strong>바로 반영:</strong> ${esc(note)}` : ''}</div>
+          <div class="routine-sub" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <span class="badge ${modeMeta.cls}">${modeMeta.badge}</span>
+            <span>→ ${esc(targetName)}${note ? ` · ${esc(note)}` : ''}</span>
+          </div>
           ${replies.map((m) => `<div style="margin-top:6px;"><strong>${esc(m.senderName)}</strong>: ${esc(String(m.text || '').slice(0, 400))}</div>`).join('')}
-          <div style="margin-top:6px;"><button type="button" class="btn-inline-edit" data-jump-view="office">회의실에서 이어서 보기</button></div>
+          <div style="margin-top:6px;display:flex;gap:10px;flex-wrap:wrap;">
+            ${outsourceBtn}
+            <button type="button" class="btn-inline-edit" data-jump-view="office">회의실에서 이어서 보기</button>
+          </div>
         </div>`;
       renderAll();
-      toast(note ? '바로 지시를 기존 업무·전체 지침에 반영했습니다.' : '팀장에게 전달했습니다.');
+      toast(modeMeta.toast);
     } catch (err) {
       out.innerHTML = '';
       toast(err.message, true);

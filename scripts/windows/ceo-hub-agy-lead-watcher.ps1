@@ -469,7 +469,8 @@ try {
   $cfg = Load-Config
   $agyExe = if ($cfg.agyCliPath -and (Test-Path $cfg.agyCliPath)) { $cfg.agyCliPath } else { Resolve-AgyCliPath }
   $baseUrl = $cfg.hubBaseUrl.TrimEnd('/')
-  $pollUrl = "$baseUrl/api/lead-jobs?worker=$([uri]::EscapeDataString($cfg.worker))"
+  $modelQuery = if ($cfg.leadModel) { "&model=$([uri]::EscapeDataString($cfg.leadModel))" } else { '' }
+  $pollUrl = "$baseUrl/api/lead-jobs?worker=$([uri]::EscapeDataString($cfg.worker))$modelQuery"
   $cliLabel = if ($agyExe) { $agyExe } else { 'NOT_FOUND' }
   $modelLabel = if ($cfg.leadModel) { $cfg.leadModel } else { 'default' }
 
