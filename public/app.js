@@ -803,6 +803,8 @@ function renderUsageWidget() {
     .map((w) => {
       // 막대 = 남은 양 (73% 남으면 73%만큼 채움, 쓸수록 줄어듦)
       const pct = Math.max(0, Math.min(100, 100 - (Number(w.usedPercent) || 0)));
+      // 색 = 남은 양: 100% 초록 → 50% 노랑 → 0% 빨강 (연속 그라데이션)
+      const barColor = `hsl(${Math.round(pct * 1.2)}, 72%, 42%)`;
       const level = ['ok', 'warn', 'limit'].includes(w.level) ? w.level : 'ok';
       const tip = [
         ...(w.windows?.length ? [`공식 사용량 (${usageRelTime(w.snapshot?.at)} 갱신)`, ...usageWindowLines(w)] : []),
@@ -818,9 +820,9 @@ function renderUsageWidget() {
       return `<button type="button" class="ai-usage-row level-${level}" data-usage-worker="${esc(w.id)}" title="${esc(tip)}">
         <span class="ai-usage-line">
           <span class="ai-usage-name"><span class="ai-usage-dot${w.online ? ' on' : ''}" aria-hidden="true"></span>${esc(w.label)}</span>
-          <span class="ai-usage-val">${esc(usageValueText(w))}</span>
+          <span class="ai-usage-val" style="color:${barColor}">${esc(usageValueText(w))}</span>
         </span>
-        <span class="ai-usage-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="${esc(w.label)} 남은 양"><span class="ai-usage-fill" style="width:${pct}%"></span></span>
+        <span class="ai-usage-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="${esc(w.label)} 남은 양"><span class="ai-usage-fill" style="width:${pct}%;background:${barColor}"></span></span>
       </button>`;
     })
     .join('');
