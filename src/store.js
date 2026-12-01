@@ -661,7 +661,8 @@ const LEGACY_GIST_FILENAME = 'ceo-office-db.json';
 const GIST_DESCRIPTION = 'CEO Office (ai-ceo-hub) Encrypted Cloud Backup';
 // Render 무료 전송량(월 5GB) 보호: 백업은 압축해서 10분에 한 번 이하로만 올림 (서버 종료 시에는 즉시)
 const GIST_DEBOUNCE_MS = Math.max(15000, Number(process.env.GIST_DEBOUNCE_MS) || 180000);
-const GIST_MIN_INTERVAL_MS = Math.max(15000, Number(process.env.GIST_MIN_INTERVAL_MS) || 600000);
+// 대역폭 절약(12/1): 백업 1회 약 1.5~2MB → 30분에 한 번 이하 (배포·재시작 직전에는 즉시 올림)
+const GIST_MIN_INTERVAL_MS = Math.max(15000, Number(process.env.GIST_MIN_INTERVAL_MS) || 1800000);
 const GIST_MAX_BACKOFF_MS = 600000;
 
 export function parseGistRetryMs(retryAfterHeader, backoffStep = 0) {
@@ -1044,7 +1045,10 @@ function scheduleGistBackup(serialized, delayMs = GIST_DEBOUNCE_MS) {
   if (!isGistTokenSet() || !activeGistId) return;
   pendingGistSerialized = serialized;
   if (gistSyncTimer) clearTimeout(gistSyncTimer);
-  const wait = Math.max(1000, Number(delayMs) || GIST_DEBOUNCE_MS, gistBlockedUntil - Date.now() + 200);
+  // 최소 간격 보장: 마지막 업로드 후 GIST_MIN_INTERVAL_MS 전에는 올리지 않음 (전에는 저장할 때마다 3분 뒤 올라가 간격이 무시됨)
+  const sinceLast = lastGistPatchAt ? Date.now() - lastGistPatchAt : Infinity;
+  const minGap = sinceLast < GIST_MIN_INTERVAL_MS ? GIST_MIN_INTERVAL_MS - sinceLast : 0;
+  const wait = Math.max(1000, Number(delayMs) || GIST_DEBOUNCE_MS, minGap, gistBlockedUntil - Date.now() + 200);
   gistSyncTimer = setTimeout(() => {
     gistSyncTimer = null;
     const snap = pendingGistSerialized;
@@ -1343,6 +1347,82 @@ export function appendMessage(db, msg) {
   return entry;
 }
 
+const SLIM_AFTER_MS = 3 * 24 * 3600 * 1000;
+const SLIM_PREVIEW = 300;
+function slimText(v) {
+  return typeof v === 'string' && v.length > SLIM_PREVIEW ? `${v.slice(0, SLIM_PREVIEW)}…` : v;
+}
+function isOldItem(x, now) {
+  const t = Date.parse(x?.updatedAt || x?.decidedAt || x?.completedAt || x?.createdAt || '');
+  return Number.isFinite(t) && now - t > SLIM_AFTER_MS;
+}
+export function slimOldItemsForClient(clone, now = Date.now()) {
+  const TASK_DONE = new Set(['completed', 'rejected', 'cancelled', 'failed']);
+  for (const t of Array.isArray(clone.tasks) ? clone.tasks : []) {
+    if (!t || !TASK_DONE.has(t.status) || !isOldItem(t, now)) continue;
+    let cut = false;
+    for (const k of ['output', 'dispatchPrompt', 'description', 'leadBrief']) {
+      const s = slimText(t[k]);
+      if (s !== t[k]) {
+        t[k] = s;
+        cut = true;
+      }
+    }
+    if (t.review && typeof t.review === 'object') {
+      for (const k of ['refinedReport', 'executiveSummary']) {
+        const s = slimText(t.review[k]);
+        if (s !== t.review[k]) {
+          t.review[k] = s;
+          cut = true;
+        }
+      }
+    }
+    if (cut) t._slim = true;
+  }
+  const OUT_LIVE = new Set(['open', 'claimed', 'need_ceo', 'review_pending']);
+  for (const o of Array.isArray(clone.outsourcing) ? clone.outsourcing : []) {
+    if (!o || OUT_LIVE.has(o.status) || !isOldItem(o, now)) continue;
+    let cut = false;
+    for (const k of ['goal', 'context', 'deliverable']) {
+      const s = slimText(o[k]);
+      if (s !== o[k]) {
+        o[k] = s;
+        cut = true;
+      }
+    }
+    if (o.result && typeof o.result === 'object') {
+      for (const k of ['document', 'summary']) {
+        const s = slimText(o.result[k]);
+        if (s !== o.result[k]) {
+          o.result[k] = s;
+          cut = true;
+        }
+      }
+    }
+    if (cut) o._slim = true;
+  }
+  for (const a of Array.isArray(clone.approvals) ? clone.approvals : []) {
+    if (!a || a.status === 'pending' || !isOldItem(a, now)) continue;
+    let cut = false;
+    for (const k of ['summary', 'leadBrief', 'diffSummary']) {
+      const s = slimText(a[k]);
+      if (s !== a[k]) {
+        a[k] = s;
+        cut = true;
+      }
+    }
+    if (a.consult && typeof a.consult === 'object') {
+      const s = slimText(a.consult.document);
+      if (s !== a.consult.document) {
+        a.consult.document = s;
+        cut = true;
+      }
+    }
+    if (cut) a._slim = true;
+  }
+  return clone;
+}
+
 export function sanitizeStateForClient(db) {
   const clone = structuredClone(db);
   const providers = clone.settings?.providers || {};
@@ -1373,6 +1453,9 @@ export function sanitizeStateForClient(db) {
   clone.pushSubscribedCount = Array.isArray(clone.pushSubscriptions) ? clone.pushSubscriptions.length : 0;
   delete clone.pushSubscriptions;
   clone.cloudBackup = getCloudPersistenceStatus();
+  // 대역폭 절약(12/1): 3일 지난 끝난 업무·협업·결재는 긴 본문을 300자 미리보기로 줄여 보냄 (_slim=true).
+  // 화면에서 그 항목을 열 때 /api/items/:kind/:id 로 전문을 따로 받음. 서버 데이터·백업은 그대로.
+  slimOldItemsForClient(clone);
   // 좌측 메뉴 하단 AI 사용량 위젯 (Aside·Claude / AGY / Gemini 앱)
   try {
     clone.subscriptionUsage = computeSubscriptionUsage(db);
