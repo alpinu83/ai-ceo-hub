@@ -495,17 +495,21 @@ export function createCeoMcpServer() {
 
   server.tool(
     'request_ceo_action',
-    '로그인, 2단계 인증, CAPTCHA, 결제·발송 승인처럼 대표님만 할 수 있는 일이 필요할 때 작업을 멈추고 대표님께 텔레그램으로 알립니다. 대표님이 처리 후 재개하면 다시 대기열에 올라옵니다.',
+    '로그인, 2단계 인증, CAPTCHA, 결제·발송 승인처럼 대표님만 할 수 있는 일이 필요할 때 작업을 멈추고 대표님께 알립니다. 대표님이 모바일에서 10초 안에 읽고 바로 행동할 수 있도록 내부 로그·정책번호·파일명 나열은 빼고, ① 하실 일 한 줄(action) ② 따라 할 순서 2~3단계(steps) ③ 바로 열 https 링크(links) ④ 이유 한 줄(why) ⑤ 완료 후 AI가 이어서 할 일(after_done)으로 간결하게 작성하세요.',
     {
       request_id: z.string().describe('요청 ID'),
       worker: z.string().describe('작업자 이름'),
-      action: z.string().describe('대표님이 해야 할 일 한 줄 (예: 애드센스 로그인 필요)'),
-      detail: z.string().optional().describe('어디서 무엇을 하면 되는지')
+      action: z.string().describe('대표님이 지금 하실 일 한 줄 (명령형·구체적. 차단 사유나 로그 대신 해야 할 행동만 쓰기. 예: "개인 PC에서 네이버 블로그 글 2건을 발행해 주세요")'),
+      steps: z.array(z.string()).optional().describe('대표님이 순서대로 따라 할 2~3단계 (각 한 줄, 비개발자 눈높이. 파일명·정책코드 나열 금지)'),
+      links: z.array(z.union([z.string(), z.object({ label: z.string().optional(), url: z.string() })])).optional().describe('대표님이 바로 탭해서 열 https:// 링크 목록 (예: [{"label":"발행할 글 폴더","url":"https://github.com/..."}])'),
+      why: z.string().optional().describe('AI가 대신 못 하고 대표님 손이 필요한 이유 한 줄 (예: "회사 PC에서 네이버 블로그 글쓰기가 차단돼 있습니다")'),
+      after_done: z.string().optional().describe('대표님이 완료 버튼을 누르면 AI가 이어서 할 일 한 줄 (예: "Aside가 발행된 글 링크와 이미지를 자동 검수합니다")'),
+      detail: z.string().optional().describe('추가 참고 메모 (steps·links를 채웠다면 비워 두세요. 긴 로그나 파일 목록 덤프 금지)')
     },
-    async ({ request_id, worker, action, detail = '' }) => {
+    async ({ request_id, worker, action, steps = [], links = [], why = '', after_done = '', detail = '' }) => {
       try {
-        const req = await requestCeoAction(request_id, { worker, action, detail });
-        return { content: [{ type: 'text', text: `대표님께 알렸습니다: ${req.id} — ${action}. 이 요청은 재개될 때까지 멈춥니다. 다른 요청을 처리하세요.` }] };
+        const req = await requestCeoAction(request_id, { worker, action, steps, links, why, afterDone: after_done, detail });
+        return { content: [{ type: 'text', text: `대표님께 알렸습니다: ${req.id} — ${action}. 대표님이 완료 버튼을 누르면 이어서 배정됩니다. 다른 요청을 처리하세요.` }] };
       } catch (err) {
         return { isError: true, content: [{ type: 'text', text: err.message }] };
       }

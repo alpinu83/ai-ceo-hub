@@ -1093,7 +1093,8 @@ function buildCeoInboxClient() {
   }
   for (const o of state.outsourcing || []) {
     if (o.status !== 'needs_ceo') continue;
-    items.push({ kind: 'outsource', missionId: o.missionId, missionTitle: mt(o.missionId), title: o.title, detail: o.ceoAction?.action || '대표님 확인 필요', since: o.ceoAction?.at || o.updatedAt, open: 'data-jump-view="outsourcing"', btn: '협업 큐에서 보기', btnGhost: true, outsource: o });
+    const view = parseCeoActionView(o.ceoAction);
+    items.push({ kind: 'outsource', missionId: o.missionId, missionTitle: mt(o.missionId), title: o.title, detail: view.headline || '대표님 확인 필요', since: o.ceoAction?.at || o.updatedAt, open: 'data-jump-view="outsourcing"', btn: '자세히 보기', btnGhost: true, outsource: o });
   }
   for (const it of items) it.ageHours = hrs(it.since);
   return items.sort((x, y) => y.ageHours - x.ageHours);
@@ -1138,10 +1139,19 @@ function renderInboxBlockedTasks(it) {
     </details>`;
 }
 
-/** 대표님 할 일 · 협업 조치: 할 일 설명 + 여기서 바로 재개 */
+/** 대표님 할 일 · 협업 조치: 핵심 링크·순서 + 바로 완료 보고 */
 function renderInboxOutsourceActions(o) {
-  const detail = o.ceoAction?.detail ? `<div class="routine-sub" style="width:100%;">${esc(String(o.ceoAction.detail).slice(0, 300))}</div>` : '';
-  return `${detail}<button type="button" class="btn btn-primary btn-sm" data-out-resume="${esc(o.id)}" data-out-resume-worker="">처리했어요 · 재개</button>`;
+  const view = parseCeoActionView(o.ceoAction);
+  const linksHtml = view.links.length
+    ? `<div class="out-ceo-links" style="width:100%;margin-bottom:2px;">${view.links
+        .slice(0, 2)
+        .map((l) => `<a class="out-ceo-link" href="${esc(l.url)}" target="_blank" rel="noreferrer">${esc(l.label)} ↗</a>`)
+        .join('')}</div>`
+    : '';
+  const stepsHtml = view.steps.length
+    ? `<ol class="out-ceo-steps" style="width:100%;margin:2px 0 4px;">${view.steps.slice(0, 2).map((s) => `<li>${esc(s)}</li>`).join('')}</ol>`
+    : '';
+  return `${linksHtml}${stepsHtml}<button type="button" class="btn btn-primary btn-sm" data-out-resume="${esc(o.id)}" data-out-resume-worker="">다 했어요 · AI 이어서 진행</button>`;
 }
 
 function renderCeoInbox() {
@@ -2192,7 +2202,7 @@ const OUT_KIND_HINTS = {
 const OUT_STATUS = {
   open: ['badge-amber', '대기'],
   claimed: ['badge-blue', '작업 중'],
-  needs_ceo: ['badge-red', '대표님 필요'],
+  needs_ceo: ['badge-red', '대표님 확인 필요'],
   submitted: ['badge-blue', '결과 접수'],
   accepted: ['badge-green', '반영 완료'],
   cancelled: ['badge-neutral', '취소'],
@@ -2380,6 +2390,155 @@ function mcpConfigSnippet() {
 let outListTab = 'active';
 let outNewOpen = false;
 
+/** 대표님 확인 요청(신규 구조화 + 기존 자유서술 모두 지원)을 모바일에서 바로 행동할 수 있게 정리 */
+function extractCeoActionLinks(text, explicitLinks = []) {
+  const out = [];
+  const seen = new Set();
+  const add = (urlRaw, labelRaw = '') => {
+    let url = String(urlRaw || '').trim().replace(/[.,;:!?)）\]」』]+$/g, '');
+    if (!url || /\s/.test(url)) return;
+    if (!/^https?:\/\//i.test(url)) url = `https://${url}`;
+    try {
+      const parsed = new URL(url);
+      if (!['http:', 'https:'].includes(parsed.protocol)) return;
+      url = parsed.href;
+    } catch {
+      return;
+    }
+    if (seen.has(url)) return;
+    seen.add(url);
+    const label = String(labelRaw || '').trim() || url.replace(/^https?:\/\/(www\.)?/i, '').replace(/\/$/, '').slice(0, 48);
+    out.push({ label, url });
+  };
+  for (const item of Array.isArray(explicitLinks) ? explicitLinks : []) {
+    if (typeof item === 'string') add(item);
+    else if (item?.url) add(item.url, item.label);
+  }
+  const src = String(text || '');
+  const fullRe = /https?:\/\/[^\s<>"'()）\]」』]+/gi;
+  for (const m of src.match(fullRe) || []) add(m);
+  const bareRe = /(?:^|[\s(「『:])((?:[a-z0-9-]+\.)+(?:com|net|org|kr|io|app|dev|ai|gg|me)(?:\/[^\s<>"'()）\]」』]*)?)/gi;
+  for (const m of src.matchAll(bareRe)) {
+    if (m[1]) add(m[1]);
+    if (out.length >= 4) break;
+  }
+  return out.slice(0, 4);
+}
+
+function parseCeoActionView(ceoAction) {
+  if (!ceoAction || typeof ceoAction !== 'object') {
+    return { headline: '대표님 확인 필요', why: '', steps: [], links: [], afterDone: '', summaryNote: '', rawDetail: '' };
+  }
+  const rawAction = String(ceoAction.action || '대표님 확인 필요').trim();
+  const detail = String(ceoAction.detail || '').trim();
+  let headline = rawAction;
+  let why = String(ceoAction.why || '').trim();
+  if (!why) {
+    const dashMatch = rawAction.match(/^(.+?)\s+[—–-]\s+(.+)$/);
+    if (dashMatch && /차단|불가|막혀|제한|필요해|못해|오류|실패|로그인/.test(dashMatch[1]) && dashMatch[2].trim().length >= 10) {
+      why = dashMatch[1].trim();
+      headline = dashMatch[2].trim();
+    }
+  }
+  let steps = Array.isArray(ceoAction.steps)
+    ? ceoAction.steps.map((s) => String(s || '').trim()).filter(Boolean).slice(0, 5)
+    : [];
+  if (!steps.length && detail) {
+    const circledIdx = detail.indexOf('①');
+    if (circledIdx >= 0) {
+      let chunk = detail.slice(circledIdx);
+      const stopMatch = chunk.match(/\.\s*(?:현재\s|발행\s*후|완료\s*후|처리\s*후|다시\s*재개|재개하시면)/);
+      if (stopMatch) chunk = chunk.slice(0, stopMatch.index);
+      steps = chunk
+        .split(/[①-⑩]/)
+        .map((s) => s.replace(/^\s*[:.\-]\s*/, '').replace(/(?:\s*(?:또는|혹은)\s*|[.\s]+)$/g, '').trim())
+        .filter((s) => s.length >= 4)
+        .slice(0, 5);
+    } else {
+      const bulletLines = detail
+        .split(/\r?\n+/)
+        .map((l) => l.trim())
+        .filter((l) => /^(?:[-*•]|[0-9]+[.)])\s+\S/.test(l))
+        .map((l) => l.replace(/^(?:[-*•]|[0-9]+[.)])\s+/, '').trim());
+      if (bulletLines.length >= 2) steps = bulletLines.slice(0, 5);
+    }
+  }
+  let afterDone = String(ceoAction.afterDone || ceoAction.after_done || '').trim();
+  if (!afterDone && detail) {
+    const sentences = detail.split(/(?<=[.!?다요])\s+|\r?\n+/).map((s) => s.trim()).filter(Boolean);
+    const hit = sentences.find((s) => /재개하시면|완료\s*후|발행\s*후|처리\s*후|눌러\s*주시면/.test(s));
+    if (hit) {
+      afterDone = hit
+        .replace(/다시\s*재개하시면/g, '아래 완료 버튼을 누르시면')
+        .replace(/재개하시면/g, '아래 완료 버튼을 누르시면')
+        .slice(0, 180);
+    }
+  }
+  const links = extractCeoActionLinks(`${rawAction}\n${detail}`, ceoAction.links);
+  let summaryNote = '';
+  let rawDetail = '';
+  if (detail) {
+    if (steps.length > 0 || detail.length > 180) {
+      rawDetail = detail;
+    } else {
+      summaryNote = detail;
+    }
+  }
+  return { headline, why, steps, links, afterDone, summaryNote, rawDetail };
+}
+
+function renderCeoActionBox(r, target) {
+  const a = r.ceoAction;
+  if (!a) return '';
+  const view = parseCeoActionView(a);
+  const byLabel = OUT_WORKER_LABELS[a.by] || a.by || '개발팀 AI';
+  const nextLabel = OUT_WORKER_LABELS[target] || target || byLabel;
+  const otherWorkers = [
+    { key: 'antigravity', label: 'AGY(개발팀)로 이어서 진행' },
+    { key: 'aside', label: 'Aside(개발팀)로 이어서 진행' },
+    ...(OUT_WORKER_CAPS.gemini.includes(r.kind) ? [{ key: 'gemini', label: 'Gemini 앱으로 이어서 진행' }] : [])
+  ];
+  return `<div class="out-ceo-box">
+      <div>
+        <div class="out-ceo-eyebrow">지금 대표님이 해주실 일</div>
+        <div class="out-ceo-headline">${esc(view.headline)}</div>
+      </div>
+      ${view.why ? `<div class="out-ceo-why">이유: ${esc(view.why)}</div>` : ''}
+      ${view.steps.length ? `<ol class="out-ceo-steps">${view.steps.map((s) => `<li>${esc(s)}</li>`).join('')}</ol>` : ''}
+      ${view.summaryNote ? `<div class="out-ceo-why">${esc(view.summaryNote)}</div>` : ''}
+      ${
+        view.links.length
+          ? `<div class="out-ceo-links">${view.links
+              .map((l) => `<a class="out-ceo-link" href="${esc(l.url)}" target="_blank" rel="noreferrer">${esc(l.label)} ↗</a>`)
+              .join('')}</div>`
+          : ''
+      }
+      ${
+        view.rawDetail
+          ? `<details class="out-ceo-raw">
+              <summary>자세한 배경·작업 메모 보기</summary>
+              <div class="out-ceo-raw-body">${esc(view.rawDetail)}</div>
+            </details>`
+          : ''
+      }
+      <div class="out-ceo-cta">
+        <div class="out-ceo-cta-row">
+          <button type="button" class="btn btn-primary btn-sm" data-out-resume="${esc(r.id)}" data-out-resume-worker="">다 했어요 · AI 이어서 진행</button>
+        </div>
+        <div class="out-ceo-hint">${esc(view.afterDone || `위 일을 마치신 뒤 누르면 ${nextLabel}가 바로 이어서 확인·마무리합니다.`)}</div>
+        <details class="out-ceo-other">
+          <summary>다른 AI에게 이어서 맡기기</summary>
+          <div class="out-ceo-other-btns">
+            ${otherWorkers
+              .map((w) => `<button type="button" class="btn btn-ghost btn-sm" data-out-resume="${esc(r.id)}" data-out-resume-worker="${esc(w.key)}">${esc(w.label)}</button>`)
+              .join('')}
+          </div>
+        </details>
+      </div>
+      <div class="out-ceo-meta">요청한 AI: ${esc(byLabel)} · ${esc(formatTime(a.at))}</div>
+    </div>`;
+}
+
 function outCardHtml(r) {
   const [cls, label] = OUT_STATUS[r.status] || ['badge-neutral', r.status];
   const mission = state.missions.find((m) => m.id === r.missionId);
@@ -2390,15 +2549,13 @@ function outCardHtml(r) {
       <div class="routine-head">
         <div style="min-width:0;">
           <div class="routine-meta">
-            <span class="badge badge-neutral mono">${esc(r.id)}</span>
             <span class="badge badge-neutral">${esc(OUT_KIND_LABELS[r.kind] || r.kind)}</span>
-            <span class="badge ${cls}">${esc(label)}${r.claimedBy && r.status === 'claimed' ? ` · ${esc(r.claimedBy)}` : ''}</span>
+            <span class="badge ${cls}">${esc(label)}${r.claimedBy && r.status === 'claimed' ? ` · ${esc(OUT_WORKER_LABELS[r.claimedBy] || r.claimedBy)}` : ''}</span>
             ${r.codeWorkflow === 'agy_then_aside' && !r.reviewStage ? '<span class="badge badge-blue">AGY 수정 → Aside 검수</span>' : ''}
             ${r.reviewStage === 'aside_review' ? `<span class="badge badge-blue">2단계 검수·보완${Number(r.reviewRound) > 1 ? ` ${r.reviewRound}차` : ''}</span>` : ''}
             ${r.reviewStage === 'agy_rework' ? `<span class="badge badge-amber">검수 반려 · AGY 재수정 ${Number(r.reviewRound) || 2}차</span>` : ''}
-            ${r.reviewRequestId ? `<span class="badge badge-neutral">→ Aside 검수 (${esc(r.reviewRequestId)})</span>` : ''}
-            ${open || r.status === 'needs_ceo' ? `<span class="badge badge-blue">→ ${esc(OUT_WORKER_LABELS[target] || target)}${r.pinnedWorker ? ' (지정)' : ''}</span>` : ''}
-            ${res?.by ? `<span class="badge badge-neutral">작업: ${esc(res.by)}</span>` : ''}
+            ${open || r.status === 'needs_ceo' ? `<span class="badge badge-blue">담당: ${esc(OUT_WORKER_LABELS[target] || target)}${r.pinnedWorker ? ' (지정)' : ''}</span>` : ''}
+            ${res?.by ? `<span class="badge badge-neutral">작업: ${esc(OUT_WORKER_LABELS[res.by] || res.by)}</span>` : ''}
           </div>
           <h3 class="routine-title">${esc(r.title)}</h3>
           <div class="routine-sub">${mission ? esc(mission.title) : '단독 요청'}${r.repo ? ` · ${esc(r.repo)}` : ''}${r.sourcePrUrl ? ` · <a href="${esc(r.sourcePrUrl)}" target="_blank" rel="noreferrer">1차 PR ↗</a>` : ''} · 요청 ${esc(formatTime(r.createdAt))}${res?.submittedAt ? ` · 완료 ${esc(formatTime(res.submittedAt))}` : ''}</div>
@@ -2420,21 +2577,7 @@ function outCardHtml(r) {
           ${open || r.status === 'needs_ceo' ? `<button type="button" class="btn btn-ghost btn-sm" data-out-cancel="${esc(r.id)}">취소</button>` : ''}
         </div>
       </div>
-      ${
-        r.status === 'needs_ceo' && r.ceoAction
-          ? `<div class="out-ceo-box">
-              <div><strong>대표님이 해주실 일:</strong> ${esc(r.ceoAction.action)}</div>
-              ${r.ceoAction.detail ? `<div class="routine-desc">${esc(r.ceoAction.detail)}</div>` : ''}
-              <div class="routine-sub">알린 작업자: ${esc(r.ceoAction.by || '외부 AI')} · ${esc(formatTime(r.ceoAction.at))}</div>
-              <div class="routine-form-actions" style="justify-content:flex-start;">
-                <button type="button" class="btn btn-primary btn-sm" data-out-resume="${esc(r.id)}" data-out-resume-worker="">처리했어요 · 재개</button>
-                <button type="button" class="btn btn-ghost btn-sm" data-out-resume="${esc(r.id)}" data-out-resume-worker="antigravity">Antigravity로 재개</button>
-                <button type="button" class="btn btn-ghost btn-sm" data-out-resume="${esc(r.id)}" data-out-resume-worker="aside">Aside로 재개</button>
-                ${OUT_WORKER_CAPS.gemini.includes(r.kind) ? `<button type="button" class="btn btn-ghost btn-sm" data-out-resume="${esc(r.id)}" data-out-resume-worker="gemini">Gemini 앱으로 재개</button>` : ''}
-              </div>
-            </div>`
-          : ''
-      }
+      ${r.status === 'needs_ceo' && r.ceoAction ? renderCeoActionBox(r, target) : ''}
       ${(() => { const nx = open ? outTargetInfo(r).next : null; return nx ? `<p class="routine-sub" style="margin:6px 0 0;">${esc(new Date(nx.at).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' }))}까지 안 가져가면 → ${esc(OUT_WORKER_LABELS[nx.worker] || nx.worker)}</p>` : ''; })()}
       ${r.reason && r.status !== 'needs_ceo' && !res ? `<p class="routine-desc">사유: ${esc(r.reason)}</p>` : ''}
       ${
@@ -3952,7 +4095,7 @@ function bindEvents() {
         applyStateKeepingHealth(res.state);
         renderAll();
         refreshIcons();
-        toast('재개했습니다. 대상 AI가 다음 실행 때 이어서 처리합니다.');
+        toast('AI에게 전달했습니다. 담당 AI가 바로 이어서 확인·마무리합니다.');
       } catch (err) {
         toast(err.message, true);
         target.disabled = false;

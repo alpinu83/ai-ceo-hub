@@ -84,7 +84,7 @@ export function buildCeoInbox(db) {
       kind: 'outsource',
       missionId: r.missionId || '',
       missionTitle: missionTitle(r.missionId),
-      title: `${r.id} ${clip(r.title, 100)}`,
+      title: clip(r.title, 100),
       detail: clip(r.ceoAction?.action || '대표님 확인 필요', 140),
       since: r.ceoAction?.at || r.updatedAt,
       action: { type: 'outsource', id: r.id }

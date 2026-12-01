@@ -491,8 +491,51 @@ export async function submitResult(id, { worker = 'manual', summary = '', docume
   return findRequest(loadDb(), id);
 }
 
+function normalizeCeoActionSteps(steps) {
+  const raw = Array.isArray(steps)
+    ? steps
+    : typeof steps === 'string'
+      ? steps.split(/\r?\n+/)
+      : [];
+  return raw
+    .map((s) => String(s || '').replace(/^\s*(?:[-*•]|[0-9]+[.)]|[①-⑩])\s*/, '').trim())
+    .filter(Boolean)
+    .slice(0, 6)
+    .map((s) => s.slice(0, 220));
+}
+
+function normalizeCeoActionLinks(links) {
+  const raw = Array.isArray(links) ? links : typeof links === 'string' && links.trim() ? [links] : [];
+  const out = [];
+  const seen = new Set();
+  for (const item of raw) {
+    const urlRaw = typeof item === 'string' ? item.trim() : String(item?.url || '').trim();
+    if (!urlRaw || /\s/.test(urlRaw)) continue;
+    let url = urlRaw;
+    if (!/^https?:\/\//i.test(url)) {
+      if (/^[a-z0-9.-]+\.[a-z]{2,}(\/|$)/i.test(url) && !/^[a-z]+:/i.test(url)) url = `https://${url}`;
+      else continue;
+    }
+    try {
+      const parsed = new URL(url);
+      if (!['http:', 'https:'].includes(parsed.protocol)) continue;
+      url = parsed.href;
+    } catch {
+      continue;
+    }
+    if (seen.has(url)) continue;
+    seen.add(url);
+    const label = typeof item === 'object' && item?.label
+      ? String(item.label).trim().slice(0, 60)
+      : url.replace(/^https?:\/\/(www\.)?/i, '').replace(/\/$/, '').slice(0, 60);
+    out.push({ label, url });
+    if (out.length >= 5) break;
+  }
+  return out;
+}
+
 /** 로그인·2단계 인증·결제 승인처럼 대표님 손이 필요한 순간: 멈추고 알림 */
-export async function requestCeoAction(id, { worker = '', action = '', detail = '' } = {}) {
+export async function requestCeoAction(id, { worker = '', action = '', detail = '', why = '', steps = [], links = [], afterDone = '', after_done = '' } = {}) {
   const db = loadDb();
   const req = findRequest(db, id);
   if (!req) throw new Error(`협업 요청을 찾을 수 없습니다: ${id}`);
@@ -500,8 +543,12 @@ export async function requestCeoAction(id, { worker = '', action = '', detail = 
   const nowIso = new Date().toISOString();
   req.status = 'needs_ceo';
   req.ceoAction = {
-    action: String(action || '대표님 확인 필요').slice(0, 200),
-    detail: String(detail || '').slice(0, 1500),
+    action: String(action || '대표님 확인 필요').trim().slice(0, 200),
+    why: String(why || '').trim().slice(0, 240),
+    steps: normalizeCeoActionSteps(steps),
+    links: normalizeCeoActionLinks(links),
+    afterDone: String(afterDone || after_done || '').trim().slice(0, 200),
+    detail: String(detail || '').trim().slice(0, 1500),
     by: String(worker || req.claimedBy || '').slice(0, 40),
     at: nowIso
   };
@@ -739,7 +786,9 @@ export function buildPacket(db, req, baseUrl = publicBaseUrl(), { forChat = fals
     '- 실제로 확인하지 않은 수치·결과를 확인한 것처럼 쓰지 말 것',
     '',
     '## 대표님 손이 필요하면 (멈추고 알리기)',
-    `로그인, 2단계 인증, CAPTCHA, 결제·발송 승인처럼 대표님만 할 수 있는 순간에는 억지로 진행하지 말고 MCP request_ceo_action 또는 POST ${baseUrl}/api/outsourcing/${req.id}/need-ceo 본문 {"worker":"...","action":"무엇이 필요한지 한 줄","detail":"어디서 무엇을 하면 되는지"} 로 알리세요. 대표님이 처리하고 재개하면 다시 대기열에 올라옵니다.`,
+    `로그인, 2단계 인증, CAPTCHA, 결제·발송 승인처럼 대표님만 할 수 있는 순간에는 억지로 진행하지 말고 MCP \`request_ceo_action\` 또는 \`POST ${baseUrl}/api/outsourcing/${req.id}/need-ceo\`로 알리세요.`,
+    '- **작성 규칙 (모바일 10초 컷)**: 내부 정책 번호·파일명(`.md`, `.png`) 나열·작업 로그 덤프 금지. 아래 필드로 바로 행동할 수 있게 작성하세요.',
+    '  `{"worker":"...","action":"지금 하실 일 한 줄 (예: 개인 PC에서 블로그 글 2건 발행)","steps":["1단계","2단계"],"links":[{"label":"열어볼 링크","url":"https://..."}],"why":"AI가 대신 못 하는 이유 한 줄","after_done":"완료 버튼 누르면 AI가 이어서 할 일 한 줄"}`',
     `잡은 요청은 ${cfg.leaseMinutes}분 안에 제출하거나 같은 이름으로 다시 claim해서 연장하세요. 시간이 지나면 다른 작업자가 가져갈 수 있습니다.`,
     '',
     modelPlanLines(target, req),
