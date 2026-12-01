@@ -1,8 +1,8 @@
 /**
- * 외부 AI 외주 · 자문 채널
+ * 외부 AI 협업 · 자문 채널
  *
  * 무료 API 팀이 할 수 없는 일(로그인이 필요한 콘솔 작업, 여러 파일에 걸친 큰 코드 수정, 반복 실패한 작업)과
- * 팀장 결과물에 대한 외부 자문을 "외주 요청서"로 만들어 두면,
+ * 팀장 결과물에 대한 외부 자문을 "협업 요청서"로 만들어 두면,
  * 대표님이 구독 중인 상위 AI(Antigravity, Aside)가 MCP·HTTPS·웹 화면 중 편한 경로로 가져가서 처리하고 결과 문서(또는 PR)를 제출합니다.
  *
  * 중간 매개체 = 이 서버(이미 클라우드에 있고 인증·백업이 됨). 요청서/결과는 마크다운 문서로 주고받습니다.
@@ -230,7 +230,7 @@ function priorityState(cfg, req, date, chain) {
 }
 
 /**
- * 지금 외주를 받을 작업자
+ * 지금 협업을 받을 작업자
  * 요청별 지정 > 대표님 "한 곳에 몰기"(그 작업자가 할 수 있는 일만) > 종류별 우선순위 (30분마다 다음 순위)
  */
 export function resolveTarget(settings, req = {}, date = new Date()) {
@@ -319,13 +319,13 @@ export function assessFeasibility(task, { googleDataConnected = false } = {}) {
   };
 }
 
-/** 팀원이 결과물에 "[외주 필요: 사유]"를 달면 외주로 넘김 */
+/** 팀원이 결과물에 "[협업 필요: 사유]"를 달면 협업으로 넘김 */
 export function extractOutsourceFlag(output = '') {
-  const m = String(output).match(/\[외주\s*필요\s*[:：]?\s*([^\]]{0,240})\]/);
+  const m = String(output).match(/\[(?:외주|협업)\s*필요\s*[:：]?\s*([^\]]{0,240})\]/);
   if (!m) return '';
   const reason = (m[1] || '').trim();
   // 양식 예시 문구를 그대로 베낀 경우("한 줄 사유", "구체적인 사유")는 사유로 보지 않음
-  if (!reason || /^(한\s*줄\s*사유|구체적인\s*사유|사유)$/.test(reason)) return '담당 팀원이 사유 없이 외주 필요라고 표시';
+  if (!reason || /^(한\s*줄\s*사유|구체적인\s*사유|사유)$/.test(reason)) return '담당 팀원이 사유 없이 협업 필요라고 표시';
   return reason;
 }
 
@@ -353,7 +353,7 @@ export function createOutsourcingRequest(db, spec = {}) {
   const req = {
     id: `OUT-${kstStamp()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
     kind,
-    title: String(spec.title || '외주 요청').slice(0, 120),
+    title: String(spec.title || '협업 요청').slice(0, 120),
     missionId: spec.missionId || '',
     taskId: spec.taskId || '',
     approvalId: spec.approvalId || '',
@@ -386,7 +386,7 @@ export function createOutsourcingRequest(db, spec = {}) {
   };
   list.unshift(req);
   if (list.length > 200) db.outsourcing = list.slice(0, 200);
-  appendLog(db, '외주 창구', `외주 요청 ${req.id} 등록 — ${OUTSOURCE_KIND_LABELS[kind]} · "${req.title}" (권장: ${OUTSOURCE_WORKER_LABELS[req.worker]})`, 'info');
+  appendLog(db, '협업 창구', `협업 요청 ${req.id} 등록 — ${OUTSOURCE_KIND_LABELS[kind]} · "${req.title}" (권장: ${OUTSOURCE_WORKER_LABELS[req.worker]})`, 'info');
   if (handlers.onCreated) {
     try {
       handlers.onCreated(req, db);
@@ -445,7 +445,7 @@ export function summarizeRequest(r) {
 export function claimRequest(id, worker = 'any') {
   const db = loadDb();
   const req = findRequest(db, id);
-  if (!req) throw new Error(`외주 요청을 찾을 수 없습니다: ${id}`);
+  if (!req) throw new Error(`협업 요청을 찾을 수 없습니다: ${id}`);
   const now = Date.now();
   if (!['open', 'claimed'].includes(req.status)) throw new Error(`이미 ${req.status} 상태인 요청입니다.`);
   if (req.status === 'claimed' && req.claimedBy && req.claimedBy !== worker && Date.parse(req.leaseUntil || 0) > now) {
@@ -460,7 +460,7 @@ export function claimRequest(id, worker = 'any') {
   req.leaseUntil = new Date(now + leaseMin * 60 * 1000).toISOString();
   req.updatedAt = new Date().toISOString();
   req.history.push({ at: req.updatedAt, event: sameWorker ? 'lease_extended' : 'claimed', by: req.claimedBy });
-  if (!sameWorker) appendLog(db, '외주 창구', `${req.id} — ${req.claimedBy}가 작업을 시작했습니다.`, 'info');
+  if (!sameWorker) appendLog(db, '협업 창구', `${req.id} — ${req.claimedBy}가 작업을 시작했습니다.`, 'info');
   saveDb(db);
   return req;
 }
@@ -468,7 +468,7 @@ export function claimRequest(id, worker = 'any') {
 export async function submitResult(id, { worker = 'manual', summary = '', document = '', prUrl = '' } = {}) {
   const db = loadDb();
   const req = findRequest(db, id);
-  if (!req) throw new Error(`외주 요청을 찾을 수 없습니다: ${id}`);
+  if (!req) throw new Error(`협업 요청을 찾을 수 없습니다: ${id}`);
   if (!['open', 'claimed'].includes(req.status)) throw new Error(`이미 ${req.status} 상태라 결과를 받을 수 없습니다.`);
   const doc = String(document || '').trim();
   const pr = String(prUrl || '').trim();
@@ -485,7 +485,7 @@ export async function submitResult(id, { worker = 'manual', summary = '', docume
   };
   req.updatedAt = nowIso;
   req.history.push({ at: nowIso, event: 'submitted', by: req.result.by });
-  appendLog(db, '외주 창구', `${req.id} 결과 접수 — ${req.result.by}${pr ? ` (PR ${pr})` : ''}`, 'success');
+  appendLog(db, '협업 창구', `${req.id} 결과 접수 — ${req.result.by}${pr ? ` (PR ${pr})` : ''}`, 'success');
   saveDb(db);
   if (handlers.onSubmitted) await handlers.onSubmitted(req.id);
   return findRequest(loadDb(), id);
@@ -495,7 +495,7 @@ export async function submitResult(id, { worker = 'manual', summary = '', docume
 export async function requestCeoAction(id, { worker = '', action = '', detail = '' } = {}) {
   const db = loadDb();
   const req = findRequest(db, id);
-  if (!req) throw new Error(`외주 요청을 찾을 수 없습니다: ${id}`);
+  if (!req) throw new Error(`협업 요청을 찾을 수 없습니다: ${id}`);
   if (!['open', 'claimed'].includes(req.status)) throw new Error(`${req.status} 상태에서는 요청할 수 없습니다.`);
   const nowIso = new Date().toISOString();
   req.status = 'needs_ceo';
@@ -509,7 +509,7 @@ export async function requestCeoAction(id, { worker = '', action = '', detail = 
   req.leaseUntil = null;
   req.updatedAt = nowIso;
   req.history.push({ at: nowIso, event: 'needs_ceo', by: req.ceoAction.by });
-  appendLog(db, '외주 창구', `${req.id} 대표님 개입 필요 — ${req.ceoAction.action}`, 'warning');
+  appendLog(db, '협업 창구', `${req.id} 대표님 개입 필요 — ${req.ceoAction.action}`, 'warning');
   saveDb(db);
   if (handlers.onNeedsCeo) await handlers.onNeedsCeo(req.id);
   return req;
@@ -519,7 +519,7 @@ export async function requestCeoAction(id, { worker = '', action = '', detail = 
 export function resumeRequest(id, note = '', worker = '') {
   const db = loadDb();
   const req = findRequest(db, id);
-  if (!req) throw new Error(`외주 요청을 찾을 수 없습니다: ${id}`);
+  if (!req) throw new Error(`협업 요청을 찾을 수 없습니다: ${id}`);
   if (!['needs_ceo', 'open', 'claimed'].includes(req.status)) throw new Error(`${req.status} 상태라 재개할 수 없습니다.`);
   const nowIso = new Date().toISOString();
   if (req.status === 'needs_ceo' && req.ceoAction) {
@@ -543,7 +543,7 @@ export function resumeRequest(id, note = '', worker = '') {
 export function assignRequest(id, worker = 'auto') {
   const db = loadDb();
   const req = findRequest(db, id);
-  if (!req) throw new Error(`외주 요청을 찾을 수 없습니다: ${id}`);
+  if (!req) throw new Error(`협업 요청을 찾을 수 없습니다: ${id}`);
   if (worker === 'agy_aside') {
     if (req.kind !== 'code') throw new Error('AGY 수정 + Aside 검수는 코드 수정 요청에만 쓸 수 있습니다.');
     req.pinnedWorker = 'antigravity';
@@ -573,7 +573,7 @@ export function assignRequest(id, worker = 'auto') {
 export function passRequest(id, { worker = '', to = 'auto', reason = '' } = {}) {
   const db = loadDb();
   const req = findRequest(db, id);
-  if (!req) throw new Error(`외주 요청을 찾을 수 없습니다: ${id}`);
+  if (!req) throw new Error(`협업 요청을 찾을 수 없습니다: ${id}`);
   if (!['open', 'claimed'].includes(req.status)) throw new Error(`${req.status} 상태라 넘길 수 없습니다.`);
   const from = String(worker || req.claimedBy || '').slice(0, 40);
   if (to === 'deep') {
@@ -588,7 +588,7 @@ export function passRequest(id, { worker = '', to = 'auto', reason = '' } = {}) 
     req.updatedAt = nowIso2;
     req.queuedAt = nowIso2;
     req.history.push({ at: nowIso2, event: 'escalated:deep', by: from || 'worker' });
-    appendLog(db, '외주 창구', `${req.id} — 깊은 판단이 필요해 상위 모델로 올렸습니다: ${String(reason || '').slice(0, 120)}`, 'info');
+    appendLog(db, '협업 창구', `${req.id} — 깊은 판단이 필요해 상위 모델로 올렸습니다: ${String(reason || '').slice(0, 120)}`, 'info');
     saveDb(db);
     return req;
   }
@@ -614,7 +614,7 @@ export function passRequest(id, { worker = '', to = 'auto', reason = '' } = {}) 
   req.updatedAt = nowIso;
   req.queuedAt = nowIso;
   req.history.push({ at: nowIso, event: isReviewReject ? `review_rework:${req.reviewRound}` : `passed:${dest}`, by: from || 'worker' });
-  appendLog(db, '외주 창구', `${req.id} — ${isReviewReject ? `Aside 검수 반려 → Antigravity 재수정(${req.reviewRound}차)` : `${OUTSOURCE_WORKER_LABELS[from] || from}가 ${OUTSOURCE_WORKER_LABELS[dest]}에 넘겼습니다`}: ${String(reason || '').slice(0, 140)}`, 'info');
+  appendLog(db, '협업 창구', `${req.id} — ${isReviewReject ? `Aside 검수 반려 → Antigravity 재수정(${req.reviewRound}차)` : `${OUTSOURCE_WORKER_LABELS[from] || from}가 ${OUTSOURCE_WORKER_LABELS[dest]}에 넘겼습니다`}: ${String(reason || '').slice(0, 140)}`, 'info');
   saveDb(db);
   return req;
 }
@@ -623,7 +623,7 @@ export function passRequest(id, { worker = '', to = 'auto', reason = '' } = {}) 
 export function setRequestEffort(id, effort = 'auto') {
   const db = loadDb();
   const req = findRequest(db, id);
-  if (!req) throw new Error(`외주 요청을 찾을 수 없습니다: ${id}`);
+  if (!req) throw new Error(`협업 요청을 찾을 수 없습니다: ${id}`);
   req.effort = EFFORT_LABELS[effort] ? effort : inferEffort({ ...req, effort: '' });
   req.updatedAt = new Date().toISOString();
   req.history.push({ at: req.updatedAt, event: `effort:${req.effort}`, by: 'CEO' });
@@ -645,7 +645,7 @@ export function shortenForeignLeases(db) {
 export function cancelRequest(id, by = 'CEO') {
   const db = loadDb();
   const req = findRequest(db, id);
-  if (!req) throw new Error(`외주 요청을 찾을 수 없습니다: ${id}`);
+  if (!req) throw new Error(`협업 요청을 찾을 수 없습니다: ${id}`);
   if (!['open', 'claimed', 'needs_ceo'].includes(req.status)) throw new Error('진행 중인 요청만 취소할 수 있습니다.');
   req.status = 'cancelled';
   req.updatedAt = new Date().toISOString();
@@ -683,7 +683,7 @@ export function buildPacket(db, req, baseUrl = publicBaseUrl(), { forChat = fals
   const isAgyRework = req.reviewStage === 'agy_rework';
   const isTwoStageFirst = isCode && !isAsideReview && !isAgyRework && wantsTwoStage(db.settings, { ...req, kind: 'code' }) && target === 'antigravity';
   const lines = [
-    `# 외주 요청서 ${req.id}`,
+    `# 협업 요청서 ${req.id}`,
     '',
     `- 회사: ${db.settings.companyName || 'CEO Office'} (대표: ${db.settings.ceoName || '대표님'})`,
     `- 종류: ${OUTSOURCE_KIND_LABELS[req.kind]} · 난이도: ${EFFORT_LABELS[inferEffort(req)]}`,
@@ -697,7 +697,7 @@ export function buildPacket(db, req, baseUrl = publicBaseUrl(), { forChat = fals
     req.sourcePrUrl ? `- 관련 PR: ${req.sourcePrUrl}` : '',
     req.siteUrl || mission?.siteUrl ? `- 라이브 사이트: ${req.siteUrl || mission?.siteUrl}` : '',
     '',
-    '## 왜 외주인가',
+    '## 왜 협업인가',
     req.reason || '무료 API 팀이 처리하기 어려운 작업입니다.',
     '',
     '## 해야 할 일',
@@ -719,7 +719,7 @@ export function buildPacket(db, req, baseUrl = publicBaseUrl(), { forChat = fals
       ? [
           '## 코드 수정 필수 검증 루프 (4단계)',
           '1. 저장소 루트의 `AGENTS.md`(있으면)와 `docs/ARCHITECTURE.md`, 수정 대상 파일·호출부를 먼저 읽고 `git fetch origin`으로 최신 `origin/main`을 반영한다.',
-          '2. 요청 범위만 최소·명확하게 수정하고, 최근 머지된 PR을 되돌리거나 외주 API 스키마를 깨뜨리지 않는다.',
+          '2. 요청 범위만 최소·명확하게 수정하고, 최근 머지된 PR을 되돌리거나 협업 API 스키마를 깨뜨리지 않는다.',
           '3. 저장소의 테스트·빌드 명령(예: `npm test`, `npm run build && npm run verify`)을 직접 실행해 100% 통과할 때까지 고친다.',
           '4. PR 올리기 직전 `git fetch origin && git merge origin/main` 후 `git diff origin/main...HEAD`를 자가 검수(엣지 케이스, `public/index.html` 캐시 버전, 토큰 노출 여부)하고 PR 본문에 변경 파일·테스트 결과를 적어 제출한다.',
           isTwoStageFirst || isAgyRework ? '- 이 요청은 제출 직후 Aside가 같은 PR을 검수·보완한다. PR 본문에 변경 의도·테스트 결과·확인 포인트를 명확히 남길 것.' : '',

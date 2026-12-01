@@ -2195,6 +2195,18 @@ async function runTests() {
       assert.equal(u2.workers.find((w) => w.id === 'aside').windows, null);
     }
 
+
+    // 29. 대표님이 정한 담당자 우선 + "OO이 아니고"로 뺀 팀원은 제외
+    {
+      const orchMod = await import('../src/orchestrator.js');
+      const ids = ['agent_muse', 'agent_pickle', 'agent_cue', 'agent_aside'];
+      assert.equal(orchMod.detectCeoAssignee('블로그 접속 및 게시는 피클이 아니고 muse로 진행', ids), 'agent_muse', 'negated Pickle, picked Muse');
+      assert.equal(orchMod.detectCeoAssignee('Cue에게 맡겨줘', ids), 'agent_cue');
+      assert.equal(orchMod.detectCeoAssignee('aside가 준비한게 있으니 내용 받아와', ids), '', 'mentioning Aside as a source is not an assignment');
+      assert.equal(orchMod.detectCeoAssignee('피클 말고 진행', ids), '', 'only a negation, no pick');
+      assert.equal(orchMod.detectCeoAssignee('muse로 진행하고 피클로 처리', ids), '', 'two picks are ambiguous → no override');
+    }
+
     // Clean reset after tests
     await fetch(`${BASE}/api/reset`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: 'RESET-ALL-DATA' }) });
     console.log('✅ All AI CEO Hub E2E tests (REST + Continuous Project Loop + Team Lead Chat + Official MCP SDK + Async Pickle HTTPS Inbox + Heartbeat + Cascade Delete + Web Push + Telegram) passed!');

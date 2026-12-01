@@ -10,7 +10,7 @@ import { leadSay } from './missions.js';
 import { notifyAllApprovalChannels, notifyTaskCompleted } from './notify.js';
 
 // ================================================================
-// 외부 AI 외주 · 자문 연계 (Antigravity · Aside · 기타)
+// 외부 AI 협업 · 자문 연계 (Antigravity · Aside · 기타)
 // ================================================================
 export const QUOTA_ERR_RE = /quota|cooldown|429|rate\s*limit|한도|too large|413|tokens per mi/i;
 
@@ -56,7 +56,7 @@ export function notifyOutsourceCreated(db, req) {
 }
 
 // ======================================================================
-// 업무 처리 엔진 v3: 모든 결과(자동 실행·일괄 실행·단건 실행·봇 팀원 보고·외주 결과)가 이 한 경로로 처리됨
+// 업무 처리 엔진 v3: 모든 결과(자동 실행·일괄 실행·단건 실행·봇 팀원 보고·협업 결과)가 이 한 경로로 처리됨
 //   1) 지침 위반·비결과물 검사 (leadTriageResult)
 //   2) 팀장 검수: 완료 기준과 비교 → 통과 / 재작업(최대 1회) / 상위 처리(다른 팀원·개발팀·대표님)
 //   3) 결재 판단 (결재 필요 표시 또는 금액 기준) → 결재 대기 / 완료
@@ -118,7 +118,7 @@ function recordLeadReplyToBot(db, task, agent, mission, { verdict = '', accepted
   }
 }
 
-/** 상위 처리: 다른(더 맞는) 팀원 → 외주 → 대표님 확인 순 */
+/** 상위 처리: 다른(더 맞는) 팀원 → 협업 → 대표님 확인 순 */
 export function escalateTask(db, task, agent, mission, reason, { botReply = '' } = {}) {
   task.triage = task.triage || { retries: 0, tried: [] };
   if (agent?.id && !task.triage.tried.includes(agent.id)) task.triage.tried.push(agent.id);
@@ -188,7 +188,7 @@ export function escalateTask(db, task, agent, mission, reason, { botReply = '' }
 
 /**
  * 결과 처리 단일 경로. res: { output, executionModeUsed, quality }
- * opts.skipReview: 외주 결과(상위 AI)처럼 검수가 필요 없는 경우 / opts.message=false: 회의실 보고 생략
+ * opts.skipReview: 협업 결과(상위 AI)처럼 검수가 필요 없는 경우 / opts.message=false: 회의실 보고 생략
  */
 export async function processTaskResult(db, task, agent, mission, res, { skipReview = false, message = true, source = 'auto', hasLimitations = false } = {}) {
   const nowIso = new Date().toISOString();
@@ -357,9 +357,9 @@ export async function processTaskResult(db, task, agent, mission, res, { skipRev
 
 /**
  * 팀장 검토 (Orchestrator): 팀원 결과가 실제 결과물인지 보고 다음 행동을 정함
- * - 로그인이 필요한 계정·콘솔 작업 → 외주 (실제로 무료 팀이 할 수 없음)
+ * - 로그인이 필요한 계정·콘솔 작업 → 협업 (실제로 무료 팀이 할 수 없음)
  * - 그 밖(저장소 없음·정보 부족·능력 부족) → 피드백과 함께 내부 팀원에게 1회 재배정
- * - 재배정 후에도 안 되면: 저장소·정보 문제는 대표님께 요청하고 보류, 능력 문제는 외주
+ * - 재배정 후에도 안 되면: 저장소·정보 문제는 대표님께 요청하고 보류, 능력 문제는 협업
  */
 export function leadTriageResult(db, task, agent, mission, output, osFlag = '', { hasLimitations = false } = {}) {
   // 1) 지침 위반 검사: 금지 범위(예: 세무)·코드 금지 단계의 코드·PR 계획 → 완료로 인정하지 않고 고쳐 오게 함

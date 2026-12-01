@@ -589,6 +589,7 @@ function getAgent(id) {
 function activeLeadDisplayName() {
   const onDuty = state?.leadDesk?.onDuty;
   if (onDuty === 'agy_lead') return '총괄 팀장 (AGY · Hydrogen)';
+  if (onDuty === 'gemini_api') return '총괄 팀장 (Gemini API)';
   if (onDuty === 'gemini_app') return '총괄 팀장 (Gemini 앱 당직)';
   return '총괄 팀장';
 }
@@ -609,13 +610,13 @@ function displayAgentName(id, ctx = null) {
 
 function cleanInhouseCopy(text = '') {
   return String(text || '')
-    .replace(/^외주\s*요청\s*OUT-[A-Z0-9-]+:\s*/gim, '')
+    .replace(/^(?:외주|협업)\s*요청\s*OUT-[A-Z0-9-]+:\s*/gim, '')
     .replace(/\[OUT-[A-Z0-9-]+\]\s*/gi, '')
-    .replace(/\(외주\s*OUT-[A-Z0-9-]+\)/gi, '')
+    .replace(/\((?:외주|협업)\s*(?:요청\s*)?OUT-[A-Z0-9-]+\)/gi, '')
     .replace(/외부\s*작업자\(\s*aside\s*\)(가|이)?/gi, '개발팀(Aside)이')
     .replace(/외부\s*작업자\(\s*(?:antigravity|agy)\s*\)(가|이)?/gi, '개발팀(AGY)이')
     .replace(/외부\s*작업자\(([^)]+)\)(가|이)?/gi, '개발팀($1)이')
-    .replace(/외주\s*PR\s*#/g, '개발팀 PR #');
+    .replace(/(?:외주|협업)\s*PR\s*#/g, '개발팀 PR #');
 }
 
 async function copyText(text, label = '복사되었습니다.') {
@@ -1105,7 +1106,7 @@ function renderInboxBlockedTasks(it) {
     </details>`;
 }
 
-/** 대표님 할 일 · 외주 조치: 할 일 설명 + 여기서 바로 재개 */
+/** 대표님 할 일 · 협업 조치: 할 일 설명 + 여기서 바로 재개 */
 function renderInboxOutsourceActions(o) {
   const detail = o.ceoAction?.detail ? `<div class="routine-sub" style="width:100%;">${esc(String(o.ceoAction.detail).slice(0, 300))}</div>` : '';
   return `${detail}<button type="button" class="btn btn-primary btn-sm" data-out-resume="${esc(o.id)}" data-out-resume-worker="">처리했어요 · 재개</button>`;
@@ -2336,7 +2337,7 @@ function leadDutyLabel() {
 
 /** Gemini 앱 예약 작업(Scheduled)에 넣을 지시문 */
 function geminiSchedulePrompt() {
-  return "연결된 앱 \"CEO Office 외주창구\"(맞춤 MCP 앱)의 도구로 CEO Office 일을 처리해줘. 이전 실행에서 오류가 났더라도 무시하고 매번 도구를 새로 호출해.\n1) list_outsourcing_requests를 worker \"gemini\"로 호출해. id가 ldj_로 시작하는 항목은 팀장 판단(당직 팀장 몫)이니 먼저 처리해.\n2) 각 항목을 claim_outsourcing_request(request_id, worker \"gemini\")로 잡고, 돌려받은 자료를 끝까지 읽어.\n3) 팀장 판단(ldj_): 자료의 [답안 형식] 키를 그대로 쓴 JSON 하나만 만들어 submit_outsourcing_result(request_id, worker \"gemini\", summary 한 줄, document에 JSON만)로 제출. 자료에 없는 사실은 지어내지 말고 업무 브리핑의 금지 사항을 지켜. 최대 5건.\n4) 일반 요청: 요청서의 \"해야 할 일\"과 \"제출물\" 기준대로 작업해. 웹 검색으로 근거를 확인하고 수치·주장에는 출처 링크를 붙여. 확인한 사실과 추정은 구분해. 끝나면 submit_outsourcing_result(worker \"gemini\", summary 2~4문장, document 마크다운 전문)로 제출. 최대 2건.\n5) 코드 저장소 수정이나 로그인이 필요한 사이트 작업이면 직접 하지 말고 pass_outsourcing_request로 넘겨 (코드 → antigravity, 로그인·콘솔 → aside). 결제·발송·광고비 집행은 하지 마. 대화창에 답만 쓰고 끝내지 마.\n6) 처리할 게 없으면 \"처리할 일 없음\" 한 줄로 끝내.";
+  return "연결된 앱 \"CEO Office 협업 창구\"(맞춤 MCP 앱)의 도구로 CEO Office 일을 처리해줘. 이전 실행에서 오류가 났더라도 무시하고 매번 도구를 새로 호출해.\n1) list_outsourcing_requests를 worker \"gemini\"로 호출해. id가 ldj_로 시작하는 항목은 팀장 판단(당직 팀장 몫)이니 먼저 처리해.\n2) 각 항목을 claim_outsourcing_request(request_id, worker \"gemini\")로 잡고, 돌려받은 자료를 끝까지 읽어.\n3) 팀장 판단(ldj_): 자료의 [답안 형식] 키를 그대로 쓴 JSON 하나만 만들어 submit_outsourcing_result(request_id, worker \"gemini\", summary 한 줄, document에 JSON만)로 제출. 자료에 없는 사실은 지어내지 말고 업무 브리핑의 금지 사항을 지켜. 최대 5건.\n4) 일반 요청: 요청서의 \"해야 할 일\"과 \"제출물\" 기준대로 작업해. 웹 검색으로 근거를 확인하고 수치·주장에는 출처 링크를 붙여. 확인한 사실과 추정은 구분해. 끝나면 submit_outsourcing_result(worker \"gemini\", summary 2~4문장, document 마크다운 전문)로 제출. 최대 2건.\n5) 코드 저장소 수정이나 로그인이 필요한 사이트 작업이면 직접 하지 말고 pass_outsourcing_request로 넘겨 (코드 → antigravity, 로그인·콘솔 → aside). 결제·발송·광고비 집행은 하지 마. 대화창에 답만 쓰고 끝내지 마.\n6) 처리할 게 없으면 \"처리할 일 없음\" 한 줄로 끝내.";
 }
 
 function mcpConfigSnippet() {
@@ -2484,7 +2485,7 @@ function renderOutsourcingView() {
     }</div>`;
 }
 
-/** 설정 → 외부 협업: 역할 분담(우선순위)·PC 자리비움·자동 외주·외부 자문·Antigravity/Aside 연결 */
+/** 설정 → 외부 협업: 역할 분담(우선순위)·PC 자리비움·자동 협업·외부 자문·Antigravity/Aside 연결 */
 function renderOutsourcingSettings(force = false) {
   const root = document.getElementById('outsourcing-settings-root');
   if (!root || !state) return;
@@ -2641,7 +2642,7 @@ function renderOutsourcingSettings(force = false) {
         <div>
           <h4>Gemini 앱 · 야간 당직 팀장 · 검토·리서치</h4>
           <p class="routine-desc">마지막 실행: ${esc(connAgo('lead:gemini_app', 'worker:gemini'))}</p>
-          <p class="routine-desc">Gemini 앱 예약 작업(매시간, 실제 간격은 대략 1시간으로 들쭉날쭉)이 AGY가 없을 때 팀장 판단을 처리하고, 결재 전 검토·리서치를 맡습니다. 처음 연결할 때: gemini.google.com → 설정 → Connected Apps → Custom에 "연결 주소"를 "CEO Office 외주창구"로 저장 → Scheduled에서 새 작업에 "예약 지시문"을 넣고 매시간으로 저장.</p>
+          <p class="routine-desc">Gemini 앱 예약 작업(매시간, 실제 간격은 대략 1시간으로 들쭉날쭉)이 AGY가 없을 때 팀장 판단을 처리하고, 결재 전 검토·리서치를 맡습니다. 처음 연결할 때: gemini.google.com → 설정 → Connected Apps → Custom에 "연결 주소"를 "CEO Office 협업 창구"로 저장 → Scheduled에서 새 작업에 "예약 지시문"을 넣고 매시간으로 저장.</p>
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
             <button type="button" class="btn btn-primary btn-sm" data-out-copy-gemini-url="1">연결 주소 복사</button>
             <button type="button" class="btn btn-ghost btn-sm" data-out-copy-gemini-prompt="1">예약 지시문 복사</button>
@@ -3607,7 +3608,7 @@ function bindEvents() {
   // 좌측 메뉴 하단 AI 사용량 위젯 (상한 수정·잔여량 기록 팝업)
   bindUsageWidget();
 
-  // 외주 요청별 대상 변경 (select)
+  // 협업 요청별 대상 변경 (select)
   document.getElementById('content-area')?.addEventListener('change', async (e) => {
     const effSel = e.target.closest('[data-out-effort]');
     if (effSel) {
@@ -4037,7 +4038,7 @@ function bindEvents() {
         if (res.state) applyStateKeepingHealth(res.state);
         renderAll();
         refreshIcons();
-        toast('외주 결과를 반영했습니다.');
+        toast('협업 결과를 반영했습니다.');
       } catch (err) {
         toast(err.message, true);
         target.disabled = false;
@@ -4045,13 +4046,13 @@ function bindEvents() {
       return;
     }
     if (target.dataset.outCancel) {
-      if (!window.confirm('이 외주 요청을 취소할까요? 연결된 업무는 내부 AI가 다시 시도합니다.')) return;
+      if (!window.confirm('이 협업 요청을 취소할까요? 연결된 업무는 내부 AI가 다시 시도합니다.')) return;
       try {
         const res = await api(`/api/outsourcing/${target.dataset.outCancel}/cancel`, { method: 'POST' });
         applyStateKeepingHealth(res.state);
         renderAll();
         refreshIcons();
-        toast('외주 요청을 취소했습니다.');
+        toast('협업 요청을 취소했습니다.');
       } catch (err) {
         toast(err.message, true);
       }
@@ -4075,7 +4076,7 @@ function bindEvents() {
         outNewOpen = false;
         outListTab = 'active';
         renderOutsourcingView();
-        toast(`외주 요청 ${res.request.id}를 올렸습니다.`);
+        toast(`협업 요청 ${res.request.id}를 올렸습니다.`);
       } catch (err) {
         toast(err.message, true);
       }

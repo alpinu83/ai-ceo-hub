@@ -252,7 +252,7 @@ export function collectSystemAuditTelemetry(db, { windowHours = 48, now = Date.n
 }
 
 // 전사 회고는 특정 사업 프로젝트 소속이 아님: CEO Office(ai-ceo-hub) 프로젝트 → 루틴 허브 순으로만 연결하고,
-// 없으면 프로젝트 없이(missionId '') 처리한다. (임의의 첫 프로젝트에 붙이면 결재 카드·회의실 보고·개발 외주 요청서에
+// 없으면 프로젝트 없이(missionId '') 처리한다. (임의의 첫 프로젝트에 붙이면 결재 카드·회의실 보고·개발 협업 요청서에
 // 무관한 프로젝트 지침이 섞임)
 function findHubMission(db) {
   return (

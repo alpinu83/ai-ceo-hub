@@ -1,5 +1,5 @@
 // hub/ceo-inbox.js: "대표님 때문에 멈춘 일" 한곳에 모으기 (모든 프로젝트)
-//  - 결재 대기 / 관문 결정 / 쇼츠 뉴스 고르기 / 보류된 작업(대표님 확인 필요) / 외주 작업자의 대표님 조치 요청
+//  - 결재 대기 / 관문 결정 / 쇼츠 뉴스 고르기 / 보류된 작업(대표님 확인 필요) / 협업 작업자의 대표님 조치 요청
 //  - 텔레그램: /todo 명령, 하루 두 번(08:30·19:30) 묶음 알림
 import { flushCloudBackup, loadDb, saveDb } from '../store.js';
 import { sendTelegramText } from '../telegram.js';

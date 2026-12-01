@@ -502,7 +502,7 @@ export function detectDirectiveConflict(text = '') {
 
 /**
  * 팀원 결과가 "실제 결과물"이 아니라 못 한다는 말·정보 요청뿐인지 판단
- * osFlag: 팀원이 [외주 필요: 사유]를 단 경우 그 사유
+ * osFlag: 팀원이 [협업 필요: 사유]를 단 경우 그 사유
  * opts.hasLimitations: 봇이 구조화된 limitations/blockers와 함께 부분 결과물을 제출한 경우
  */
 export function detectNonResult(output = '', osFlag = '', { hasLimitations = false, reportText = '' } = {}) {
@@ -534,7 +534,7 @@ export function detectNonResult(output = '', osFlag = '', { hasLimitations = fal
   return { nonResult: true, reason: head.slice(idx, idx + 160).trim() };
 }
 
-/** 막힌 이유 분류: conflict(지시 상충·중단 확인 → 확인 대기) / login(실제 계정 작업 → 외주) / repo(저장소 필요) / info(정보 부족) / capability(능력 부족) */
+/** 막힌 이유 분류: conflict(지시 상충·중단 확인 → 확인 대기) / login(실제 계정 작업 → 협업) / repo(저장소 필요) / info(정보 부족) / capability(능력 부족) */
 export function classifyBlocker(reason = '', { repoLinked = false } = {}) {
   const t = String(reason || '');
   if (CONFLICT_RE.test(t)) return 'conflict';

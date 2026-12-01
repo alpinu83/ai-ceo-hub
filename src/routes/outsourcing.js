@@ -11,7 +11,7 @@ import { notifyOutsourceCreated, outsourceTask } from '../hub/task-results.js';
 
 
 export function registerOutsourcingRoutes(app) {
-  // ---- 외부 AI 외주 · 자문 창구 (Antigravity · Aside · 기타 AI) ----
+  // ---- 외부 AI 협업 · 자문 창구 (Antigravity · Aside · 기타 AI) ----
   app.get('/api/outsourcing', (c) => {
     const db = loadDb();
     if (!outsourceAuthOk(c, db)) return c.json({ error: '인증 필요 (x-ceo-key 또는 ?token=MCP토큰)' }, 401);
@@ -37,7 +37,7 @@ export function registerOutsourcingRoutes(app) {
     const db = loadDb();
     if (!outsourceAuthOk(c, db)) return c.json({ error: '인증 필요' }, 401);
     const req = findRequest(db, c.req.param('id'));
-    if (!req) return c.json({ error: '외주 요청을 찾을 수 없습니다.' }, 404);
+    if (!req) return c.json({ error: '협업 요청을 찾을 수 없습니다.' }, 404);
     return c.json({ request: req, packet: buildPacket(db, req) });
   });
 
@@ -45,13 +45,13 @@ export function registerOutsourcingRoutes(app) {
     const db = loadDb();
     if (!outsourceAuthOk(c, db)) return c.text('인증 필요 (x-ceo-key 헤더 또는 ?token=MCP토큰)', 401);
     const req = findRequest(db, c.req.param('id'));
-    if (!req) return c.text('외주 요청을 찾을 수 없습니다.', 404);
+    if (!req) return c.text('협업 요청을 찾을 수 없습니다.', 404);
     return c.body(buildPacket(db, req), 200, { 'Content-Type': 'text/markdown; charset=utf-8' });
   });
 
   app.post('/api/outsourcing', async (c) => {
     const body = await c.req.json().catch(() => ({}));
-    if (!isCeoRequest(c)) return c.json({ error: 'CEO만 외주를 요청할 수 있습니다.' }, 401);
+    if (!isCeoRequest(c)) return c.json({ error: 'CEO만 협업을 요청할 수 있습니다.' }, 401);
     const db = loadDb();
     let req;
     if (body.approvalId && (body.kind === 'consult' || !body.kind)) {
@@ -121,7 +121,7 @@ export function registerOutsourcingRoutes(app) {
     }
     const mcpJson = { mcpServers: { 'ceo-office': { serverUrl: `${base}/api/mcp`, headers: { Authorization: `Bearer ${token}` } } } };
     const prompt = [
-      'CEO Office 외주 창구를 이 Antigravity에 연결해줘. 아래 4가지를 순서대로 하고 결과를 알려줘.',
+      'CEO Office 협업 창구를 이 Antigravity에 연결해줘. 아래 4가지를 순서대로 하고 결과를 알려줘.',
       '',
       '1) MCP 서버 등록: 전역 설정 파일 ~/.gemini/config/mcp_config.json (Windows는 %USERPROFILE%\\.gemini\\config\\mcp_config.json)을 열어 mcpServers에 아래 "ceo-office" 항목을 추가해줘. 파일이 없으면 만들고, 이미 있는 다른 서버 설정은 그대로 둬. 저장 후 MCP 서버 목록을 새로고침해서 ceo-office의 도구(list_outsourcing_requests 등)가 보이는지 확인해줘.',
       '```json',
@@ -136,7 +136,7 @@ export function registerOutsourcingRoutes(app) {
       '3) 모델 계층 (Carbon > Neon > Hydrogen): Settings > Models > Orchestrator Settings에서 Orchestrator Model을 Gemini 4 Carbon, Executor Model을 Gemini 4 Hydrogen으로 설정해줘. 내가 직접 해야 하는 화면 설정이면 방법만 알려줘.',
       '',
       '4) 자동 실행: 30분마다 아래 지시를 실행하는 Automation(/automation)을 만들어줘. 모델은 고를 수 있으면 Orchestrator(Carbon), 없으면 가장 높은 등급(Carbon 또는 Pro)으로. 처리할 게 없으면 짧게 끝내도록 해줘.',
-      '   지시: "ceo-outsourcing 스킬로 CEO Office 외주 처리해줘. 너(Carbon)는 계획·판단·최종 검토만 하고, 여러 파일 구현·원인 추적 같은 중간 난이도 일은 Gemini 4 Neon 하위 에이전트에, 자료 조사·검색·단순 수정·테스트 실행은 Gemini 4 Hydrogen 하위 에이전트에 맡겨. 하위 에이전트를 부를 때 모델 이름을 지시에 적어."',
+      '   지시: "ceo-outsourcing 스킬로 CEO Office 협업 처리해줘. 너(Carbon)는 계획·판단·최종 검토만 하고, 여러 파일 구현·원인 추적 같은 중간 난이도 일은 Gemini 4 Neon 하위 에이전트에, 자료 조사·검색·단순 수정·테스트 실행은 Gemini 4 Hydrogen 하위 에이전트에 맡겨. 하위 에이전트를 부를 때 모델 이름을 지시에 적어."',
       '',
       '주의: 위 토큰은 비밀번호와 같으니 다른 곳에 출력하거나 저장소에 커밋하지 마.'
     ].join('\n');

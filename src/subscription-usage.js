@@ -1,6 +1,6 @@
 // subscription-usage.js: 구독형 AI(Aside·Claude / AGY / Gemini 앱) 사용량·한도 집계
 // 소비자 구독 앱은 공식 잔여량 API가 없으므로
-//   (1) Hub가 직접 본 처리 건수(외주 창구 history + 팀장 업무함 leadJobs) 자동 집계
+//   (1) Hub가 직접 본 처리 건수(협업 창구 history + 팀장 업무함 leadJobs) 자동 집계
 //   (2) 대표님이 정한 목표 상한(settings.subscriptionLimits) 대비 게이지
 //   (3) 선택적 잔여량 스냅샷(남은 % · 리셋 시각 · 한도 도달) + 그 이후 Hub 처리 건수
 // 를 합쳐 보여 준다. db만 읽고 쓰는 순수 함수라 store.js에서도 바로 쓸 수 있다 (import 없음).
@@ -22,7 +22,7 @@ const MAX_LIMIT = 1000;
 // 앱이 직접 주는 공식 사용량(Claude 5시간·주간, AGY Gemini 모델 5시간·주간)은 PC 리포터가 5분마다 올림. 30분 넘게 안 오면 지난 값으로 보고 건수 기준으로 돌아감
 export const OFFICIAL_FRESH_MS = 30 * 60 * 1000;
 
-// 외주 창구 history에서 '작업자가 실제로 한 번 일을 처리한 것'으로 세는 이벤트
+// 협업 창구 history에서 '작업자가 실제로 한 번 일을 처리한 것'으로 세는 이벤트
 const COUNTED_EVENT_RE = /^(submitted|needs_ceo|passed:|review_rework:|escalated:)/;
 
 // 접속 기록 키 (src/routes/outsourcing.js worker:*, src/lead-desk.js lead:*)
@@ -32,7 +32,7 @@ const CONNECTION_KEYS = {
   gemini_app: ['worker:gemini', 'lead:gemini_app']
 };
 
-/** 외주·팀장 업무함에 기록된 작업자 이름 → 위젯 작업자 id ('' = 집계 대상 아님) */
+/** 협업·팀장 업무함에 기록된 작업자 이름 → 위젯 작업자 id ('' = 집계 대상 아님) */
 export function normalizeUsageWorker(by = '') {
   const s = String(by || '').trim().toLowerCase();
   if (!s) return '';
@@ -218,7 +218,7 @@ export function computeSubscriptionUsage(db = {}, now = Date.now()) {
     const windowStart = cfg.window === '5h' ? fiveAgo : dayStart;
     const count = cfg.window === '5h' ? last5h : today;
     const inWindow = mine.filter((e) => e.at >= windowStart);
-    // 집계 구간 안 건수 내역: 협업 큐(외주 창구) / 팀장 업무함 판단
+    // 집계 구간 안 건수 내역: 협업 큐(협업 창구) / 팀장 업무함 판단
     const breakdown = { outsourcing: inWindow.filter((e) => e.type === 'outsourcing').length, leadDesk: inWindow.filter((e) => e.type === 'leadDesk').length };
     const countPercent = Math.round((count / cfg.limit) * 100);
 

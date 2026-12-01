@@ -22,12 +22,12 @@ export const CODE_STATUS_PENDING = new Set(['waiting_team', 'preparing']);
 
 export const CODE_STATUS_DONE = new Set(['merging', 'merged', 'deployed', 'deploy_failed', 'deploy_unknown']);
 
-/** IT 유지보수팀(무료 API 코딩 팀)이 남아 있는지. 없으면 코드 작업은 전부 AGY 수정 → Aside 검수 외주 */
+/** IT 유지보수팀(무료 API 코딩 팀)이 남아 있는지. 없으면 코드 작업은 전부 AGY 수정 → Aside 검수 협업 */
 export function itTeamAvailable(db) {
   return (db.agents || []).some((a) => a.team === 'it' && a.active && !a.retired);
 }
 
-/** 코드 작업을 AGY(1차 수정·PR) → Aside(검수·보완) 외주로 넘김 */
+/** 코드 작업을 AGY(1차 수정·PR) → Aside(검수·보완) 협업으로 넘김 */
 export function outsourceCodeToAgy(db, { mission, title, goal, approvalId = '', taskId = '', reason = '' }) {
   const repoCfg = mission ? getMissionRepoCfg(db.settings, mission) : null;
   const task = taskId ? db.tasks.find((t) => t.id === taskId) : null;
@@ -55,7 +55,7 @@ export function outsourceCodeToAgy(db, { mission, title, goal, approvalId = '', 
   return request;
 }
 
-/** 코드 반영을 기다리는 결재 카드를 AGY 외주로 (PR이 오면 같은 결재 카드에 붙음) */
+/** 코드 반영을 기다리는 결재 카드를 AGY 협업으로 (PR이 오면 같은 결재 카드에 붙음) */
 function routeWaitingCodeToAgy(missionId) {
   const db = loadDb();
   const mission = db.missions.find((m) => m.id === missionId);
@@ -69,7 +69,7 @@ function routeWaitingCodeToAgy(missionId) {
       approvalId: a.status === 'pending' ? a.id : ''
     });
     a.agyRequestId = req.id;
-    setCodeStatus(a, a.status === 'pending' ? 'waiting_team' : 'none', { note: `AGY 수정 → Aside 검수 외주로 진행 (${req.id})` });
+    setCodeStatus(a, a.status === 'pending' ? 'waiting_team' : 'none', { note: `AGY 수정 → Aside 검수 협업으로 진행 (${req.id})` });
     n += 1;
   }
   if (n) saveDb(db);
@@ -550,7 +550,7 @@ export async function runCodeBundleInner(missionId, { retryEmpty = false } = {})
   if (!noChange && freshWaiting.length === 0) {
     notifyTelegramAnomaly(db.settings, 'IT팀 실코드 변경안 작성 실패', `"${mission.title}" (${cfg.repo}) — ${failure?.message}`);
   }
-  // 무료 IT팀이 못 만드는 코드 변경(큰 수정·패치 불일치 등) 또는 재시도 소진 → Antigravity 외주
+  // 무료 IT팀이 못 만드는 코드 변경(큰 수정·패치 불일치 등) 또는 재시도 소진 → Antigravity 협업
   let outsourcedCode = null;
   const osCfgCode = getOutsourcingSettings(db.settings);
   const maxCodeRetries = Math.max(0, ...freshWaiting.map((a) => Number(a.codeChange?.retries || 0)));
@@ -572,7 +572,7 @@ export async function runCodeBundleInner(missionId, { retryEmpty = false } = {})
     outsourcedCode = made.request;
     if (made.created) notifyOutsourceCreated(db, made.request);
     for (const apr of freshWaiting) {
-      setCodeStatus(apr, 'failed', { error: `${apr.codeChange?.error || ''} → 외주 ${made.request.id}(Antigravity)로 넘김`.trim() });
+      setCodeStatus(apr, 'failed', { error: `${apr.codeChange?.error || ''} → 협업 ${made.request.id}(Antigravity)로 넘김`.trim() });
     }
   }
   let retryNeeded = false;
@@ -650,7 +650,7 @@ export async function applyApprovedCodeChange(aprId) {
       const mission = db.missions.find((m) => m.id === apr.missionId);
       const req = outsourceCodeToAgy(db, { mission, title: String(apr.title || '').replace(/^\[[^\]]*\]\s*/, ''), goal: `승인된 결재 안건의 코드 변경을 저장소에 반영해 주세요.\n\n${String(apr.summary || '').slice(0, 2500)}` });
       apr.agyRequestId = req.id;
-      setCodeStatus(apr, 'none', { note: `AGY 수정 → Aside 검수 외주로 진행 (${req.id})` });
+      setCodeStatus(apr, 'none', { note: `AGY 수정 → Aside 검수 협업으로 진행 (${req.id})` });
       saveDb(db);
     }
     return { ok: true, outsourced: true };

@@ -29,12 +29,12 @@ export const MCP_TOOL_CATALOG = [
     name: 'request_ceo_approval',
     description: '결제, 예약 확정, 외부 발송 등 중요 의사결정에 대해 즉시 CEO 결재 안건을 상신합니다.'
   },
-  { name: 'list_outsourcing_requests', description: '외부 AI 외주·자문 요청 목록 조회 (Antigravity·Aside·Gemini 앱용)' },
-  { name: 'claim_outsourcing_request', description: '외주 요청을 잡고 요청서 전문 받기' },
-  { name: 'get_outsourcing_request', description: '외주 요청서 전문 조회' },
-  { name: 'submit_outsourcing_result', description: '외주 결과 문서·PR 제출' },
+  { name: 'list_outsourcing_requests', description: '외부 AI 협업·자문 요청 목록 조회 (Antigravity·Aside·Gemini 앱용)' },
+  { name: 'claim_outsourcing_request', description: '협업 요청을 잡고 요청서 전문 받기' },
+  { name: 'get_outsourcing_request', description: '협업 요청서 전문 조회' },
+  { name: 'submit_outsourcing_result', description: '협업 결과 문서·PR 제출' },
   { name: 'request_ceo_action', description: '로그인 등 대표님 개입이 필요할 때 멈추고 알림' },
-  { name: 'pass_outsourcing_request', description: '내가 못 하는 외주를 다른 작업자에게 넘기기' },
+  { name: 'pass_outsourcing_request', description: '내가 못 하는 협업을 다른 작업자에게 넘기기' },
   { name: 'request_aside_review', description: '대표님 지시 시 열려 있는 GitHub PR을 사내 개발팀 Aside 검수 큐로 바로 넘기기' },
   { name: 'request_aside_task', description: '대표님 지시 시 코드 구현·로그인 브라우저 작업·설계·리서치 요청을 사내 개발팀 Aside 작업 큐로 바로 넘기기' },
   { name: 'list_lead_jobs', description: '팀장 업무함: 대기 중인 팀장 판단(검수·작전 계획) 목록' },
@@ -401,10 +401,10 @@ export function createCeoMcpServer() {
     }
   );
 
-  // ---- 외부 AI 외주 · 자문 (Antigravity 등 상위 AI가 직접 가져가서 처리) ----
+  // ---- 외부 AI 협업 · 자문 (Antigravity 등 상위 AI가 직접 가져가서 처리) ----
   server.tool(
     'list_outsourcing_requests',
-    'CEO Office가 외부 AI에 맡긴 외주·자문 요청 목록을 조회합니다. 무료 AI 팀이 할 수 없는 일(코드 대규모 수정, 계정·콘솔 작업, 반복 실패 작업)과 팀장 결과물 자문이 올라옵니다.',
+    'CEO Office가 외부 AI에 맡긴 협업·자문 요청 목록을 조회합니다. 무료 AI 팀이 할 수 없는 일(코드 대규모 수정, 계정·콘솔 작업, 반복 실패 작업)과 팀장 결과물 자문이 올라옵니다.',
     {
       worker: z.string().optional().describe('작업자 이름 (antigravity, aside, gemini). 지금 그 작업자에게 배정된 것만 보여줌'),
       status: z.string().optional().describe('active(기본: 대기·진행) / open / claimed / submitted / accepted / all'),
@@ -438,7 +438,7 @@ export function createCeoMcpServer() {
 
   server.tool(
     'claim_outsourcing_request',
-    '외주 요청을 내가 처리하겠다고 잡습니다(다른 작업자와 중복 방지, 몇 시간 뒤 자동 해제). 요청서 전문(마크다운)을 돌려줍니다.',
+    '협업 요청을 내가 처리하겠다고 잡습니다(다른 작업자와 중복 방지, 몇 시간 뒤 자동 해제). 요청서 전문(마크다운)을 돌려줍니다.',
     {
       request_id: z.string().describe('요청 ID (예: OUT-261126-AB12)'),
       worker: z.string().describe('작업자 이름 (antigravity, aside, gemini)')
@@ -459,7 +459,7 @@ export function createCeoMcpServer() {
 
   server.tool(
     'get_outsourcing_request',
-    '외주 요청서 전문(배경, 해야 할 일, 제출물, 회사 지침, 제출 방법)을 마크다운으로 받습니다.',
+    '협업 요청서 전문(배경, 해야 할 일, 제출물, 회사 지침, 제출 방법)을 마크다운으로 받습니다.',
     { request_id: z.string().describe('요청 ID') },
     async ({ request_id }) => {
       const db = loadDb();
@@ -471,7 +471,7 @@ export function createCeoMcpServer() {
 
   server.tool(
     'submit_outsourcing_result',
-    '외주 결과를 제출합니다. 코드 작업이면 저장소에 브랜치 out/{요청ID}로 PR을 열고 pr_url을 함께 보내세요(대표님 결재 후 자동 머지·배포). 자문이면 document에 검토 의견을 쓰세요.',
+    '협업 결과를 제출합니다. 코드 작업이면 저장소에 브랜치 out/{요청ID}로 PR을 열고 pr_url을 함께 보내세요(대표님 결재 후 자동 머지·배포). 자문이면 document에 검토 의견을 쓰세요.',
     {
       request_id: z.string().describe('요청 ID'),
       worker: z.string().describe('작업자 이름 (antigravity, aside, gemini)'),
@@ -514,7 +514,7 @@ export function createCeoMcpServer() {
 
   server.tool(
     'pass_outsourcing_request',
-    '이 외주가 내 환경에서 할 수 없는 일이면(예: Gemini 앱인데 코드 저장소 수정이나 로그인이 필요한 사이트 작업) 다른 작업자에게 넘깁니다. 억지로 하거나 그럴듯하게 지어내지 말고 넘기세요.',
+    '이 협업이 내 환경에서 할 수 없는 일이면(예: Gemini 앱인데 코드 저장소 수정이나 로그인이 필요한 사이트 작업) 다른 작업자에게 넘깁니다. 억지로 하거나 그럴듯하게 지어내지 말고 넘기세요.',
     {
       request_id: z.string().describe('요청 ID'),
       worker: z.string().describe('내 작업자 이름 (gemini, aside, antigravity)'),

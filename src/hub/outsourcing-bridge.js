@@ -28,7 +28,7 @@ export function cancelStaleConsults(db, missionId, { exceptApprovalId = '' } = {
     (r.history ||= []).push({ at: nowIso, event: 'cancelled', by: '총괄 팀장 (결재 종료·대체)' });
     n += 1;
   }
-  if (n) appendLog(db, '외주 창구', `결재가 끝난 안건의 자문 요청 ${n}건을 취소했습니다.`, 'info');
+  if (n) appendLog(db, '협업 창구', `결재가 끝난 안건의 자문 요청 ${n}건을 취소했습니다.`, 'info');
   return n;
 }
 
@@ -195,7 +195,7 @@ export async function handleOutsourceSubmitted(id) {
           '',
           '### 검수·보완 체크리스트',
           '1. 바뀐 파일과 자동 테스트(CI) 결과를 확인하고, 최근 PR 변경을 되돌린 줄이 없는지 확인',
-          '2. 없는 파일을 불러오거나 기존 외주 API 스키마·화면(`public/index.html` 캐시 버전 포함)을 깨뜨리지 않았는지 확인',
+          '2. 없는 파일을 불러오거나 기존 협업 API 스키마·화면(`public/index.html` 캐시 버전 포함)을 깨뜨리지 않았는지 확인',
           '3. 문제가 없으면 같은 PR 주소로 `submit` (대표님 결재 카드 생성). 작은 보완은 같은 PR 브랜치에 커밋 후 `submit`',
           `4. 큰 수정이 필요하면 \`POST /api/outsourcing/{요청ID}/pass\` ({"worker":"aside","to":"antigravity","reason":"구체적인 수정 지시"})로 AGY에게 되돌려 재수정 요청`
         ].join('\n');
@@ -243,7 +243,7 @@ export async function handleOutsourceSubmitted(id) {
           task.updatedAt = nowIso;
         }
         if (made.created) notifyOutsourceCreated(db, reviewReq);
-        appendLog(db, '외주 창구', `${req.id} Antigravity 1차 수정 완료 (${r.prUrl}) → Aside 검수·보완(${reviewReq.id})으로 자동 인계`, 'info');
+        appendLog(db, '협업 창구', `${req.id} Antigravity 1차 수정 완료 (${r.prUrl}) → Aside 검수·보완(${reviewReq.id})으로 자동 인계`, 'info');
         if (mission) {
           leadSay(db, mission, '2단계 코드 검수 인계', `${req.id} "${req.title}" 1차 수정(Antigravity · ${r.prUrl})이 완료되어 Aside 검수·보완(${reviewReq.id})으로 자동 넘겼습니다.`);
         }
@@ -260,11 +260,11 @@ export async function handleOutsourceSubmitted(id) {
             prNote = ` PR을 결재 카드에 붙였습니다 ("${apr.title}").`;
           } catch (err) {
             prNote = ` 단, PR을 결재에 올리지 못했습니다: ${err.message}`;
-            appendLog(db, '외주 창구', `${req.id} PR 처리 실패: ${err.message}`, 'warning');
+            appendLog(db, '협업 창구', `${req.id} PR 처리 실패: ${err.message}`, 'warning');
           }
         }
         if (task) {
-          task.output = `> 외주 결과 · ${by}${r.prUrl ? ` · PR ${r.prUrl}` : ''}\n\n${r.summary ? `**요약** ${r.summary}\n\n` : ''}${r.document || ''}`.trim();
+          task.output = `> 협업 결과 · ${by}${r.prUrl ? ` · PR ${r.prUrl}` : ''}\n\n${r.summary ? `**요약** ${r.summary}\n\n` : ''}${r.document || ''}`.trim();
           task.executionModeUsed = `external:${by}`;
           task.updatedAt = nowIso;
           delete task.autoRetryExhausted;
@@ -274,30 +274,30 @@ export async function handleOutsourceSubmitted(id) {
               const ag = db.agents.find((a) => a.id === task.assigneeId) || db.agents[0];
               const apr = createApprovalForTask(task, ag, mission || { id: task.missionId });
               db.approvals.unshift(apr);
-              notifyAllApprovalChannels(db.settings, apr, `외주 · ${by}`);
+              notifyAllApprovalChannels(db.settings, apr, `협업 · ${by}`);
             }
           } else {
-            // 외주 결과(상위 AI)는 검수 없이, 지침 위반 검사와 결과물 등록만
+            // 협업 결과(상위 AI)는 검수 없이, 지침 위반 검사와 결과물 등록만
             task.status = 'completed';
             if (mission) {
               const vio = findOutputViolations(mission, task.output);
-              if (vio.length) appendLog(db, '총괄 팀장', `외주 결과 "${task.title}"에 지침 위반 의심: ${vio.join(', ')} (대표님 확인 권장)`, 'warning');
-              registerDeliverable(db, mission, task, { name: `외주 · ${by}` });
+              if (vio.length) appendLog(db, '총괄 팀장', `협업 결과 "${task.title}"에 지침 위반 의심: ${vio.join(', ')} (대표님 확인 권장)`, 'warning');
+              registerDeliverable(db, mission, task, { name: `협업 · ${by}` });
             }
           }
         }
         if (mission) {
-          leadSay(db, mission, '외주 결과 도착', `${req.id} "${req.title}" 결과가 ${by}에게서 도착했습니다.${prNote} ${oneLineText(r.summary || r.document, 180)}`);
+          leadSay(db, mission, '협업 결과 도착', `${req.id} "${req.title}" 결과가 ${by}에게서 도착했습니다.${prNote} ${oneLineText(r.summary || r.document, 180)}`);
           updateMissionStatus(db, mission.id);
         }
-        rememberFact(db, { kind: 'result', missionId: req.missionId, text: `[외주 결과 · ${by}] ${req.title}: ${oneLineText(r.summary || r.document, 180)}`, source: 'outsourcing' });
-        sendTelegramReport(db.settings, `외주 결과 도착 ${req.id}`, `${req.title}\n${oneLineText(r.summary || r.document, 600)}${prNote}`, `outres:${req.id}`).catch(() => {});
+        rememberFact(db, { kind: 'result', missionId: req.missionId, text: `[협업 결과 · ${by}] ${req.title}: ${oneLineText(r.summary || r.document, 180)}`, source: 'outsourcing' });
+        sendTelegramReport(db.settings, `협업 결과 도착 ${req.id}`, `${req.title}\n${oneLineText(r.summary || r.document, 600)}${prNote}`, `outres:${req.id}`).catch(() => {});
         req.status = 'accepted';
         if (task && !r.prUrl && mission) maybeScheduleCodeBundle(db, mission, task);
       }
     }
   } catch (err) {
-    appendLog(db, '외주 창구', `${req.id} 결과 처리 오류: ${err.message}`, 'warning');
+    appendLog(db, '협업 창구', `${req.id} 결과 처리 오류: ${err.message}`, 'warning');
   }
   req.updatedAt = nowIso;
   req.history.push({ at: nowIso, event: req.status, by: 'system' });
@@ -307,14 +307,14 @@ export async function handleOutsourceSubmitted(id) {
 
 setOutsourcingHandlers({ onSubmitted: handleOutsourceSubmitted });
 
-/** 외주 작업자가 "대표님 손이 필요"하다고 알릴 때: 텔레그램 버튼으로 바로 처리·재개·넘기기 */
+/** 협업 작업자가 "대표님 손이 필요"하다고 알릴 때: 텔레그램 버튼으로 바로 처리·재개·넘기기 */
 export async function handleOutsourceNeedsCeo(id) {
   const db = loadDb();
   const req = findRequest(db, id);
   if (!req?.ceoAction) return;
   const mission = db.missions.find((m) => m.id === req.missionId);
   const a = req.ceoAction;
-  if (mission) leadSay(db, mission, '대표님 개입 필요', `외주 ${req.id} "${req.title}" — ${a.by || '외부 AI'}가 대표님 손이 필요하다고 알렸습니다: ${a.action}${a.detail ? ` (${oneLineText(a.detail, 200)})` : ''}. 처리하신 뒤 "재개"를 눌러 주세요.`);
+  if (mission) leadSay(db, mission, '대표님 개입 필요', `협업 ${req.id} "${req.title}" — ${a.by || '외부 AI'}가 대표님 손이 필요하다고 알렸습니다: ${a.action}${a.detail ? ` (${oneLineText(a.detail, 200)})` : ''}. 처리하신 뒤 "재개"를 눌러 주세요.`);
   saveDb(db);
   const tg = db.settings.telegram || {};
   if (tg.botToken && tg.chatId) {
@@ -336,7 +336,7 @@ export async function handleOutsourceNeedsCeo(id) {
           { text: 'Aside로 재개', callback_data: `out:as:${req.id}` }
         ],
         ...(['task', 'consult', 'research'].includes(req.kind) ? [[{ text: 'Gemini 앱으로 재개', callback_data: `out:gm:${req.id}` }]] : []),
-        [{ text: '❌ 이 외주 취소', callback_data: `out:cancel:${req.id}` }]
+        [{ text: '❌ 이 협업 취소', callback_data: `out:cancel:${req.id}` }]
       ]
     }).catch(() => {});
   }
@@ -393,7 +393,7 @@ export function updateOutsourceRouting(db, { routing, awayHours, officeHours, le
   db.settings.outsourcing = { ...db.settings.outsourcing, ...getOutsourcingSettings(db.settings) }; // 못 하는 일 배정 등 잘못된 값 정리
   shortenForeignLeases(db);
   const r = describeRouting(db.settings);
-  appendLog(db, '외주 창구', `외주 분담: ${describeRolesLine(db.settings)} (${r.why})`, 'info');
+  appendLog(db, '협업 창구', `협업 분담: ${describeRolesLine(db.settings)} (${r.why})`, 'info');
   return r;
 }
 
@@ -405,12 +405,12 @@ export async function handleOutsourceTelegramCommand(cmd, args = '') {
     const mode = /anti|agy|안티/i.test(a) ? 'antigravity' : /aside|어사이드|회사/i.test(a) ? 'aside' : /gemini|제미/i.test(a) ? 'gemini' : /auto|자동/i.test(a) ? 'auto' : '';
     if (!mode) {
       const r = describeRouting(db.settings);
-      return `<b>외주 분담</b> (${escapeTelegramHtml(r.why)})\n${escapeTelegramHtml(describeRolesLine(db.settings))}\n바꾸기: /route auto (우선순위대로) · /route aside · /route antigravity · /route gemini · /away 3 (3시간 PC 자리비움: Aside 건너뜀) · /office (해제)`;
+      return `<b>협업 분담</b> (${escapeTelegramHtml(r.why)})\n${escapeTelegramHtml(describeRolesLine(db.settings))}\n바꾸기: /route auto (우선순위대로) · /route aside · /route antigravity · /route gemini · /away 3 (3시간 PC 자리비움: Aside 건너뜀) · /office (해제)`;
     }
     updateOutsourceRouting(db, { routing: mode, awayHours: mode === 'auto' ? undefined : 0 });
     saveDb(db);
     await flushCloudBackup(db);
-    return `외주 분담을 바꿨습니다\n${escapeTelegramHtml(describeRolesLine(db.settings))}`;
+    return `협업 분담을 바꿨습니다\n${escapeTelegramHtml(describeRolesLine(db.settings))}`;
   }
   if (cmd === 'away') {
     const h = Number((a.match(/[\d.]+/) || ['3'])[0]) || 3;
@@ -437,10 +437,10 @@ export async function handleOutsourceTelegramCommand(cmd, args = '') {
       return `${id} → ${OUTSOURCE_WORKER_LABELS[resolveTarget(loadDb().settings, fresh)]}${fresh?.status === 'open' ? ' (대기열)' : ''}`;
     }
     const list = listRequests(db, { status: 'all' }).filter((r) => ['open', 'claimed', 'needs_ceo'].includes(r.status)).slice(0, 8);
-    if (!list.length) return '진행 중인 외주가 없습니다.';
+    if (!list.length) return '진행 중인 협업이 없습니다.';
     const rr = describeRouting(db.settings);
     return [
-      `<b>진행 중 외주</b> (${escapeTelegramHtml(describeRolesLine(db.settings))})`,
+      `<b>진행 중 협업</b> (${escapeTelegramHtml(describeRolesLine(db.settings))})`,
       ...list.map((r) => `• <code>${r.id}</code> ${escapeTelegramHtml(oneLineText(r.title, 40))} — ${r.status === 'needs_ceo' ? '🙋 대표님 필요' : r.status === 'claimed' ? `${escapeTelegramHtml(r.claimedBy)} 작업 중` : `대기 → ${OUTSOURCE_WORKER_LABELS[resolveTarget(db.settings, r)]}`}`),
       '',
       '대상 바꾸기: /out OUT-ID antigravity (또는 aside, gemini, auto)'
@@ -462,7 +462,7 @@ export async function handleOutsourceTelegramCallback(action, id) {
       ok: true,
       text:
         action === 'cancel'
-          ? `${id} 외주를 취소했습니다.`
+          ? `${id} 협업을 취소했습니다.`
           : `${id} 재개 → ${OUTSOURCE_WORKER_LABELS[resolveTarget(loadDb().settings, req)]}가 다음 실행 때 이어서 처리합니다.`
     };
   } catch (err) {
@@ -470,17 +470,17 @@ export async function handleOutsourceTelegramCallback(action, id) {
   }
 }
 
-/** 워치독: 잡고 사라진 요청 다시 열기, 저장소에 열린 외주 PR 자동 감지, 오래 방치된 요청 알림 */
+/** 워치독: 잡고 사라진 요청 다시 열기, 저장소에 열린 협업 PR 자동 감지, 오래 방치된 요청 알림 */
 export async function outsourcingWatch() {
   const db = loadDb();
   const released = releaseExpiredLeases(db);
-  if (released.length) appendLog(db, '외주 창구', `작업 시간이 지난 요청 다시 열기: ${released.join(', ')}`, 'info');
+  if (released.length) appendLog(db, '협업 창구', `작업 시간이 지난 요청 다시 열기: ${released.join(', ')}`, 'info');
   const now = Date.now();
   for (const r of listRequests(db, { status: 'open' })) {
     if (!r.reminded && now - Date.parse(r.updatedAt || r.createdAt) > 2 * 3600 * 1000) {
       r.reminded = true;
       const tgt = OUTSOURCE_WORKER_LABELS[resolveTarget(db.settings, r)];
-      sendTelegramReport(db.settings, `외주 대기 ${r.id}`, `"${r.title}"이(가) 2시간째 ${tgt}에서 처리되지 않았습니다. 다른 쪽으로 넘기려면: /out ${r.id} antigravity (또는 aside, gemini) · 이동 중이면 /away 3`, `outremind:${r.id}`).catch(() => {});
+      sendTelegramReport(db.settings, `협업 대기 ${r.id}`, `"${r.title}"이(가) 2시간째 ${tgt}에서 처리되지 않았습니다. 다른 쪽으로 넘기려면: /out ${r.id} antigravity (또는 aside, gemini) · 이동 중이면 /away 3`, `outremind:${r.id}`).catch(() => {});
     }
   }
   saveDb(db);
