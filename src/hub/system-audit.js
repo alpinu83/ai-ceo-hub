@@ -121,7 +121,7 @@ export function collectSystemAuditTelemetry(db, { windowHours = 48, now = Date.n
         taskId: t.id,
         assignee: agentsById[t.assigneeId]?.name || t.assigneeId,
         title: clip(t.title, 65),
-        detail: '로그인·스튜디오·GSC/GA4·코드 검수 성격 업무가 외부 봇에 배정됨'
+        detail: '로그인·스튜디오·GSC/GA4·코드 검수 성격 업무가 봇 팀원에 배정됨'
       });
     }
     if (vooyStat?.connectedRecently && t.assigneeId !== 'agent_vooy' && BOT_IDS.includes(t.assigneeId) && RECURRING_RE.test(txt) && !LOGIN_OR_CODE_RE.test(txt)) {

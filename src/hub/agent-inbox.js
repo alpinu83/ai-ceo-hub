@@ -232,7 +232,7 @@ export async function handleAgentInboxReply(c) {
       taskId: '',
       agentId: agent.id,
       title: body.approvalTitle || `${agent.name} CEO 결재 요청`,
-      category: estimatedCostKRW > 0 ? '예약 · 결제' : '외부 에이전트 승인 요청',
+      category: estimatedCostKRW > 0 ? '예약 · 결제' : '봇 팀원 승인 요청',
       riskLevel: estimatedCostKRW >= 100000 ? 'high' : 'medium',
       estimatedCostKRW,
       depositKRW: 0,
