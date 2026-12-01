@@ -104,16 +104,22 @@ function attachReviewDeliverablesToApproval(db, mission, reviewTasks = [], check
   const alreadyMade = (db.approvals || []).some((a) => a.kind === 'deliverable_review' && a.reportKey === reportKey);
   if (alreadyMade) return { approval: null, created: false };
 
-  const reviewTitles = reviewTasks.slice(0, 3).map((t) => t.title).join(', ');
-  const summaryLines = [
-    `별도 확인이 필요한 성과품·시안 ${reviewTasks.length}건이 완료되어 첨부합니다: ${reviewTitles}${reviewTasks.length > 3 ? ' 등' : ''}`
-  ];
-  if (checklistItems.length) {
-    summaryLines.push('');
-    summaryLines.push('대표님 확인·실행 체크리스트:');
-    for (const c of checklistItems.slice(0, 5)) summaryLines.push(`- [ ] ${c}`);
-    if (checklistItems.length > 5) summaryLines.push(`- … 외 ${checklistItems.length - 5}개 항목 (첨부 성과품 전문 확인)`);
+  // 결재 본문 = 팀장이 정제한 보고(실무 원문은 첨부에서 필요할 때만 펼침). 체크리스트는 별도 칸에 한 번만 표시되므로 본문에 다시 넣지 않음
+  const plain = (s, n) => String(s || '').replace(/^\s*>\s*(?:외주|협업)\s*결과[^\n]*\n+/, '').replace(/\s+/g, ' ').trim().slice(0, n);
+  const summaryLines = [`확인할 성과품 ${reviewTasks.length}건`];
+  for (const t of reviewTasks.slice(0, 4)) {
+    const brief = plain(t.review?.executiveSummary || t.leadBrief, 260) || plain(t.output, 200);
+    summaryLines.push(`• ${t.title}${brief ? ` — ${brief}` : ''}`);
   }
+  if (reviewTasks.length > 4) summaryLines.push(`• 외 ${reviewTasks.length - 4}건`);
+  if (checklistItems.length) summaryLines.push(`\n대표님 확인·실행 항목 ${checklistItems.length}개는 아래 체크리스트에 정리했습니다.`);
+  const leadBriefParts = reviewTasks
+    .map((t) => {
+      const rep = String(t.review?.refinedReport || '').trim();
+      return rep ? (reviewTasks.length > 1 ? `## ${t.title}\n\n${rep}` : rep) : '';
+    })
+    .filter(Boolean);
+  const leadBrief = leadBriefParts.join('\n\n').slice(0, 8000);
 
   const apr = {
     id: uid('apr'),
@@ -130,6 +136,7 @@ function attachReviewDeliverablesToApproval(db, mission, reviewTasks = [], check
     depositKRW: 0,
     checklist: checklistItems.slice(0, 12),
     summary: summaryLines.join('\n'),
+    ...(leadBrief ? { leadBrief } : {}),
     proposedAction: '승인(확인 완료)하시면 해당 시안·기획안과 체크리스트를 확정으로 기록하고 다음 단계를 진행합니다. 수정이 필요하면 메모를 남겨 주세요.',
     status: 'pending',
     ceoNote: '',
