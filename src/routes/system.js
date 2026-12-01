@@ -125,24 +125,31 @@ export function registerSystemRoutes(app) {
     if (ensureRoutines(db)) saveDb(db);
     const payload = { ...sanitizeStateForClient(db), aiHealth: getAiProviderHealth(), outsourcingRouting: describeRouting(db.settings) };
     // subscriptionUsage.updatedAt은 호출 시각마다 달라지므로 ETag 해시에서만 제외 (실제 상태·사용량·접속 변화는 즉시 반영)
-    // 대역폭 절약(12/1): 작업자 접속 시각(lastSeenAt)은 1분마다 바뀌어 ETag가 매번 달라졌고,
-    // 열린 화면마다 전체 상태(약 6MB)를 15초마다 다시 받아 Render 무료 대역폭을 소진했음.
-    // → 해시에서는 접속 시각 대신 '접속 중(5분 이내)' 여부만 봄. 실제 업무·결재·사용량 변화는 그대로 즉시 반영.
+    // 대역폭 절약(12/1): 화면은 15초마다 ETag로 '바뀐 게 있나'만 묻고, 바뀌었으면 전체 상태(약 6MB, gzip 약 1.5MB)를 다시 받음.
+    // 감시·접속·사용량 보고의 '시각 기록'(lastSeenAt·lastRunAt·updatedAt·at 등)만 바뀌어도 ETag가 달라져 1분마다 전체를 다시 받던 문제
+    // → 해시에서는 이런 시각 기록을 빼고 '접속 중(5분 이내)' 여부만 봄. 업무·결재·로그·사용량 수치 변화는 그대로 즉시 반영.
     const ONLINE_MS = 5 * 60 * 1000;
     const nowMs = Date.now();
     const isOn = (t) => nowMs - (Date.parse(t || '') || 0) < ONLINE_MS;
+    const TIME_KEYS = /^(lastSeenAt|lastRunAt|lastCheckAt|lastCheckedAt|lastTickAt|lastPollAt|updatedAt|at|sinceSnapshot|checkedAt)$/;
+    const dropTimes = (v, depth = 0) => {
+      if (Array.isArray(v)) return v.map((x) => dropTimes(x, depth + 1));
+      if (!v || typeof v !== 'object' || depth > 6) return v;
+      const o = {};
+      for (const [k, x] of Object.entries(v)) {
+        if (k === 'lastSeenAt') o.online = isOn(x);
+        else if (!TIME_KEYS.test(k)) o[k] = dropTimes(x, depth + 1);
+      }
+      return o;
+    };
     const hashInput = {
       ...payload,
-      agentConnections: Object.fromEntries(
-        Object.entries(payload.agentConnections || {}).map(([k, v]) => [k, { online: isOn(v?.lastSeenAt) }])
-      ),
-      subscriptionUsage: payload.subscriptionUsage
-        ? {
-            ...payload.subscriptionUsage,
-            updatedAt: '',
-            workers: (payload.subscriptionUsage.workers || []).map((w) => ({ ...w, lastSeenAt: isOn(w?.lastSeenAt) ? 'on' : 'off' }))
-          }
-        : payload.subscriptionUsage
+      settings: payload.settings ? { ...payload.settings, opsWatchdog: dropTimes(payload.settings.opsWatchdog) } : payload.settings,
+      agentConnections: dropTimes(payload.agentConnections),
+      subscriptionSnapshots: dropTimes(payload.subscriptionSnapshots),
+      subscriptionUsage: dropTimes(payload.subscriptionUsage),
+      aiHealth: dropTimes(payload.aiHealth),
+      leadState: dropTimes(payload.leadState)
     };
     const etag = `W/"${crypto.createHash('sha256').update(JSON.stringify(hashInput)).digest('hex').slice(0, 16)}"`;
     const inm = c.req.header('if-none-match') || '';
