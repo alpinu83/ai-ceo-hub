@@ -849,8 +849,9 @@ function Get-AgyCloudUsage {
   $st = Get-AgyAccessToken
   if (-not $st.Token) { $r.Reason = $st.Reason; return $r }
   $r | Add-Member -NotePropertyName How -NotePropertyValue $st.How -Force
-  $txt = $null
+  $texts = New-Object System.Collections.Generic.List[string]
   $last = ''
+  # prod first; the daily channel is tried too when prod has no Gemini buckets (the two channels can differ)
   foreach ($u in @('https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary', 'https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary')) {
     try {
       $req = [System.Net.HttpWebRequest]::Create($u)
@@ -867,9 +868,11 @@ function Get-AgyCloudUsage {
       try { $s.Write($b, 0, $b.Length) } finally { $s.Dispose() }
       $resp = $req.GetResponse()
       $rd = New-Object System.IO.StreamReader($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)
-      try { $txt = $rd.ReadToEnd() } finally { $rd.Dispose(); $resp.Close() }
+      $one = ''
+      try { $one = $rd.ReadToEnd() } finally { $rd.Dispose(); $resp.Close() }
+      $texts.Add($one)
       $LocalDiag.Add("$u -> 200")
-      break
+      if ($one -match '"gemini-(5h|weekly)"') { break }
     } catch [System.Net.WebException] {
       $code = 0
       if ($_.Exception.Response) { $code = [int]$_.Exception.Response.StatusCode }
@@ -882,7 +885,7 @@ function Get-AgyCloudUsage {
     }
   }
   $st.Token = ''
-  if (-not $txt) {
+  if ($texts.Count -eq 0) {
     if ($last -eq 'HTTP 401' -or $last -eq 'HTTP 403') {
       if (Test-Path $AgyAccessFile) { Remove-Item $AgyAccessFile -Force -ErrorAction SilentlyContinue }
       $r.Reason = "Cloud Code quota rejected the sign-in ($last, token: $($st.How)); it retries with a fresh token next time"
@@ -891,35 +894,45 @@ function Get-AgyCloudUsage {
     else { $r.Reason = "Cloud Code quota failed ($last)" }
     return $r
   }
-  try { Set-Content -Path $AgyRawFile -Value $txt -Encoding UTF8 } catch { }
-  $obj = $null
-  try { $obj = $txt | ConvertFrom-Json } catch { $r.Reason = 'Cloud Code quota answer is not JSON'; return $r }
-  $root = $obj
-  if ($obj.PSObject.Properties['response'] -and $obj.response) { $root = $obj.response }
-  $groups = @()
-  if ($root.PSObject.Properties['groups']) { $groups = @($root.groups) }
-  if ($groups.Count -eq 0) { $r.Reason = "Cloud Code quota has no groups (saved to $AgyRawFile)"; return $r }
-  # Canonical bucket ids: gemini-5h / gemini-weekly (Gemini models), 3p-5h / 3p-weekly (Claude / GPT models)
+  try { Set-Content -Path $AgyRawFile -Value ($texts -join "`n") -Encoding UTF8 } catch { }
+  # Canonical bucket ids: gemini-5h / gemini-weekly (Gemini models), 3p-5h / 3p-weekly (Claude / GPT models). First answer wins per id.
   $byId = @{}
-  foreach ($g in $groups) {
-    foreach ($bk in @($g.buckets)) {
-      if (-not $bk) { continue }
-      $id = [string]$bk.bucketId
-      $fr = $bk.PSObject.Properties['remainingFraction']
-      if ($id -and $fr -and ($null -ne $fr.Value)) { $byId[$id] = $bk }
+  foreach ($txt in $texts) {
+    $obj = $null
+    try { $obj = $txt | ConvertFrom-Json } catch { continue }
+    $root = $obj
+    if ($obj.PSObject.Properties['response'] -and $obj.response) { $root = $obj.response }
+    if (-not $root.PSObject.Properties['groups']) { continue }
+    foreach ($g in @($root.groups)) {
+      foreach ($bk in @($g.buckets)) {
+        if (-not $bk) { continue }
+        $id = [string]$bk.bucketId
+        $fr = $bk.PSObject.Properties['remainingFraction']
+        if ($id -and $fr -and ($null -ne $fr.Value) -and (-not $byId.ContainsKey($id))) { $byId[$id] = $bk }
+      }
     }
   }
+  if ($byId.Count -eq 0) { $r.Reason = "Cloud Code quota has no buckets (saved to $AgyRawFile)"; return $r }
+  # AGY usage = Gemini model limits when Google reports them; otherwise the Claude/GPT model limits it does report
+  $sets = @(
+    @(@('gemini-5h', '5h', (K '5\uc2dc\uac04')), @('gemini-weekly', 'weekly', (K '\uc8fc\uac04'))),
+    @(@('3p-5h', '5h', ('Claude/GPT ' + (K '5\uc2dc\uac04'))), @('3p-weekly', 'weekly', ('Claude/GPT ' + (K '\uc8fc\uac04'))))
+  )
   $wins = New-Object System.Collections.Generic.List[object]
-  foreach ($pair in @(@('gemini-5h', '5h', (K '5\uc2dc\uac04')), @('gemini-weekly', 'weekly', (K '\uc8fc\uac04')))) {
-    if ($byId.ContainsKey($pair[0])) {
-      $bk = $byId[$pair[0]]
-      $wins.Add((New-UsageWindow -Key $pair[1] -Label $pair[2] -UsedPercent (100 - ([double]$bk.remainingFraction * 100)) -ResetAt ([string]$bk.resetTime)))
+  $used = ''
+  foreach ($set in $sets) {
+    foreach ($pair in $set) {
+      if ($byId.ContainsKey($pair[0])) {
+        $bk = $byId[$pair[0]]
+        $wins.Add((New-UsageWindow -Key $pair[1] -Label $pair[2] -UsedPercent (100 - ([double]$bk.remainingFraction * 100)) -ResetAt ([string]$bk.resetTime)))
+      }
     }
+    if ($wins.Count -gt 0) { $used = $set[0][0]; break }
   }
   $ex = @()
-  foreach ($id in @('3p-5h', '3p-weekly')) { if ($byId.ContainsKey($id)) { $ex += ("$id used=" + [int][Math]::Round(100 - ([double]$byId[$id].remainingFraction * 100)) + '%') } }
+  foreach ($id in @($byId.Keys | Sort-Object)) { $ex += ("$id used=" + [int][Math]::Round(100 - ([double]$byId[$id].remainingFraction * 100)) + '%') }
   $r.Extra = ($ex -join ', ')
-  if ($wins.Count -eq 0) { $r.Reason = 'Cloud Code quota has no Gemini 5h/weekly bucket (ids: ' + (($byId.Keys | Select-Object -First 8) -join ',') + ')'; return $r }
+  if ($wins.Count -eq 0) { $r.Reason = 'Cloud Code quota has no 5h/weekly bucket (ids: ' + (($byId.Keys | Select-Object -First 8) -join ',') + ')'; return $r }
   $r.Ok = $true
   $r.Windows = $wins.ToArray()
   return $r
@@ -1000,7 +1013,8 @@ if ($Diagnose) {
   $a2 = Get-AgyCloudUsage
   foreach ($d in $LocalDiag) { Write-Host ('try: ' + $d) }
   if ($a2.How) { Write-Host ('token: ' + $a2.How) }
-  if ($a2.Ok) { Write-Host ('OK ' + (Format-Windows $a2.Windows) + $(if ($a2.Extra) { ' | Claude/GPT: ' + $a2.Extra } else { '' })) } else { Write-Host ('FAIL ' + $a2.Reason) }
+  if ($a2.Extra) { Write-Host ('buckets: ' + $a2.Extra) }
+  if ($a2.Ok) { Write-Host ('OK ' + (Format-Windows $a2.Windows)) } else { Write-Host ('FAIL ' + $a2.Reason) }
   exit 0
 }
 
