@@ -13,6 +13,7 @@
  */
 import { loadDb, saveDb, appendLog } from './store.js';
 import { buildCompanyContext } from './lead-engine.js';
+import { agyUsageLimited } from './subscription-usage.js';
 
 export const OUTSOURCE_WORKER_LABELS = {
   antigravity: 'AGY',
@@ -402,6 +403,8 @@ export function findRequest(db, id) {
 
 export function listRequests(db, { status = 'active', worker = '', effort = '' } = {}) {
   const list = ensureList(db);
+  // AGY 사용량 한도 중에는 AGY 감시기에 새 일을 내주지 않음 (잡고 못 끝내는 반복 방지, 한도 풀리면 그대로 이어감)
+  if (worker === 'antigravity' && agyUsageLimited(db)) return [];
   const now = new Date();
   return list.filter((r) => {
     if (status === 'active' && !['open', 'claimed'].includes(r.status)) return false;
@@ -448,6 +451,7 @@ export function claimRequest(id, worker = 'any') {
   if (req.status === 'claimed' && req.claimedBy && req.claimedBy !== worker && Date.parse(req.leaseUntil || 0) > now) {
     throw new Error(`${req.claimedBy}가 작업 중입니다 (${req.leaseUntil}까지). 대표님이 대상을 바꾸면 바로 넘어옵니다.`);
   }
+  if (worker === 'antigravity' && agyUsageLimited(db)) throw new Error('AGY 사용량 한도 상태라 지금은 가져갈 수 없습니다. 한도가 풀리면 다시 가져가세요.');
   const leaseMin = getOutsourcingSettings(db.settings).leaseMinutes;
   const sameWorker = req.status === 'claimed' && req.claimedBy === worker;
   req.status = 'claimed';

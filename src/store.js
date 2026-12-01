@@ -643,6 +643,15 @@ let gistBackoffStep = 0;
 let activeGistId = '';
 let cachedBackupKey = null;
 let cloudBackupState = { enabled: false, restored: false, encrypted: true, purgedLegacyCount: 0, gistId: '', lastSyncAt: null, error: '' };
+// 배포 겹침 보호: Render는 새 서버가 뜬 뒤에 옛 서버를 끄므로, 새 서버가 복원한 백업 이후에
+// 옛 서버가 종료 직전에 올린 최신 백업이 있으면 부팅 직후 몇 분 안에 다시 받아 반영한다.
+// 그동안 새 서버는 백업을 덮어쓰지 않는다 (옛 서버의 마지막 저장을 지우지 않게).
+const BOOT_RECONCILE_MS = 5 * 60 * 1000;
+const BOOT_RECONCILE_CHECKS_SEC = [20, 40, 60, 90, 120, 180, 240, 290];
+let restoredGistVersion = '';
+let bootHoldUntil = 0;
+const ownGistVersions = new Set();
+const staleDbObjects = new WeakSet();
 const GIST_ENC_FILENAME = 'ceo-office-db.enc.json';
 const LEGACY_GIST_FILENAME = 'ceo-office-db.json';
 const GIST_DESCRIPTION = 'CEO Office (ai-ceo-hub) Encrypted Cloud Backup';
@@ -786,6 +795,7 @@ export async function initCloudPersistence() {
             if (dec && dec.settings && Array.isArray(dec.agents)) {
               restoredDb = dec;
               activeGistId = encGist.id;
+              restoredGistVersion = String(fullGist?.history?.[0]?.version || '');
             }
           } catch {
             // corrupted or rotated key
@@ -896,6 +906,7 @@ export async function initCloudPersistence() {
       if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
       fs.writeFileSync(DB_PATH, JSON.stringify(restoredDb, null, 2), 'utf8');
     dbCache = null; // re-read and migrate the restored copy on next load
+      if (!migratedFromPlaintext && restoredGistVersion) bootHoldUntil = Date.now() + BOOT_RECONCILE_MS;
       if (tokenRotated && activeGistId) {
         await patchGistContent(JSON.stringify(restoredDb, null, 2));
       }
@@ -956,8 +967,12 @@ function sha256Hex(str) {
   return crypto.createHash('sha256').update(String(str || '')).digest('hex');
 }
 
-async function patchGistContent(plainSerialized) {
+async function patchGistContent(plainSerialized, { bypassBootHold = false } = {}) {
   if (!isGistTokenSet() || !activeGistId) return false;
+  if (!bypassBootHold && Date.now() < bootHoldUntil) {
+    scheduleGistBackup(plainSerialized, bootHoldUntil - Date.now() + 500);
+    return false;
+  }
   const hash = sha256Hex(plainSerialized);
   if (hash === lastGistSyncedHash) {
     if (pendingGistSerialized && sha256Hex(pendingGistSerialized) === hash) pendingGistSerialized = null;
@@ -986,6 +1001,11 @@ async function patchGistContent(plainSerialized) {
       })
     });
     if (res.ok) {
+      try {
+        const body = await res.json();
+        const v = String(body?.history?.[0]?.version || '');
+        if (v) ownGistVersions.add(v);
+      } catch {}
       lastGistSyncedHash = hash;
       gistBackoffStep = 0;
       gistBlockedUntil = 0;
@@ -1072,6 +1092,7 @@ export async function restoreBackupRevision(version, { dryRun = false } = {}) {
 
 export async function flushCloudBackup(db, { force = false } = {}) {
   if (!isGistTokenSet() || !activeGistId) return false;
+  if (db && typeof db === 'object' && staleDbObjects.has(db)) return false;
   const serialized = JSON.stringify(db || loadDb());
   if (sha256Hex(serialized) === lastGistSyncedHash) return true;
   const now = Date.now();
@@ -1098,6 +1119,11 @@ export function allowDataWipeOnce() {
   allowWipeOnce = true;
 }
 export function saveDb(db) {
+  // 배포 겹침 보호로 최신 백업을 다시 받은 뒤, 그 전에 읽어 둔 옛 데이터로 덮어쓰는 저장은 막음
+  if (db && typeof db === 'object' && staleDbObjects.has(db)) {
+    console.warn('[배포 겹침 보호] 최신 백업 반영 전 데이터로 저장하려는 시도를 건너뜀');
+    return;
+  }
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
   }
@@ -1125,7 +1151,51 @@ export async function flushPendingBackupNow() {
   const snap = pendingGistSerialized || (dbCache ? JSON.stringify(dbCache) : null);
   pendingGistSerialized = null;
   if (!snap || sha256Hex(snap) === lastGistSyncedHash) return true;
-  return patchGistContent(snap);
+  return patchGistContent(snap, { bypassBootHold: true });
+}
+
+/** 부팅 직후: 옛 서버가 종료 직전에 올린 더 최신 백업이 있으면 받아서 반영 (배포 겹침 데이터 유실 방지) */
+export function startBootBackupReconcile() {
+  if (!isGistTokenSet() || !activeGistId || !restoredGistVersion || !bootHoldUntil) return false;
+  for (const sec of BOOT_RECONCILE_CHECKS_SEC) {
+    const t = setTimeout(() => {
+      reconcileBootBackupOnce().catch((err) => console.warn('boot backup reconcile failed:', err.message));
+    }, sec * 1000);
+    t.unref?.();
+  }
+  return true;
+}
+
+export async function reconcileBootBackupOnce() {
+  if (!isGistTokenSet() || !activeGistId || !restoredGistVersion) return false;
+  if (Date.now() > bootHoldUntil) return false;
+  const headers = getGistHeaders();
+  const listRes = await fetch(`https://api.github.com/gists/${encodeURIComponent(activeGistId)}/commits?per_page=1`, { headers });
+  if (!listRes.ok) return false;
+  const list = await listRes.json();
+  const latest = String((Array.isArray(list) && list[0]?.version) || '');
+  if (!latest || latest === restoredGistVersion || ownGistVersions.has(latest)) return false;
+  const res = await fetch(`https://api.github.com/gists/${encodeURIComponent(activeGistId)}`, { headers });
+  if (!res.ok) return false;
+  const gist = await res.json();
+  const version = String(gist?.history?.[0]?.version || latest);
+  const raw = await readGistFileContent(gist?.files?.[GIST_ENC_FILENAME], headers);
+  const data = raw ? decryptBackupPayload(raw) : null;
+  if (!data || !data.settings || !Array.isArray(data.agents) || !Array.isArray(data.missions)) return false;
+  if (dbCache) staleDbObjects.add(dbCache);
+  // 반영 전에 예약돼 있던(옛 데이터 기준) 백업 업로드는 버림
+  if (gistSyncTimer) {
+    clearTimeout(gistSyncTimer);
+    gistSyncTimer = null;
+  }
+  pendingGistSerialized = null;
+  fs.writeFileSync(DB_PATH, JSON.stringify(data), 'utf8');
+  dbCache = null;
+  restoredGistVersion = version;
+  lastGistSyncedHash = '';
+  cloudBackupState.reconciledAt = new Date().toISOString();
+  console.log(`🔁 배포 겹침 보호: 옛 서버의 마지막 백업(${version.slice(0, 7)})을 다시 반영했습니다.`);
+  return true;
 }
 
 export function recordAgentHeartbeat(db, agentId, action = 'ping') {

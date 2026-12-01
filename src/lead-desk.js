@@ -8,6 +8,7 @@
 //  - 새 업무 분해·회의실 답변처럼 바로 답해야 하는 것은 Gemini API가 그대로 처리
 //  - 서버는 기다리지 않음: 업무함에 올리고 "대기"로 돌려준 뒤, 결과가 제출되면 원래 일을 다시 이어서 처리
 import { appendLog, loadDb, saveDb, uid } from './store.js';
+import { agyUsageLimited } from './subscription-usage.js';
 
 export const LEAD_WORKERS = {
   agy_lead: 'AGY 팀장 (Hydrogen)',
@@ -52,6 +53,11 @@ export function leadWorkerOnline(db, worker) {
   const at = leadWorkerSeenAt(db, worker);
   return Boolean(at) && Date.now() - Date.parse(at) < LEAD_ONLINE_MS;
 }
+
+/** AGY 팀장이 지금 판단을 맡을 수 있는지: 감시기 접속 중 + 사용량 한도 아님 */
+export function agyLeadAvailable(db) {
+  return leadWorkerOnline(db, 'agy_lead') && !agyUsageLimited(db);
+}
 export function touchLeadWorker(db, worker, action = 'poll') {
   if (!LEAD_WORKERS[worker]) return;
   if (!db.agentConnections || typeof db.agentConnections !== 'object') db.agentConnections = {};
@@ -60,12 +66,13 @@ export function touchLeadWorker(db, worker, action = 'poll') {
 
 /** 지금 팀장 근무 상태 (화면·텔레그램 표시용) */
 export function leadDeskStatus(db) {
-  const agy = leadWorkerOnline(db, 'agy_lead');
+  const agy = agyLeadAvailable(db);
   const list = jobs(db);
   return {
     enabled: getLeadDeskSettings(db.settings).enabled,
     onDuty: agy ? 'agy_lead' : 'gemini_app',
-    onDutyLabel: agy ? '주간 팀장: AGY (Hydrogen)' : '당직 팀장: Gemini 앱',
+    onDutyLabel: agy ? '주간 팀장: AGY (Hydrogen)' : agyUsageLimited(db) ? '팀장: Gemini API (AGY 사용량 한도)' : '당직 팀장: Gemini 앱',
+    agyLimited: agyUsageLimited(db),
     agyLastSeenAt: leadWorkerSeenAt(db, 'agy_lead'),
     geminiAppLastSeenAt: leadWorkerSeenAt(db, 'gemini_app'),
     open: list.filter((j) => ['open', 'claimed'].includes(j.status)).length,
@@ -76,7 +83,7 @@ export function leadDeskStatus(db) {
 /** 회의실·보고 발신자 표기용: 팀장 업무함 가동 중이면 현재 근무 팀장(주간 AGY / 당직 Gemini 앱) 프로필 반환 */
 export function leadSpeakerProfile(db) {
   if (!getLeadDeskSettings(db?.settings).enabled) return null;
-  const agy = leadWorkerOnline(db, 'agy_lead');
+  const agy = agyLeadAvailable(db);
   return agy
     ? { id: 'agent_gemini_neon', name: '총괄 팀장 (AGY · Hydrogen)', roleTitle: '주간 총괄 팀장 · AGY (Hydrogen)', shortCode: 'AG', accent: '#0E6245', onDuty: 'agy_lead' }
     : { id: 'agent_gemini_neon', name: '총괄 팀장 (Gemini 앱 당직)', roleTitle: '당직 총괄 팀장 · Gemini 앱', shortCode: '팀장', accent: '#2563EB', onDuty: 'gemini_app' };
@@ -85,7 +92,7 @@ export function leadSpeakerProfile(db) {
 /** 주간 AGY 팀장 또는 야간 Gemini 앱 당직이 실제 연결돼 있는지 (API 전멸 시 팀장 업무함 진행 가능 여부) */
 export function hasLeadDeskWorker(db = loadDb()) {
   if (!getLeadDeskSettings(db?.settings).enabled) return false;
-  return Boolean(leadWorkerOnline(db, 'agy_lead') || leadWorkerSeenAt(db, 'gemini_app'));
+  return Boolean(agyLeadAvailable(db) || leadWorkerSeenAt(db, 'gemini_app'));
 }
 
 // ---------- zod 스키마 → 답안 형식 안내 ----------
@@ -154,7 +161,7 @@ function prune(db) {
 /** 잡혔는데 시간 안에 못 낸 일은 다시 열고, 근무 상태에 맞게 담당을 다시 정함 */
 export function refreshLeadJobs(db) {
   const now = Date.now();
-  const agy = leadWorkerOnline(db, 'agy_lead');
+  const agy = agyLeadAvailable(db);
   let changed = false;
   for (const j of jobs(db)) {
     if (j.status === 'claimed' && j.leaseUntil && Date.parse(j.leaseUntil) < now) {
@@ -215,7 +222,7 @@ export function askLeadDesk({ key, purpose, system, prompt, schema, refs = {}, h
   }
   if (job && ['expired', 'invalid', 'used', 'failed'].includes(job.status)) return null;
   if (job) throw new LeadPendingError(job);
-  const agyOn = leadWorkerOnline(db, 'agy_lead');
+  const agyOn = agyLeadAvailable(db);
   // 주간 AGY 감시기가 오프라인이고 실제로 호출 가능한(쿨다운 아님) API가 있으면, 60분 주기 당직 Gemini 앱을 기다리지 않고 즉시 API로 판단 (Gemini 앱은 API가 모두 막혔을 때 비상 당직으로 활용)
   if (!agyOn && hasApiFallback) return null;
   const nowIso = new Date().toISOString();
@@ -267,6 +274,8 @@ export function summarizeLeadJob(j) {
 /** 이 작업자가 지금 처리할 일: AGY 팀장은 모든 대기 일, Gemini 앱은 당직 몫만 */
 export function listLeadJobs(db, worker = '') {
   refreshLeadJobs(db);
+  // AGY가 사용량 한도면 감시기가 접속해 있어도 일을 내주지 않음 (잡고 못 끝내는 반복 방지)
+  if (worker === 'agy_lead' && agyUsageLimited(db)) return [];
   return jobs(db).filter((j) => j.status === 'open' && (!worker || worker === 'agy_lead' || j.worker === worker));
 }
 
@@ -308,6 +317,11 @@ export function claimLeadJob(id, worker) {
   }
   if (!['open', 'claimed'].includes(j.status)) {
     const e = new Error(`이미 끝난 요청입니다 (${j.status}).`);
+    e.status = 409;
+    throw e;
+  }
+  if (worker === 'agy_lead' && agyUsageLimited(db)) {
+    const e = new Error('AGY 사용량 한도 상태라 팀장 판단을 맡기지 않습니다 (API 팀장이 처리).');
     e.status = 409;
     throw e;
   }
