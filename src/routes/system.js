@@ -125,9 +125,25 @@ export function registerSystemRoutes(app) {
     if (ensureRoutines(db)) saveDb(db);
     const payload = { ...sanitizeStateForClient(db), aiHealth: getAiProviderHealth(), outsourcingRouting: describeRouting(db.settings) };
     // subscriptionUsage.updatedAt은 호출 시각마다 달라지므로 ETag 해시에서만 제외 (실제 상태·사용량·접속 변화는 즉시 반영)
-    const hashInput = payload.subscriptionUsage
-      ? { ...payload, subscriptionUsage: { ...payload.subscriptionUsage, updatedAt: '' } }
-      : payload;
+    // 대역폭 절약(12/1): 작업자 접속 시각(lastSeenAt)은 1분마다 바뀌어 ETag가 매번 달라졌고,
+    // 열린 화면마다 전체 상태(약 6MB)를 15초마다 다시 받아 Render 무료 대역폭을 소진했음.
+    // → 해시에서는 접속 시각 대신 '접속 중(5분 이내)' 여부만 봄. 실제 업무·결재·사용량 변화는 그대로 즉시 반영.
+    const ONLINE_MS = 5 * 60 * 1000;
+    const nowMs = Date.now();
+    const isOn = (t) => nowMs - (Date.parse(t || '') || 0) < ONLINE_MS;
+    const hashInput = {
+      ...payload,
+      agentConnections: Object.fromEntries(
+        Object.entries(payload.agentConnections || {}).map(([k, v]) => [k, { online: isOn(v?.lastSeenAt) }])
+      ),
+      subscriptionUsage: payload.subscriptionUsage
+        ? {
+            ...payload.subscriptionUsage,
+            updatedAt: '',
+            workers: (payload.subscriptionUsage.workers || []).map((w) => ({ ...w, lastSeenAt: isOn(w?.lastSeenAt) ? 'on' : 'off' }))
+          }
+        : payload.subscriptionUsage
+    };
     const etag = `W/"${crypto.createHash('sha256').update(JSON.stringify(hashInput)).digest('hex').slice(0, 16)}"`;
     const inm = c.req.header('if-none-match') || '';
     const norm = (s) => String(s || '').trim().replace(/^W\//i, '');
