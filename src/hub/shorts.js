@@ -209,7 +209,8 @@ export function buildScriptFormat(format = SHORTS_FORMATS[0], viewProfile = DEFA
   '```json',
   `{"title":"영상 제목(질문형 권장, 25자 이내, #Shorts 제외)","format":"${format.id}","title_lines":["화면 위 제목 1줄(15자 이내)","2줄(15자 이내)"],"scenes":[{"text":"내레이션 한두 문장","subs":["한 화면에 보일 자막\\n두 번째 줄","다음 화면 자막"],"keywords":"seoul apartment, apartment complex","card":{"big":"핵심 숫자·말(8자 이내)","small":"보조 설명(14자 이내, 생략 가능)"}},{"text":"구국열사의 시각으로 보면, ~","view":true,"keywords":"seoul night, city lights"}],"view":"구국열사의 시각 한 줄(위 view 장면 text와 같게)","sources":["확인한 언론사 기사 URL"],"hashtags":["#정치","#뉴스"]}`,
   '```',
-  `[형식] 이번 영상 형식은 "${format.name}"입니다(팀장 지정, format 값 "${format.id}" 그대로). 장면 7~8개, 대사(text) 합계 280~340자(약 50초).`,
+  `[형식] 이번 영상 형식은 "${format.name}"입니다(팀장 지정, format 값 "${format.id}" 그대로). 장면 5~6개, 대사(text) 합계 150~220자(약 30초). 길면 끝까지 보지 않고 넘깁니다(12/1 실측: 52초 영상은 40~55%가 바로 넘김).`,
+  '[30초 전략] ① 첫 장면에 반드시 card(질문·숫자)를 넣어 첫 화면부터 궁금하게(예: "91/110", "같은 날", "누구 말?") ② 마지막 장면 문장이 첫 장면 문장으로 자연스럽게 이어지게(반복 재생 유도). 예: 마지막 "판사들이 내놓은 답은?" → 첫 장면 "110명 중 91명이 답했습니다." ③ 장면 하나에 사실 하나.',
   `- 구성: ${format.guide}`,
   `[구국열사의 시각] 영상마다 대표님 관점 한 줄을 반드시 넣으세요. 마지막 질문 장면 바로 앞 장면 하나에 "view": true를 표시하고, text는 "구국열사의 시각으로 보면,"처럼 의견임이 드러나게 40~70자로. 같은 문장을 JSON 최상위 "view"에도 넣으세요.`,
   `- 대표님 관점: ${viewProfile}`,
@@ -223,7 +224,9 @@ export function buildScriptFormat(format = SHORTS_FORMATS[0], viewProfile = DEFA
   '[자막 subs] subs를 이어 붙이면 text와 같은 글자여야 함(띄어쓰기·따옴표 제외). 항목 하나 = 한 화면 자막, 최대 2줄(\\n), 한 줄 13자 이내.',
   '- 숫자와 단위(20조 8천억원), 이름과 직함, 꾸밈말과 꾸밈받는 말은 끊지 말 것. "했습니다."처럼 서술어만 한 화면에 따로 남기지 말 것.',
   '[카드 card] 핵심 숫자·질문을 화면 가운데 크게(장면의 절반 정도에만). big 8자 이내. 예: "152명 서명", "왜 다음 날?", "재원은?"',
-  '[배경 keywords] 영어 검색어 2개를 쉼표로(앞=구체적, 뒤=대체). 잘 나오는 예: seoul apartment, apartment complex, seoul night, seoul traffic, seoul skyline, han river, courthouse, gavel, wall clock, house keys, coins, crowd.',
+  '[배경 keywords] 영어 검색어 2개를 쉼표로(앞=구체적, 뒤=대체). 잘 나오는 예: korean flag, gwanghwamun, seoul city hall, namsan tower, seoul aerial, seoul night, seoul traffic, seoul apartment, apartment complex, han river, courthouse, gavel, hourglass, calendar, coins, crowd.',
+  '- 실존 인물 이름·직함을 card나 자막에 보여주는 장면에는 사람이 나오지 않는 건물·풍경 검색어(courthouse, gwanghwamun, korean flag 등)를 쓸 것. 사람 얼굴 배경 + 정치인 이름 = 그 사람으로 오해됨.',
+  '- wall clock·clock(만화 숫자 타일), piggy bank(외국 지폐)처럼 엉뚱하게 나온 검색어는 피할 것.',
   '- 실존 인물 이름·정당명 금지. parliament(외국 의사당), justice scale·documents·law books(엉뚱한 영상)처럼 안 맞는 단어 금지.',
   '[사실] 사실 문장은 sources 기사로 확인한 내용만. 예고 기사로 과거형 단정 금지. sources는 언론사 원문 URL만(유튜브 링크 금지).'
   ].join('\n');
@@ -232,8 +235,79 @@ export function buildScriptFormat(format = SHORTS_FORMATS[0], viewProfile = DEFA
 /** 기본 형식(오늘의 쟁점) 대본 규칙. 형식을 지정할 때는 buildScriptFormat 사용 */
 export const SCRIPT_FORMAT = buildScriptFormat(SHORTS_FORMATS[0], DEFAULT_CEO_VIEW);
 
+
+// ── 쇼츠 자동 운영: 대표님이 단계마다 누르지 않아도 후보 선택 → 대본 → 제작·비공개 업로드까지. 공개만 대표님이 ──
+const UPLOAD_LIMIT_RETRY_MS = 3 * 3600000;
+/** 유튜브 채널 일일 업로드 한도(uploadLimitExceeded) 오류인지 */
+export function isUploadLimitError(err = '') {
+  return /uploadLimitExceeded|exceeded the number of videos/i.test(String(err || ''));
+}
+const kstShortTime = (iso) => new Date(iso).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+
+/** 자동 운영 설정(settings.shorts.autopilot). 기본 켜짐: 수집마다 2편, 하루 최대 5편, 점검 통과 대본은 결재 없이 제작, 관문 자동 통과 */
+export function shortsAutopilot(db) {
+  const a = db?.settings?.shorts?.autopilot || {};
+  const n = (v, d, lo, hi) => (Number.isInteger(v) && v >= lo && v <= hi ? v : d);
+  return { enabled: a.enabled !== false, perBatch: n(a.perBatch, 2, 0, 5), dailyMax: n(a.dailyMax, 5, 0, 10), autoApproveScript: a.autoApproveScript !== false, autoGate: a.autoGate !== false };
+}
+
+/** 자동 운영 중인 쇼츠 프로젝트인지 (관문 결재 자동 통과용) */
+export function isShortsAutopilotMission(db, mission) {
+  const ap = shortsAutopilot(db);
+  if (!ap.enabled || !ap.autoGate || !mission) return false;
+  return findShortsMission(db)?.id === mission.id;
+}
+
+/** 정기 수집(아침·저녁) 직후 팀장이 관심도 상위 후보를 골라 대본 작업을 만듦 (최근 3일 고른 이슈와 비슷하면 건너뜀) */
+export function autoPickCandidates(db, now = Date.now()) {
+  const ap = shortsAutopilot(db);
+  if (!ap.enabled || !ap.perBatch || !findShortsMission(db)) return [];
+  const sh = ensureShorts(db);
+  const pickedWithin = (ms) => sh.candidates.filter((c) => c.status === 'picked' && now - (Date.parse(c.pickedAt || '') || 0) < ms);
+  const room = Math.min(ap.perBatch, Math.max(0, ap.dailyMax - pickedWithin(24 * 3600000).length));
+  const recentKeys = pickedWithin(3 * 24 * 3600000).map((c) => normTitle(c.title).slice(0, 12));
+  const out = [];
+  for (const c of sh.candidates.filter((x) => x.status === 'new').sort((a, b) => rankScore(b) - rankScore(a))) {
+    if (out.length >= room) break;
+    const key = normTitle(c.title).slice(0, 12);
+    if (recentKeys.includes(key)) continue;
+    const res = pickCandidate(db, c.id, { auto: true });
+    if (res.ok) {
+      out.push(res);
+      recentKeys.push(key);
+    }
+  }
+  return out;
+}
+
+/** 결재 없이 진행하는 자동 운영 대본이 제작으로 넘어가도 되는지 (안 되면 결재로 돌림) */
+export function shortsAutoApproveCheck(task) {
+  if (task?.shorts?.kind === 'weekly') return { ok: false, reason: '주간 정리 긴 영상은 대표님 확인' };
+  const s = parseShortsScript(task?.output || '');
+  if (!s) return { ok: false, reason: '대본에서 제작용 JSON 블록을 읽지 못함' };
+  const blocking = (s.lint || []).filter((x) => /출처 기사 URL 없음|30초를 넘김|자격을 가진 사람인 척/.test(x));
+  return blocking.length ? { ok: false, reason: blocking.join(' / ') } : { ok: true };
+}
+
+/** 자동 선택 알림 */
+export async function notifyAutoPicks(db, picks = []) {
+  const tg = db.settings?.telegram || {};
+  if (!tg.botToken || !tg.chatId || !picks.length) return { ok: false };
+  const lines = [
+    `<b>쇼츠 자동 운영: 이슈 ${picks.length}건을 팀장이 골랐습니다</b>`,
+    ...picks.map((p, i) => `${i + 1}. ${p.candidate.critique ? '🎯 ' : ''}${esc(clip(p.candidate.title, 70))}`),
+    '대본 점검을 통과하면 결재 없이 비공개로 올라갑니다. 공개는 스튜디오에서 확인 후 해 주세요.'
+  ];
+  try {
+    await sendTelegramText(tg.botToken, tg.chatId, lines.join('\n'));
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}
+
 /** 대표님이 후보를 고르면 대본 작업을 만들어 바로 실행 (결재 필요) */
-export function pickCandidate(db, candId) {
+export function pickCandidate(db, candId, opts = {}) {
   const sh = ensureShorts(db);
   const cand = sh.candidates.find((c) => c.id === candId);
   if (!cand) return { ok: false, error: '후보를 찾을 수 없습니다.' };
@@ -259,7 +333,7 @@ export function pickCandidate(db, candId) {
     phase: Number(mission.phase) || 1,
     title: `쇼츠 대본: ${clip(cand.title, 60)}`,
     description: [
-      `대표님이 고른 이슈로 구국열사 채널 쇼츠 대본(약 50초)을 쓰세요. 시각: 대표님 성향(국민의힘 지지·우파)에 맞춰 여당(민주당)·정부에 비판적인 분석형 해설. 단 억지가 아니라 기사 사실과 본인 발언의 모순으로 논리적으로.`,
+      `${opts.auto ? '팀장이 관심도 순으로 고른' : '대표님이 고른'} 이슈로 구국열사 채널 쇼츠 대본(약 30초)을 쓰세요. 시각: 대표님 성향(국민의힘 지지·우파)에 맞춰 여당(민주당)·정부에 비판적인 분석형 해설. 단 억지가 아니라 기사 사실과 본인 발언의 모순으로 논리적으로.`,
       `이슈: ${cand.title}${cand.signal?.youtubeViews ? ` (유튜브 화제도: 관련 영상 조회 ${fmtViews(cand.signal.youtubeViews)})` : ''}${cand.summary ? `\n요약: ${cand.summary}` : ''}`,
       '※ 다른 유튜브 채널 영상의 화면·음성·자막·대사·구성은 절대 가져오지 마세요(저작권 신고 = 채널 경고). 화제도 참고만 하고, 사실은 아래 언론 기사로만 확인해 직접 쓰세요.',
       srcLines.length ? `참고 출처:\n${srcLines.join('\n')}` : '참고 출처: 없음 → 확인 가능한 기사만 쓰고 sources에 URL을 넣을 것',
@@ -269,10 +343,12 @@ export function pickCandidate(db, candId) {
     ].filter((line) => line !== undefined).join('\n'),
     assigneeId: writer.id,
     status: writer.connectionMode === 'api' ? 'queued' : 'awaiting_bridge',
-    requiresApproval: true,
+    // 대표님이 직접 고른 이슈는 결재로, 자동 운영(팀장이 고른 이슈)은 점검 통과 시 결재 없이 제작
+    requiresApproval: !(opts.auto && shortsAutopilot(db).autoApproveScript),
     estimatedCostKRW: 0,
     acceptance: [
-      '맨 끝에 title·format·title_lines·scenes(7~8개, 장면마다 text·subs·keywords)·view·sources·hashtags가 들어간 JSON 코드 블록이 있음',
+      '맨 끝에 title·format·title_lines·scenes(5~6개, 장면마다 text·subs·keywords)·view·sources·hashtags가 들어간 JSON 코드 블록이 있음',
+      '대사 합계 150~220자(약 30초), 첫 장면에 card, 마지막 문장이 첫 문장으로 이어짐',
       `팀장이 정한 형식 "${format.name}" 구성을 따름`,
       '마지막 질문 앞에 "구국열사의 시각" 장면(view: true) 하나가 의견임을 밝힌 채 들어감(이 이슈에만 해당하는 내용)',
       '전문가·기자 등 자격을 가진 사람인 척하는 표현이 없음',
@@ -280,7 +356,7 @@ export function pickCandidate(db, candId) {
       '사실 문장은 출처 기사로 확인된 내용만 쓰고, 의견·해설은 의견임이 드러남',
       '실존 인물 비방·모욕 표현, 확인 안 된 의혹 단정, 언론사 영상·사진 사용 계획이 없음'
     ],
-    shorts: { candidateId: cand.id, format: format.id },
+    shorts: { candidateId: cand.id, format: format.id, ...(opts.auto ? { auto: true } : {}) },
     createdAt: now,
     updatedAt: now
   };
@@ -310,8 +386,8 @@ export function pickCandidate(db, candId) {
       task.milestoneId = nextMs.id;
     }
   }
-  leadSay(db, mission, '쇼츠 이슈 선택', `대표님이 "${clip(cand.title, 60)}"을(를) 골랐습니다. 이번 형식은 "${format.name}"(같은 틀 반복 방지)으로 정해 ${writer.name}에게 대본을 맡겼고, 구국열사의 시각 한 줄을 넣어 결재로 올리겠습니다.`);
-  appendLog(db, 'CEO', `쇼츠 이슈 선택: "${clip(cand.title, 60)}" → 대본 작업(${writer.name})`, 'info');
+  leadSay(db, mission, '쇼츠 이슈 선택', `${opts.auto ? '자동 운영으로 팀장이' : '대표님이'} "${clip(cand.title, 60)}"을(를) 골랐습니다. 이번 형식은 "${format.name}"(같은 틀 반복 방지)으로 정해 ${writer.name}에게 대본을 맡겼고, 구국열사의 시각 한 줄을 넣어 결재로 올리겠습니다.`);
+  appendLog(db, opts.auto ? '총괄 팀장' : 'CEO', `쇼츠 이슈 선택${opts.auto ? '(자동 운영)' : ''}: "${clip(cand.title, 60)}" → 대본 작업(${writer.name})`, 'info');
   return { ok: true, task, mission, candidate: cand };
 }
 
@@ -320,7 +396,7 @@ const SUB_LINE = 13; // 자막 한 줄 최대 글자
 const TITLE_LINE = 15; // 화면 위 제목 한 줄 최대 글자
 const plain = (s = '') => String(s).replace(/[\s'"‘’“”]/g, '');
 // 엉뚱한 배경이 나오는 검색어 → 잘 나오는 검색어로 교체
-const KEYWORD_FIX = { parliament: 'seoul skyline', 'national assembly': 'seoul skyline', 'justice scale': 'courthouse', 'law books': 'courthouse', documents: 'wall clock', paperwork: 'wall clock', 'meeting room': 'seoul night', 'family home': 'seoul apartment', 'empty chair': 'seoul night' };
+const KEYWORD_FIX = { parliament: 'seoul skyline', 'national assembly': 'seoul skyline', 'justice scale': 'courthouse', 'law books': 'courthouse', documents: 'wall clock', paperwork: 'wall clock', 'meeting room': 'seoul night', 'family home': 'seoul apartment', 'empty chair': 'seoul night', 'wall clock': 'hourglass', clock: 'hourglass', 'piggy bank': 'coins', savings: 'coins' };
 
 /** 말 단위로 13자 이내 줄을 만들고 2줄씩 한 화면으로 (숫자+단위는 붙여 둠) */
 export function autoSubs(text = '') {
@@ -439,8 +515,9 @@ export function lintShortsScript(script) {
       }
     }
   });
-  if (chars > 360) issues.push(`대사 합계 ${chars}자: 길어서 빠르게 읽힘(권장 280~340자)`);
-  if (chars < 200) issues.push(`대사 합계 ${chars}자: 짧음(권장 280~340자)`);
+  if (chars > 240) issues.push(`대사 합계 ${chars}자: 30초를 넘김(권장 150~220자)`);
+  if (chars < 120) issues.push(`대사 합계 ${chars}자: 짧음(권장 150~220자)`);
+  if (script.scenes[0] && !script.scenes[0].card) issues.push('첫 장면 카드 없음: 첫 화면부터 질문·숫자 카드 권장');
   if (!script.sources.length) issues.push('출처 기사 URL 없음: 사실 확인 필요');
   if (!script.scenes.some((s) => s.card)) issues.push('숫자 카드 없음(권장: 장면 절반 정도)');
   return { script, issues };
@@ -621,7 +698,9 @@ export function claimJobs(db, limit = 2) {
     if (out.length >= limit) break;
     const stale = j.status === 'rendering' && now - Date.parse(j.claimedAt || 0) > JOB_LEASE_MS;
     if (j.status !== 'queued' && !stale) continue;
+    if (j.retryAfter && Date.parse(j.retryAfter) > now) continue; // 유튜브 업로드 한도 대기
     j.status = 'rendering';
+    delete j.retryAfter;
     j.claimedAt = new Date().toISOString();
     j.attempts = Number(j.attempts || 0) + 1;
     out.push(j);
@@ -653,6 +732,15 @@ export async function recordJobResult(db, jobId, body = {}) {
       leadSay(db, mission, `${what} 업로드`, `"${job.script?.title || ''}" ${what}을(를) 구국열사 채널에 비공개로 올렸습니다: ${job.video.url} — 확인 후 YouTube 스튜디오에서 공개해 주세요.`);
     }
     appendLog(db, '쇼츠 제작', `"${job.script?.title || ''}" ${what} 비공개 업로드 완료 ${job.video.url}`, 'success');
+  } else if (isUploadLimitError(body.error)) {
+    // 유튜브 채널 일일 업로드 한도(uploadLimitExceeded): 영상 문제가 아니므로 실패로 세지 않고 3시간 뒤 다시 올림
+    job.status = 'queued';
+    job.attempts = Math.max(0, Number(job.attempts || 0) - 1);
+    job.retryAfter = new Date(Date.now() + UPLOAD_LIMIT_RETRY_MS).toISOString();
+    job.limitHits = Number(job.limitHits || 0) + 1;
+    job.error = '유튜브 채널 업로드 한도 도달(24시간 기준) → 3시간 뒤 자동 재시도';
+    job.runUrl = clip(body.runUrl, 300);
+    appendLog(db, '쇼츠 제작', `"${job.script?.title || ''}" 업로드 한도 대기 → ${kstShortTime(job.retryAfter)} 이후 자동 재시도`, 'warning');
   } else {
     job.status = Number(job.attempts || 0) >= 2 ? 'failed' : 'queued';
     job.error = clip(body.error || '제작 실패', 400);
@@ -664,7 +752,7 @@ export async function recordJobResult(db, jobId, body = {}) {
     const msg =
       job.status === 'uploaded'
         ? `<b>${what} 비공개 업로드 완료</b>\n${esc(job.script?.title || '')}\n${esc(job.video.url)}\n확인 후 YouTube 스튜디오에서 공개로 바꿔 주세요.`
-        : `<b>${what} 제작 ${job.status === 'failed' ? '실패' : '실패(재시도 예정)'}</b>\n${esc(job.script?.title || '')}\n사유: ${esc(job.error)}${job.runUrl ? `\n기록: ${esc(job.runUrl)}` : ''}`;
+        : `<b>${what} ${job.retryAfter ? '업로드 한도 대기(자동 재시도)' : `제작 ${job.status === 'failed' ? '실패' : '실패(재시도 예정)'}`}</b>\n${esc(job.script?.title || '')}\n사유: ${esc(job.error)}${job.runUrl ? `\n기록: ${esc(job.runUrl)}` : ''}`;
     sendTelegramText(tg.botToken, tg.chatId, msg).catch(() => {});
   }
   return { ok: true, job };

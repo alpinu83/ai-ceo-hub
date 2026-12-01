@@ -678,6 +678,15 @@ async function runTests() {
     assert.equal(shGood.scenes[0].card.big, '왜 다음 날?', 'number/question card is kept');
     assert.deepEqual(shGood.sources, ['https://www.yna.co.kr/view/A'], 'YouTube links are dropped from sources');
     assert.ok(autoSubs('국민의힘은 기금 안 신규사업 79개, 20조 8천억원 대부분이 깜깜이 예산이라며 전액 삭감을 요구했습니다.').some((c) => c.includes('20조 8천억원')), 'auto subtitles keep a number and its unit together');
+    // 12/1: 업로드 한도는 실패가 아니라 대기 후 재시도, 자동 운영 기본값, 자동 운영 대본 점검
+    const shMod = await import('../src/hub/shorts.js');
+    assert.ok(shMod.isUploadLimitError('UPLOAD_INIT_ERROR: 400 The user has exceeded the number of videos they may upload.'), 'uploadLimitExceeded is detected');
+    assert.ok(!shMod.isUploadLimitError('ffmpeg 실패'), 'other errors are not treated as upload limit');
+    assert.deepEqual(shMod.shortsAutopilot({ settings: {} }), { enabled: true, perBatch: 2, dailyMax: 5, autoApproveScript: true, autoGate: true }, 'shorts autopilot is on by default');
+    assert.equal(shMod.shortsAutopilot({ settings: { shorts: { autopilot: { enabled: false } } } }).enabled, false, 'autopilot can be turned off');
+    const autoOut = (src) => '```json\n' + JSON.stringify({ title: '판결은 이유 아니라면서, 왜 하필 다음 날?', scenes: [{ text: '판결은 탄핵 이유가 아니라면서, 왜 하필 판결 다음 날이었을까요?', keywords: 'courthouse', card: { big: '왜 다음 날?' } }, { text: '민주당은 바로 다음 날 대법원장 탄핵을 당론으로 정했습니다.', keywords: 'gavel' }, { text: '구국열사의 시각으로 보면, 시점이 너무 가깝지 않을까요?', keywords: 'seoul night', view: true }, { text: '판결은 정말 이유가 아니었을까요?', keywords: 'han river' }], sources: src, hashtags: ['#정치'] }) + '\n```';
+    assert.equal(shMod.shortsAutoApproveCheck({ output: autoOut(['https://www.yna.co.kr/view/A']), shorts: {} }).ok, true, 'a checked autopilot script goes straight to rendering');
+    assert.equal(shMod.shortsAutoApproveCheck({ output: autoOut([]), shorts: {} }).ok, false, 'an autopilot script without sources falls back to approval');
     const claimAgain = await (await fetch(`${BASE}/api/shorts/hook/claim`, { method: 'POST', headers: SH, body: '{}' })).json();
     assert.equal(claimAgain.jobs.length, 0, 'a claimed job is not handed out twice');
     const done = await (await fetch(`${BASE}/api/shorts/hook/jobs/${claim.jobs[0].id}/result`, { method: 'POST', headers: SH, body: JSON.stringify({ ok: true, videoId: 'abc123', privacy: 'private' }) })).json();

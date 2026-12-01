@@ -8,6 +8,7 @@ import { sendTelegramReport } from '../telegram.js';
 import { getMissionRepoCfg, isCodeTask, maybeScheduleCodeBundle } from './code-pipeline.js';
 import { leadSay } from './missions.js';
 import { notifyAllApprovalChannels, notifyTaskCompleted } from './notify.js';
+import { kickShortsFactory, queueShortsJob, shortsAutoApproveCheck } from './shorts.js';
 
 // ================================================================
 // 외부 AI 협업 · 자문 연계 (Antigravity · Aside · 기타)
@@ -301,6 +302,15 @@ export async function processTaskResult(db, task, agent, mission, res, { skipRev
     }
   }
 
+  // 쇼츠 자동 운영 대본(결재 없이 진행): 점검이 나쁘면 결재로 돌림
+  if (task.shorts && !task.requiresApproval) {
+    const gate = shortsAutoApproveCheck(task);
+    if (!gate.ok) {
+      task.requiresApproval = true;
+      task.pendingApprovalReason = `자동 운영 대본 점검 미통과: ${gate.reason}`;
+    }
+  }
+
   // 3) 결재 판단
   if (task.requiresApproval && saysNothingToDo(task.output)) {
     task.requiresApproval = false;
@@ -330,6 +340,12 @@ export async function processTaskResult(db, task, agent, mission, res, { skipRev
     appendLog(db, agent?.name || '팀원', `"${task.title}" 팀장 검수 통과${task.review?.acceptedWithGaps ? '(부족한 점 기록)' : ''} → 완료.`, 'success');
     notifyTaskCompleted(db.settings, task, agent?.name || '');
     if (mission) maybeScheduleCodeBundle(db, mission, task);
+    // 쇼츠 자동 운영: 점검 통과 대본은 결재 없이 제작 대기열로 (비공개 업로드까지 자동, 공개는 대표님)
+    if (task.shorts) {
+      const job = queueShortsJob(db, task);
+      if (job?.status === 'queued') kickShortsFactory(db.settings).catch(() => {});
+      if (mission && job) leadSay(db, mission, '쇼츠 자동 제작', `"${task.title}" 대본이 점검을 통과해 결재 없이 제작 대기열에 넣었습니다. 비공개로 올라오면 확인 후 공개해 주세요.`);
+    }
   }
 
   // 4) 회의실 한 줄 보고
