@@ -844,58 +844,97 @@ function Get-AgyAccessToken {
   return @{ Reason = "token refresh failed ($last); open Antigravity and sign in again if this repeats" }
 }
 
+function Invoke-CloudJson([string]$Url, [string]$Body, [string]$UserAgent, [string]$Token) {
+  try {
+    $req = [System.Net.HttpWebRequest]::Create($Url)
+    $req.Method = 'POST'
+    $req.Timeout = 15000
+    $req.ReadWriteTimeout = 15000
+    $req.ContentType = 'application/json'
+    $req.Accept = 'application/json'
+    $req.UserAgent = $UserAgent
+    $req.Headers.Add('Authorization', 'Bearer ' + $Token)
+    $b = [System.Text.Encoding]::UTF8.GetBytes($Body)
+    $req.ContentLength = $b.Length
+    $s = $req.GetRequestStream()
+    try { $s.Write($b, 0, $b.Length) } finally { $s.Dispose() }
+    $resp = $req.GetResponse()
+    $rd = New-Object System.IO.StreamReader($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)
+    try { $t = $rd.ReadToEnd() } finally { $rd.Dispose(); $resp.Close() }
+    $short = ($Url -replace '^https://', '' -replace 'googleapis\.com/v1internal:', '')
+    $LocalDiag.Add("$short -> 200")
+    return @{ Status = 200; Text = $t }
+  } catch [System.Net.WebException] {
+    $code = 0
+    if ($_.Exception.Response) { $code = [int]$_.Exception.Response.StatusCode }
+    $short = ($Url -replace '^https://', '' -replace 'googleapis\.com/v1internal:', '')
+    $LocalDiag.Add("$short -> HTTP $code")
+    return @{ Status = $code; Text = '' }
+  } catch {
+    $LocalDiag.Add("$Url -> request failed")
+    return @{ Status = -1; Text = '' }
+  }
+}
+
 function Get-AgyCloudUsage {
   $r = [PSCustomObject]@{ Ok = $false; Reason = ''; Windows = @(); Extra = '' }
   $st = Get-AgyAccessToken
   if (-not $st.Token) { $r.Reason = $st.Reason; return $r }
   $r | Add-Member -NotePropertyName How -NotePropertyValue $st.How -Force
+  $hosts = @('https://daily-cloudcode-pa.sandbox.googleapis.com', 'https://daily-cloudcode-pa.googleapis.com', 'https://cloudcode-pa.googleapis.com')
+  $cliUa = 'antigravity/cli/1.4.2'
+  # 1) the account's managed Cloud Code project (the quota view is per project)
+  $project = ''
+  foreach ($h in $hosts) {
+    $x = Invoke-CloudJson ($h + '/v1internal:loadCodeAssist') '{"metadata":{"ideType":"ANTIGRAVITY"}}' $cliUa $st.Token
+    if ($x.Status -eq 200) {
+      try { $o = $x.Text | ConvertFrom-Json; $bd = $o; if ($o.PSObject.Properties['response']) { $bd = $o.response }; $p = $bd.cloudaicompanionProject; if ($p -is [string]) { $project = $p } elseif ($p -and $p.id) { $project = [string]$p.id } } catch { }
+      if ($project) { break }
+    }
+    if (($x.Status -eq 401) -or ($x.Status -eq 403)) { break }
+  }
+  $bodies = @('{}')
+  if ($project) { $bodies = @(('{"project":"' + $project + '"}'), '{}') }
+  # 2) quota summary: every host x body until Gemini buckets show up
   $texts = New-Object System.Collections.Generic.List[string]
-  $last = ''
-  # prod first; the daily channel is tried too when prod has no Gemini buckets (the two channels can differ)
-  foreach ($u in @('https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary', 'https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary')) {
-    try {
-      $req = [System.Net.HttpWebRequest]::Create($u)
-      $req.Method = 'POST'
-      $req.Timeout = 15000
-      $req.ReadWriteTimeout = 15000
-      $req.ContentType = 'application/json'
-      $req.Accept = 'application/json'
-      $req.UserAgent = 'antigravity'
-      $req.Headers.Add('Authorization', 'Bearer ' + $st.Token)
-      $b = [System.Text.Encoding]::UTF8.GetBytes('{}')
-      $req.ContentLength = $b.Length
-      $s = $req.GetRequestStream()
-      try { $s.Write($b, 0, $b.Length) } finally { $s.Dispose() }
-      $resp = $req.GetResponse()
-      $rd = New-Object System.IO.StreamReader($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)
-      $one = ''
-      try { $one = $rd.ReadToEnd() } finally { $rd.Dispose(); $resp.Close() }
-      $texts.Add($one)
-      $LocalDiag.Add("$u -> 200")
-      if ($one -match '"gemini-(5h|weekly)"') { break }
-    } catch [System.Net.WebException] {
-      $code = 0
-      if ($_.Exception.Response) { $code = [int]$_.Exception.Response.StatusCode }
-      $last = "HTTP $code"
-      $LocalDiag.Add("$u -> HTTP $code")
-      if (($code -eq 401) -or ($code -eq 403)) { break }
-    } catch {
-      $last = 'request failed'
-      $LocalDiag.Add("$u -> request failed")
+  $last = 0
+  $gotGemini = $false
+  foreach ($h in $hosts) {
+    foreach ($bd in $bodies) {
+      foreach ($ua in @('antigravity', $cliUa)) {
+        $x = Invoke-CloudJson ($h + '/v1internal:retrieveUserQuotaSummary') $bd $ua $st.Token
+        $last = $x.Status
+        if ($x.Status -eq 200) { $texts.Add($x.Text); if ($x.Text -match '"bucketId"\s*:\s*"gemini-') { $gotGemini = $true } ; break }
+        if (($x.Status -eq 401) -or ($x.Status -eq 0) -or ($x.Status -eq -1)) { break }
+      }
+      if ($gotGemini -or ($last -eq 401)) { break }
+    }
+    if ($gotGemini -or ($last -eq 401)) { break }
+  }
+  # 3) fallback for Gemini: per-model quotaInfo from fetchAvailableModels (same numbers the app's model picker uses)
+  $modelQuotas = New-Object System.Collections.Generic.List[object]
+  if ((-not $gotGemini) -and ($last -ne 401)) {
+    foreach ($h in $hosts) {
+      $x = Invoke-CloudJson ($h + '/v1internal:fetchAvailableModels') $bodies[0] $cliUa $st.Token
+      if ($x.Status -ne 200) { if ($x.Status -eq 401) { break }; continue }
+      try { $o = $x.Text | ConvertFrom-Json } catch { continue }
+      $found = New-Object System.Collections.Generic.List[object]
+      Find-AgyQuotas $o '' '' $found 0
+      foreach ($q in $found) { if (($q.Label + ' ' + $q.Key) -match '(?i)gemini') { $modelQuotas.Add($q) } }
+      if ($modelQuotas.Count -gt 0) { $texts.Add($x.Text); break }
     }
   }
   $st.Token = ''
-  if ($texts.Count -eq 0) {
-    if ($last -eq 'HTTP 401' -or $last -eq 'HTTP 403') {
+  if (($texts.Count -eq 0) -and ($modelQuotas.Count -eq 0)) {
+    if (($last -eq 401) -or ($last -eq 403)) {
       if (Test-Path $AgyAccessFile) { Remove-Item $AgyAccessFile -Force -ErrorAction SilentlyContinue }
-      $r.Reason = "Cloud Code quota rejected the sign-in ($last, token: $($st.How)); it retries with a fresh token next time"
+      $r.Reason = "Cloud Code quota rejected the sign-in (HTTP $last, token: $($r.How)); it retries with a fresh token next time"
     }
-    elseif ($last -eq 'HTTP 0' -or $last -eq 'request failed') { $r.Reason = 'Cloud Code quota not reachable (network / company firewall?)' }
-    else { $r.Reason = "Cloud Code quota failed ($last)" }
+    elseif (($last -eq 0) -or ($last -eq -1)) { $r.Reason = 'Cloud Code quota not reachable (network / company firewall?)' }
+    else { $r.Reason = "Cloud Code quota failed (HTTP $last)" }
     return $r
   }
   try { Set-Content -Path $AgyRawFile -Value ($texts -join "`n") -Encoding UTF8 } catch { }
-  # Canonical bucket ids: gemini-5h / gemini-weekly (Gemini models), 3p-5h / 3p-weekly (Claude / GPT models). First answer wins per id.
   $byId = @{}
   foreach ($txt in $texts) {
     $obj = $null
@@ -912,27 +951,39 @@ function Get-AgyCloudUsage {
       }
     }
   }
-  if ($byId.Count -eq 0) { $r.Reason = "Cloud Code quota has no buckets (saved to $AgyRawFile)"; return $r }
-  # AGY usage = Gemini model limits when Google reports them; otherwise the Claude/GPT model limits it does report
-  $sets = @(
-    @(@('gemini-5h', '5h', (K '5\uc2dc\uac04')), @('gemini-weekly', 'weekly', (K '\uc8fc\uac04'))),
-    @(@('3p-5h', '5h', ('Claude/GPT ' + (K '5\uc2dc\uac04'))), @('3p-weekly', 'weekly', ('Claude/GPT ' + (K '\uc8fc\uac04'))))
-  )
   $wins = New-Object System.Collections.Generic.List[object]
-  $used = ''
-  foreach ($set in $sets) {
-    foreach ($pair in $set) {
-      if ($byId.ContainsKey($pair[0])) {
-        $bk = $byId[$pair[0]]
-        $wins.Add((New-UsageWindow -Key $pair[1] -Label $pair[2] -UsedPercent (100 - ([double]$bk.remainingFraction * 100)) -ResetAt ([string]$bk.resetTime)))
-      }
+  $l5 = (K '5\uc2dc\uac04')
+  $lw = (K '\uc8fc\uac04')
+  # a) Gemini buckets from the quota summary
+  foreach ($pair in @(@('gemini-5h', '5h', $l5), @('gemini-weekly', 'weekly', $lw))) {
+    if ($byId.ContainsKey($pair[0])) { $bk = $byId[$pair[0]]; $wins.Add((New-UsageWindow -Key $pair[1] -Label $pair[2] -UsedPercent (100 - ([double]$bk.remainingFraction * 100)) -ResetAt ([string]$bk.resetTime))) }
+  }
+  # b) Gemini per-model quota (lowest remaining per window; reset > 24h away = weekly)
+  if (($wins.Count -eq 0) -and ($modelQuotas.Count -gt 0)) {
+    $now = [DateTime]::UtcNow
+    $grp = @{}
+    foreach ($q in $modelQuotas) {
+      $t = [DateTime]::MinValue
+      if (-not [DateTime]::TryParse($q.ResetTime, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal, [ref]$t)) { continue }
+      $k = '5h'; if (($t - $now).TotalHours -gt 24) { $k = 'weekly' }
+      if ((-not $grp.ContainsKey($k)) -or ($q.Remaining -lt $grp[$k].Remaining)) { $grp[$k] = [PSCustomObject]@{ Remaining = $q.Remaining; T = $t } }
     }
-    if ($wins.Count -gt 0) { $used = $set[0][0]; break }
+    foreach ($k in @('5h', 'weekly')) {
+      if ($grp.ContainsKey($k)) { $lab = $l5; if ($k -eq 'weekly') { $lab = $lw }; $wins.Add((New-UsageWindow -Key $k -Label ('Gemini ' + $lab) -UsedPercent (100 - ($grp[$k].Remaining * 100)) -ResetAt ($grp[$k].T.ToString('o')))) }
+    }
+  }
+  # c) only when Google reports no Gemini limit at all: the Claude/GPT model limits
+  if ($wins.Count -eq 0) {
+    foreach ($pair in @(@('3p-5h', '5h', ('Claude/GPT ' + $l5)), @('3p-weekly', 'weekly', ('Claude/GPT ' + $lw)))) {
+      if ($byId.ContainsKey($pair[0])) { $bk = $byId[$pair[0]]; $wins.Add((New-UsageWindow -Key $pair[1] -Label $pair[2] -UsedPercent (100 - ([double]$bk.remainingFraction * 100)) -ResetAt ([string]$bk.resetTime))) }
+    }
   }
   $ex = @()
   foreach ($id in @($byId.Keys | Sort-Object)) { $ex += ("$id used=" + [int][Math]::Round(100 - ([double]$byId[$id].remainingFraction * 100)) + '%') }
+  if ($modelQuotas.Count -gt 0) { $ex += ("gemini models=" + $modelQuotas.Count) }
+  $ex += ('project=' + $(if ($project) { 'found' } else { 'none' }))
   $r.Extra = ($ex -join ', ')
-  if ($wins.Count -eq 0) { $r.Reason = 'Cloud Code quota has no 5h/weekly bucket (ids: ' + (($byId.Keys | Select-Object -First 8) -join ',') + ')'; return $r }
+  if ($wins.Count -eq 0) { $r.Reason = 'Cloud Code quota has no 5h/weekly limit we recognise (saved to ' + $AgyRawFile + ')'; return $r }
   $r.Ok = $true
   $r.Windows = $wins.ToArray()
   return $r
