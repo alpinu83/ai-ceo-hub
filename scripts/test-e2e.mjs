@@ -2096,6 +2096,48 @@ async function runTests() {
       assert.equal(isolatedDb.leadJobs[0]?.worker, 'gemini_app', 'queued emergency job targets gemini_app');
     }
 
+
+    // 26. 팀장 자동 정리: 대표님이 접은 일·오래된 곁가지 일을 팀장이 스스로 닫음
+    {
+      const routinesMod = await import('../src/hub/routines.js');
+      const nowMs = Date.parse('2026-12-01T02:00:00.000Z');
+      const oldIso = '2026-11-28T05:45:00.000Z';
+      const freshIso = '2026-12-01T01:30:00.000Z';
+      const stopDecision = { action: 'revision_requested', decision: 'revision_requested', feedback: 'TOSS 광고대행 약관 동의는 완료했고 티스토리 업무는 중단하고 다른 수익모델 찾기 바람', at: '2026-11-28T06:38:49.210Z' };
+      const acDb = {
+        agents: [
+          { id: 'agent_gemini_neon', name: '총괄 팀장', roleTitle: '총괄 팀장', provider: 'gemini', active: true, tier: 'lead' },
+          { id: 'agent_cue', name: 'Manus Cue', roleTitle: '리서치 봇', provider: 'manus', connectionMode: 'bridge', active: true },
+          { id: 'agent_aside', name: '개발팀 Aside', roleTitle: '개발팀', provider: 'aside', connectionMode: 'bridge', active: true }
+        ],
+        missions: [{ id: 'msn_ac', title: '대표님 돈벌어다주기', mode: 'project', status: 'in_progress', plan: { milestones: [] } }],
+        messages: [],
+        logs: [],
+        outsourcing: [{ id: 'OUT-AC-1', status: 'open', history: [] }],
+        tasks: [
+          { id: 'ac_stop', missionId: 'msn_ac', assigneeId: 'agent_cue', title: '티스토리 개설 안내 메시지', status: 'awaiting_bridge', source: 'idle_fill', createdAt: oldIso, ceoDecision: stopDecision, outsourceId: 'OUT-AC-1' },
+          { id: 'ac_idle_old', missionId: 'msn_ac', assigneeId: 'agent_cue', title: '곁가지 리서치', status: 'queued', source: 'idle_fill', createdAt: oldIso },
+          { id: 'ac_idle_fresh', missionId: 'msn_ac', assigneeId: 'agent_cue', title: '방금 만든 곁가지', status: 'queued', source: 'idle_fill', createdAt: freshIso },
+          { id: 'ac_approval', missionId: 'msn_ac', assigneeId: 'agent_cue', title: '결재 대기 건', status: 'awaiting_approval', createdAt: oldIso, ceoDecision: stopDecision },
+          { id: 'ac_dev', missionId: 'msn_ac', assigneeId: 'agent_aside', title: '개발팀 작업', status: 'queued', source: 'idle_fill', createdAt: oldIso },
+          { id: 'ac_keep', missionId: 'msn_ac', assigneeId: 'agent_cue', title: '계속 진행 건', status: 'awaiting_bridge', createdAt: oldIso, ceoDecision: { action: 'revision_requested', decision: 'revision_requested', feedback: '중단하지 말고 표만 다시 정리해줘', at: oldIso } }
+        ]
+      };
+      const closedNow = routinesMod.autoCloseObsoleteTasks(acDb, nowMs);
+      const st = (id) => acDb.tasks.find((t) => t.id === id).status;
+      assert.deepEqual(closedNow.map((c) => c.id).sort(), ['ac_idle_old', 'ac_stop'], 'only CEO-stopped and stale idle_fill tasks are auto-closed');
+      assert.equal(st('ac_stop'), 'rejected', 'CEO-stopped open task is closed');
+      assert.equal(st('ac_idle_old'), 'rejected', 'stale idle_fill task is closed');
+      assert.equal(st('ac_idle_fresh'), 'queued', 'fresh idle_fill task stays');
+      assert.equal(st('ac_approval'), 'awaiting_approval', 'awaiting_approval is left for the CEO');
+      assert.equal(st('ac_dev'), 'queued', 'dev team tasks are not auto-closed');
+      assert.equal(st('ac_keep'), 'awaiting_bridge', 'negated stop wording keeps the task');
+      assert.equal(acDb.outsourcing[0].status, 'cancelled', 'linked outsourcing request is cancelled together');
+      assert.ok(/팀장 자동 정리/.test(acDb.tasks.find((t) => t.id === 'ac_stop').rejectionReason), 'rejection reason is recorded');
+      assert.ok(acDb.messages.some((m) => JSON.stringify(m).includes('티스토리 개설 안내 메시지')), 'lead posts a meeting-room note');
+      assert.equal(routinesMod.autoCloseObsoleteTasks(acDb, nowMs).length, 0, 'idempotent: nothing more to close');
+    }
+
     // Clean reset after tests
     await fetch(`${BASE}/api/reset`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: 'RESET-ALL-DATA' }) });
     console.log('✅ All AI CEO Hub E2E tests (REST + Continuous Project Loop + Team Lead Chat + Official MCP SDK + Async Pickle HTTPS Inbox + Heartbeat + Cascade Delete + Web Push + Telegram) passed!');
