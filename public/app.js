@@ -1972,7 +1972,8 @@ function renderApprovalsView() {
   document.getElementById('decided-approvals-list').innerHTML = renderQueue(decided, false);
 
   const detailPane = document.getElementById('approval-detail-pane');
-  const apr = state.approvals.find((a) => a.id === selectedApprovalId);
+  const apr = fullOf('approvals', state.approvals.find((a) => a.id === selectedApprovalId));
+  if (apr?._slim) loadFullItems('approvals', [apr], () => { if (selectedApprovalId === apr.id) renderApprovalsView(); });
   if (!apr) {
     detailPane.innerHTML = '<div class="empty-state">좌측에서 결재 안건을 선택하면 상세 결재 상신서가 표시됩니다.</div>';
     return;
@@ -2105,9 +2106,9 @@ function renderApprovalsView() {
       if ((apr.kind === 'stage_gate' || apr.kind === 'next_phase') && !isCodeLike && msn?.deliverables) {
         for (const d of msn.deliverables.slice(0, 6)) if (d?.taskId) idSet.add(d.taskId);
       }
-      const attachedTasks = [...idSet]
-        .map((id) => state.tasks.find((t) => t.id === id))
-        .filter((t) => t && String(t.output || '').trim());
+      const rawAttached = [...idSet].map((id) => state.tasks.find((t) => t.id === id)).filter(Boolean);
+      if (rawAttached.some((t) => t._slim && !fullItemCache.has(`tasks:${t.id}`))) loadFullItems('tasks', rawAttached, () => { if (selectedApprovalId === apr.id) renderApprovalsView(); });
+      const attachedTasks = rawAttached.map((t) => fullOf('tasks', t)).filter((t) => t && String(t.output || '').trim());
       // 연결된 성과품이 없으면 첨부 영역 자체를 숨김 (결재 본문·팀장 보고서·PR 정보만으로 충분)
       if (attachedTasks.length === 0) return '';
       return `<div class="memo-section">
@@ -3347,7 +3348,33 @@ gemini mcp add ceo-office-hub --transport http ${endpoint} --header "Authorizati
   document.getElementById('mcp-snippet-box').textContent = snippets[currentMcpTab] || snippets.pickle;
 }
 
-function renderTaskDrawer(task) {
+// 3일 지난 끝난 항목은 /api/state에 미리보기만 옴(_slim) → 열 때 전문을 받아 캐시
+const fullItemCache = new Map();
+function fullOf(kind, item) {
+  if (!item || !item._slim) return item;
+  const c = fullItemCache.get(`${kind}:${item.id}`);
+  return c ? { ...item, ...c, _slim: false } : item;
+}
+const fullItemLoading = new Set();
+function loadFullItems(kind, items, rerender) {
+  const need = (items || []).filter((x) => x && x._slim && !fullItemCache.has(`${kind}:${x.id}`) && !fullItemLoading.has(`${kind}:${x.id}`));
+  if (!need.length) return;
+  for (const x of need) fullItemLoading.add(`${kind}:${x.id}`);
+  Promise.all(
+    need.map((x) =>
+      api(`/api/items/${kind}/${encodeURIComponent(x.id)}`)
+        .then((res) => {
+          if (res?.item) fullItemCache.set(`${kind}:${x.id}`, res.item);
+        })
+        .catch(() => {})
+        .finally(() => fullItemLoading.delete(`${kind}:${x.id}`))
+    )
+  ).then(() => rerender && rerender());
+}
+
+function renderTaskDrawer(taskIn) {
+  const task = fullOf('tasks', taskIn);
+  if (task?._slim) loadFullItems('tasks', [task], () => { if (openDrawerTaskId === task.id) renderTaskDrawer(state.tasks.find((t) => t.id === task.id) || task); });
   const ag = getAgent(task.assigneeId) || state.agents[0];
   const cueEmail = state.settings?.providers?.manus?.cueEmail || '';
   const isAsyncPullAgent = ['pickle', 'vooy', 'instinct'].includes(ag.provider);

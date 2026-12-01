@@ -162,6 +162,17 @@ export function registerSystemRoutes(app) {
     return c.json(payload);
   });
 
+  // 대역폭 절약(12/1): /api/state는 3일 지난 끝난 항목의 긴 본문을 줄여 보냄 → 화면에서 그 항목을 열 때 전문을 여기서 받음
+  app.get('/api/items/:kind/:id', (c) => {
+    const kind = c.req.param('kind');
+    const id = c.req.param('id');
+    if (!['tasks', 'outsourcing', 'approvals'].includes(kind)) return c.json({ error: '지원하지 않는 항목입니다.' }, 400);
+    const db = loadDb();
+    const item = (Array.isArray(db[kind]) ? db[kind] : []).find((x) => x && x.id === id);
+    if (!item) return c.json({ error: '항목을 찾을 수 없습니다.' }, 404);
+    return c.json({ item });
+  });
+
   app.get('/api/oss-stack', (c) => {
     const deps = PKG.dependencies || {};
     return c.json({
