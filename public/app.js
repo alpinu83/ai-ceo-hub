@@ -556,37 +556,83 @@ async function verifyTelegramLogin(payload) {
 function ensureCeoAuth() {
   if (ceoAuthDeclined) return Promise.resolve(false);
   if (ceoAuthPromise) return ceoAuthPromise;
-  ceoAuthPromise = (async () => {
+  ceoAuthPromise = new Promise((resolve) => {
     localStorage.removeItem('ceoAdminKey');
-    const useTelegram = window.confirm(
-      'CEO Office 로그인이 필요합니다.\n\n[확인] 텔레그램으로 로그인 코드 받기\n[취소] 관리자 키 직접 입력'
-    );
-    try {
-      if (useTelegram) {
-        await rawAuthPost('/api/auth/telegram-request');
-        for (let attempt = 0; attempt < 3; attempt++) {
-          const code = window.prompt('텔레그램으로 보낸 6자리 로그인 코드를 입력하세요.\n(텔레그램 메시지의 링크를 눌러도 됩니다)', '');
-          if (!code) break;
-          try {
-            return await verifyTelegramLogin({ code });
-          } catch (err) {
-            toast(err.message, true);
-          }
-        }
-      } else {
-        const entered = window.prompt('관리자 키(CEO_ADMIN_KEY)를 입력하세요:', '');
-        if (entered && entered.trim()) {
-          localStorage.setItem('ceoAdminKey', entered.trim());
-          return true;
-        }
+    document.getElementById('ceo-login-modal')?.remove();
+    const wrap = document.createElement('div');
+    wrap.id = 'ceo-login-modal';
+    wrap.style.cssText =
+      'position:fixed;inset:0;z-index:9999;background:rgba(15,23,42,.58);display:flex;align-items:center;justify-content:center;padding:16px;';
+    wrap.innerHTML = `
+      <div class="card" role="dialog" aria-modal="true" aria-labelledby="ceo-login-title" style="width:100%;max-width:420px;padding:20px;margin:0;box-shadow:0 20px 50px rgba(0,0,0,.28);">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+          <h3 id="ceo-login-title" style="margin:0;font-size:17px;">🔐 CEO Office 로그인</h3>
+          <button type="button" id="ceo-login-close" class="btn btn-ghost btn-sm" aria-label="닫기">닫기</button>
+        </div>
+        <p class="routine-sub" style="margin:0 0 14px;line-height:1.55;">
+          보안상 웹에서는 텔레그램 알림을 자동 발송하지 않습니다.<br />
+          대표님 텔레그램 봇에 <code>/login</code> 을 입력해 받은 <strong>링크를 바로 누르거나</strong>, 아래에 <strong>6자리 코드</strong>를 입력하세요.
+        </p>
+        <form id="ceo-login-code-form" style="display:flex;gap:8px;margin-bottom:14px;">
+          <input id="ceo-login-code-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" placeholder="텔레그램 6자리 코드" style="flex:1;min-width:0;padding:9px 12px;border:1px solid var(--border,#d1d5db);border-radius:8px;font-size:15px;" />
+          <button type="submit" id="ceo-login-code-btn" class="btn btn-primary btn-sm">코드 로그인</button>
+        </form>
+        <details style="margin-top:6px;">
+          <summary class="routine-sub" style="cursor:pointer;user-select:none;">관리자 키(CEO_ADMIN_KEY) 직접 입력</summary>
+          <form id="ceo-login-key-form" style="display:flex;gap:8px;margin-top:10px;">
+            <input id="ceo-login-key-input" type="password" autocomplete="current-password" placeholder="관리자 키 입력" style="flex:1;min-width:0;padding:9px 12px;border:1px solid var(--border,#d1d5db);border-radius:8px;font-size:14px;" />
+            <button type="submit" class="btn btn-ghost btn-sm">키 저장</button>
+          </form>
+        </details>
+        <div id="ceo-login-err" class="routine-sub" style="color:#dc2626;margin-top:10px;min-height:18px;"></div>
+      </div>`;
+    document.body.appendChild(wrap);
+
+    const finish = (ok) => {
+      wrap.remove();
+      if (!ok) {
+        ceoAuthDeclined = true;
+        toast('로그인하지 않아 데이터를 불러오지 못했습니다. 새로고침하면 다시 로그인할 수 있습니다.', true);
       }
-    } catch (err) {
-      toast(err.message, true);
-    }
-    ceoAuthDeclined = true;
-    toast('로그인하지 않아 데이터를 불러오지 못했습니다. 새로고침하면 다시 로그인할 수 있습니다.', true);
-    return false;
-  })().finally(() => {
+      resolve(ok);
+    };
+
+    const errEl = wrap.querySelector('#ceo-login-err');
+    const codeInput = wrap.querySelector('#ceo-login-code-input');
+    const codeBtn = wrap.querySelector('#ceo-login-code-btn');
+    wrap.querySelector('#ceo-login-close')?.addEventListener('click', () => finish(false));
+
+    wrap.querySelector('#ceo-login-code-form')?.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const code = String(codeInput?.value || '').replace(/\D/g, '');
+      if (code.length !== 6) {
+        if (errEl) errEl.textContent = '텔레그램 /login 으로 받은 6자리 숫자를 입력해 주세요.';
+        return;
+      }
+      if (codeBtn) codeBtn.disabled = true;
+      if (errEl) errEl.textContent = '';
+      try {
+        await verifyTelegramLogin({ code });
+        toast('텔레그램 로그인 완료');
+        finish(true);
+      } catch (err) {
+        if (errEl) errEl.textContent = err.message || '코드 검증에 실패했습니다.';
+      } finally {
+        if (codeBtn) codeBtn.disabled = false;
+      }
+    });
+
+    wrap.querySelector('#ceo-login-key-form')?.addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      const key = String(wrap.querySelector('#ceo-login-key-input')?.value || '').trim();
+      if (!key) {
+        if (errEl) errEl.textContent = '관리자 키를 입력해 주세요.';
+        return;
+      }
+      localStorage.setItem('ceoAdminKey', key);
+      finish(true);
+    });
+  }).finally(() => {
     setTimeout(() => {
       ceoAuthPromise = null;
     }, 0);

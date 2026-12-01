@@ -492,6 +492,13 @@ export async function handleTelegramUpdate(update, callbacks) {
       return { handled: true, command: '/todo' };
     }
 
+    // 1회용 웹 로그인 링크·코드 발급 (대표님 텔레그램에서만 요청 가능)
+    if (/^\/(login|로그인)(@\S+)?$/i.test(text) && typeof callbacks.onLogin === 'function') {
+      const reply = await callbacks.onLogin();
+      if (reply) await sendTelegramText(tg.botToken, chatId, reply).catch(() => {});
+      return { handled: true, command: '/login' };
+    }
+
     if (text === '/approvals') {
       const pending = await callbacks.onListPending();
       if (pending.length === 0) {
