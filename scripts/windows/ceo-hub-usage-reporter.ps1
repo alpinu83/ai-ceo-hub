@@ -528,7 +528,11 @@ function Get-AgyLanguageServers {
     if ($ports.Count -eq 0) {
       try {
         foreach ($ln in @(netstat -ano -p tcp 2>$null)) {
-          $mm2 = [System.Text.RegularExpressions.Regex]::Match($ln, '^\s*TCP\s+127\.0\.0\.1:(\d+)\s+\S+\s+LISTENING\s+(\d+)\s*
+          $mm2 = [System.Text.RegularExpressions.Regex]::Match($ln, '^\s*TCP\s+127\.0\.0\.1:(\d+)\s+\S+\s+LISTENING\s+(\d+)\s*$')
+          if ($mm2.Success -and ([int]$mm2.Groups[2].Value -eq [int]$p.ProcessId)) { $ports.Add([int]$mm2.Groups[1].Value) }
+        }
+      } catch { }
+    }
     foreach ($pat in @('--extension_server_port[= ]+(\d+)', '--server_port[= ]+(\d+)', '--http_server_port[= ]+(\d+)')) {
       foreach ($mm in [System.Text.RegularExpressions.Regex]::Matches($p.CommandLine, $pat)) { $ports.Add([int]$mm.Groups[1].Value) }
     }
@@ -672,7 +676,7 @@ if ($Diagnose) {
   $srvs = @(Get-AgyLanguageServers)
   Write-Host ('servers: ' + $srvs.Count)
   foreach ($s in $srvs) {
-    Write-Host ("pid=$($s.ProcessId) name=$($s.Name) csrf=" + $(if ($s.Csrf) { "yes(len=$($s.Csrf.Length))" } else { 'NO' }) + " ports=" + ($s.Ports -join ','))
+    Write-Host ("pid=$($s.ProcessId) name=$($s.Name) csrf=" + $(if ($s.Csrf) { "yes(len=$($s.Csrf.Length))" } else { 'NO' }) + ' ports=' + ($s.Ports -join ','))
     Write-Host ('flags: ' + ($s.Flags -join ' '))
   }
   $LocalDiag.Clear()
@@ -681,217 +685,6 @@ if ($Diagnose) {
   if ($a.Ok) { Write-Host ('OK ' + (Format-Windows $a.Windows)) } else { Write-Host ('FAIL ' + $a.Reason) }
   exit 0
 }
-
-if ($Status) {
-  $running = Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like '*ceo-hub-usage-reporter.ps1*' -and $_.ProcessId -ne $PID }
-  Write-Host ('Reporter running: ' + [bool]$running)
-  Write-Host ('Auto start: ' + [bool]($StartupVbs -and (Test-Path $StartupVbs)))
-  Write-Host ('Claude log dirs: ' + ((Get-ClaudeLogDirs (Load-Config)) -join '; '))
-  if (Test-Path $LogFile) { Get-Content $LogFile -Tail 15 }
-  exit 0
-}
-
-if ($Uninstall) {
-  Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like '*ceo-hub-usage-reporter.ps1*' -and $_.ProcessId -ne $PID } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
-  if ($StartupVbs -and (Test-Path $StartupVbs)) { Remove-Item $StartupVbs -Force }
-  Write-Host "Reporter stopped and auto start removed. (Token, config and log stay in $BaseDir)"
-  exit 0
-}
-
-$cfg = Load-Config
-
-if ($Worker) {
-  # One-shot manual / hook report
-  $body = @{ worker = $Worker; by = 'usage-reporter' }
-  if ($Clear) { $body.clear = $true }
-  if ($Limited) { $body.limited = $true }
-  if ($ResetAt) { $body.resetAt = $ResetAt }
-  if ($RemainingPercent -ge 0) { $body.remainingPercent = $RemainingPercent }
-  if ($Note) { $body.note = $Note }
-  if ((-not $Clear) -and (-not $Limited) -and (-not $ResetAt) -and ($RemainingPercent -lt 0)) { $body.limited = $false }
-  $auth = Get-HubAuth $true
-  $res = Send-UsageSnapshot -Auth $auth -BaseUrl $cfg.hubBaseUrl -Body $body
-  if ($res.Ok) { Write-Log "manual $Worker snapshot sent (HTTP $($res.Status), auth=$($auth.Source))"; exit 0 }
-  Write-Log "manual $Worker snapshot failed (HTTP $($res.Status)): $($res.Error)"
-  exit 1
-}
-
-if ($Install) {
-  if ($PSCommandPath -ne $Target) { Copy-Item $PSCommandPath $Target -Force }
-  $auth = Get-HubAuth $true
-  Write-Host "Auth: $($auth.Source)"
-  if (-not (Test-Path $ConfigFile)) {
-    @{ hubBaseUrl = $cfg.hubBaseUrl; claudeTokenBudget5h = 0; claudeLogDirs = @(); asideTaskLogDir = $AsideTaskDir } | ConvertTo-Json | Set-Content -Path $ConfigFile -Encoding UTF8
-  }
-  $DryRun = $true
-  Invoke-ReportCycle -Cfg $cfg -Auth $auth -Force $true
-  $DryRun = $false
-  if (-not $StartupVbs) { throw 'Windows Startup folder not found; cannot register auto start.' }
-  $vbs = 'Set WshShell = CreateObject("WScript.Shell")' + "`r`n" + 'WshShell.Run "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""' + $Target + '""", 0, False' + "`r`n"
-  Set-Content -Path $StartupVbs -Value $vbs -Encoding ASCII
-  Start-Process -FilePath 'wscript.exe' -ArgumentList "`"$StartupVbs`""
-  Write-Host "Installed. Reports every $IntervalMinutes min in background and at every Windows login."
-  Write-Host "Log: $LogFile  /  Config: $ConfigFile"
-  exit 0
-}
-
-if ($Once -or $DryRun) {
-  $auth = $null
-  if (-not $DryRun) { $auth = Get-HubAuth $false }
-  Invoke-ReportCycle -Cfg $cfg -Auth $auth -Force $true
-  exit 0
-}
-
-$mutex = New-Object System.Threading.Mutex($false, 'Local\CeoHubUsageReporterMutex')
-if (-not $mutex.WaitOne(0)) { Write-Log 'Reporter is already running. Exiting.'; exit 0 }
-try {
-  Write-Log "Reporter started (every $IntervalMinutes min, heartbeat $HeartbeatMinutes min)"
-  while ($true) {
-    try {
-      $cfg = Load-Config
-      $auth = Get-HubAuth $false
-      Invoke-ReportCycle -Cfg $cfg -Auth $auth -Force $false
-    } catch {
-      Write-Log "Report cycle error: $($_.Exception.Message)"
-    }
-    Start-Sleep -Seconds ([Math]::Max(60, $IntervalMinutes * 60))
-  }
-} finally {
-  try { $mutex.ReleaseMutex() } catch { }
-  $mutex.Dispose()
-}
-)
-          if ($mm2.Success -and ([int]$mm2.Groups[2].Value -eq [int]$p.ProcessId)) { $ports.Add([int]$mm2.Groups[1].Value) }
-        }
-      } catch { }
-    }
-    foreach ($pat in @('--extension_server_port[= ]+(\d+)', '--server_port[= ]+(\d+)', '--http_server_port[= ]+(\d+)')) {
-      foreach ($mm in [System.Text.RegularExpressions.Regex]::Matches($p.CommandLine, $pat)) { $ports.Add([int]$mm.Groups[1].Value) }
-    }
-    $list += [PSCustomObject]@{ ProcessId = $p.ProcessId; Csrf = $csrf; Ports = @($ports | Select-Object -Unique) }
-  }
-  return $list
-}
-
-# Walk GetUserStatus JSON: any object with resetTime + remainingFraction (or a quotaInfo object; a missing remainingFraction there means 0 left)
-function Find-AgyQuotas($Node, [string]$Label, [string]$Key, [System.Collections.Generic.List[object]]$Out, [int]$Depth) {
-  if (($Depth -gt 14) -or ($null -eq $Node)) { return }
-  if ($Node -is [System.Array]) { foreach ($x in $Node) { Find-AgyQuotas $x $Label $Key $Out ($Depth + 1) }; return }
-  if (-not ($Node -is [System.Management.Automation.PSCustomObject])) { return }
-  $lbl = $Label
-  foreach ($n in @('label', 'displayName', 'modelName', 'model', 'name')) {
-    $v = $Node.PSObject.Properties[$n]
-    if ($v -and ($v.Value -is [string]) -and $v.Value) { $lbl = [string]$v.Value; break }
-  }
-  $rt = $Node.PSObject.Properties['resetTime']
-  $fr = $Node.PSObject.Properties['remainingFraction']
-  if ($rt -and $rt.Value -and ($fr -or ($Key -match '(?i)quota'))) {
-    $frac = 0.0
-    if ($fr -and ($null -ne $fr.Value)) { $frac = [double]$fr.Value }
-    $Out.Add([PSCustomObject]@{ Label = $lbl; Remaining = $frac; ResetTime = [string]$rt.Value; Key = $Key })
-  }
-  foreach ($p in $Node.PSObject.Properties) {
-    if (($p.Value -is [System.Management.Automation.PSCustomObject]) -or ($p.Value -is [System.Array])) { Find-AgyQuotas $p.Value $lbl $p.Name $Out ($Depth + 1) }
-  }
-}
-
-function Get-AgyOfficialUsage {
-  $r = [PSCustomObject]@{ Ok = $false; Reason = ''; Windows = @(); Quotas = 0 }
-  $servers = @(Get-AgyLanguageServers)
-  if ($servers.Count -eq 0) { $r.Reason = 'Antigravity is not running (language server not found)'; return $r }
-  $body = '{"metadata":{"ideName":"antigravity","extensionName":"antigravity","locale":"en"}}'
-  $txt = $null
-  foreach ($srv in $servers) {
-    foreach ($port in $srv.Ports) {
-      foreach ($scheme in @('https', 'http')) {
-        $t = Invoke-LocalJson ($scheme + '://127.0.0.1:' + $port + '/exa.language_server_pb.LanguageServerService/GetUserStatus') $body @{ 'X-Codeium-Csrf-Token' = $srv.Csrf; 'Connect-Protocol-Version' = '1' }
-        if ($t -and $t.TrimStart().StartsWith('{') -and ($t -match 'userStatus|quota|resetTime')) { $txt = $t; break }
-      }
-      if ($txt) { break }
-    }
-    if ($txt) { break }
-  }
-  if (-not $txt) { $r.Reason = "Antigravity GetUserStatus not reachable (servers=$($servers.Count))"; return $r }
-  try { Set-Content -Path $AgyRawFile -Value $txt -Encoding UTF8 } catch { }
-  $obj = $null
-  try { $obj = $txt | ConvertFrom-Json } catch { $r.Reason = 'Antigravity GetUserStatus is not JSON'; return $r }
-  $found = New-Object System.Collections.Generic.List[object]
-  Find-AgyQuotas $obj '' '' $found 0
-  $r.Quotas = $found.Count
-  if ($found.Count -eq 0) { $r.Reason = "no quota fields in GetUserStatus (saved to $AgyRawFile)"; return $r }
-  $use = @($found | Where-Object { $_.Label -match '(?i)gemini' })
-  if ($use.Count -eq 0) { $use = @($found) }
-  # Group by reset time: a reset more than 24h away is the weekly limit, otherwise the 5-hour limit (same as the app's Usage panel)
-  $now = [DateTime]::UtcNow
-  $groups = @{}
-  foreach ($q in $use) {
-    $t = [DateTime]::MinValue
-    if (-not [DateTime]::TryParse($q.ResetTime, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal, [ref]$t)) { continue }
-    $key = '5h'
-    if (($t - $now).TotalHours -gt 24) { $key = 'weekly' }
-    if ((-not $groups.ContainsKey($key)) -or ($q.Remaining -lt $groups[$key].Remaining) -or (($q.Remaining -eq $groups[$key].Remaining) -and ($t -gt $groups[$key].T))) {
-      $groups[$key] = [PSCustomObject]@{ Remaining = $q.Remaining; T = $t }
-    }
-  }
-  if ($groups.Count -eq 0) { $r.Reason = 'quota fields have no usable reset time'; return $r }
-  $wins = New-Object System.Collections.Generic.List[object]
-  foreach ($k in @('5h', 'weekly')) {
-    if ($groups.ContainsKey($k)) {
-      $label = (K '5\uc2dc\uac04')
-      if ($k -eq 'weekly') { $label = (K '\uc8fc\uac04') }
-      $wins.Add((New-UsageWindow -Key $k -Label $label -UsedPercent (100 - ($groups[$k].Remaining * 100)) -ResetAt ($groups[$k].T.ToString('o'))))
-    }
-  }
-  $r.Ok = $true
-  $r.Windows = @($wins)
-  return $r
-}
-
-function Format-Windows($Windows) {
-  return (@($Windows | ForEach-Object { "$($_.key) used=$($_.usedPercent)% reset=$($_.resetAt)" }) -join ', ')
-}
-
-function Send-OfficialSnapshot([string]$W, $Windows, [string]$Src, [object]$Cfg, [object]$Auth, [bool]$Force) {
-  $tight = @($Windows | Sort-Object { [int]$_.usedPercent } -Descending)[0]
-  $isLimited = ([int]$tight.usedPercent -ge $OfficialLimitUsedPercent)
-  $body = @{ worker = $W; by = 'usage-reporter:official'; source = 'official'; windows = @($Windows); limited = $isLimited; note = $Src }
-  $key = "$isLimited|" + (@($Windows | ForEach-Object { "$($_.key)=$([Math]::Floor([int]$_.usedPercent / 2) * 2)" }) -join ',')
-  $stFile = Join-Path $BaseDir "reporter-state-$W-official.json"
-  $last = $null
-  if (Test-Path $stFile) { try { $last = Get-Content -Path $stFile -Raw -Encoding UTF8 | ConvertFrom-Json } catch { } }
-  $due = $Force -or (-not $last) -or ([string]$last.key -ne $key)
-  if ((-not $due) -and $last.at) {
-    # The hub trusts official values for 30 min, so resend every 10 min even when unchanged
-    if (([DateTime]::UtcNow - [DateTime]::Parse([string]$last.at).ToUniversalTime()).TotalMinutes -ge 10) { $due = $true }
-  }
-  $summary = "$W official ($Src): limited=$isLimited $(Format-Windows $Windows)"
-  if ($DryRun) { Write-Log "DRY RUN (not sent) $summary"; return }
-  if (-not $due) { Write-Log "$summary (unchanged, not sent)"; return }
-  $res = Send-UsageSnapshot -Auth $Auth -BaseUrl $Cfg.hubBaseUrl -Body $body
-  if ($res.Ok) {
-    Set-Content -Path $stFile -Value (@{ key = $key; at = [DateTime]::UtcNow.ToString('o') } | ConvertTo-Json) -Encoding UTF8
-    Write-Log "$summary -> sent (HTTP $($res.Status))"
-  } else {
-    Write-Log "$summary -> send failed (HTTP $($res.Status)): $($res.Error)"
-  }
-}
-
-function Invoke-OfficialCycle([object]$Cfg, [object]$Auth, [bool]$Force) {
-  $claudeOk = $false
-  try {
-    $c = Get-ClaudeOfficialUsage
-    if ($c.Ok) { Send-OfficialSnapshot -W 'aside' -Windows $c.Windows -Src 'Claude usage API' -Cfg $Cfg -Auth $Auth -Force $Force; $claudeOk = $true }
-    else { Write-Log "aside official: $($c.Reason) -> using local log estimate" }
-  } catch { Write-Log "aside official error: $($_.Exception.Message)" }
-  try {
-    $a = Get-AgyOfficialUsage
-    if ($a.Ok) { Send-OfficialSnapshot -W 'agy' -Windows $a.Windows -Src 'Antigravity GetUserStatus' -Cfg $Cfg -Auth $Auth -Force $Force }
-    else { Write-Log "agy official: $($a.Reason)" }
-  } catch { Write-Log "agy official error: $($_.Exception.Message)" }
-  return $claudeOk
-}
-
-# ---------- commands ----------
 
 if ($Status) {
   $running = Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like '*ceo-hub-usage-reporter.ps1*' -and $_.ProcessId -ne $PID }
