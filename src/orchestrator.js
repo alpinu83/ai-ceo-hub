@@ -569,17 +569,39 @@ export async function notifyWebhook(settings, eventType, payload) {
 
 const LATEST_CEO_PRIORITY_LINE = '최신 타임스탬프의 CEO 지시가 최우선이며, 이전 본문·이전 메모의 반대 내용은 무시합니다.';
 
-function extractLatestCeoNote(task = {}) {
-  const fb = String(task?.ceoFeedback || '').trim();
-  if (fb) return { text: fb, at: task?.lastDecision?.at || task?.ceoDecision?.at || task?.updatedAt || '' };
-  const note = (Array.isArray(task?.leadNotes) ? task.leadNotes : []).find((n) => n && ['ceo', 'ceo_memo'].includes(n.kind) && String(n.text || '').trim());
-  if (!note) return null;
-  const cleaned = String(note.text || '')
-    .replace(/^\[대표님 결재 의견 반영\]\s*/, '')
-    .replace(/^대표님 수정 지시:\s*/, '')
+// 대표님 메모 원문만 남김 (실제 노트 형식: "[대표님 결재 의견 반영 · 시각 · 최신 지시 우선] … — 규칙", "대표님 수정 지시(시각, 최신·최우선): … — 규칙")
+const CEO_NOTE_PLACEHOLDERS = new Set(['수정 지시 후 재상신 요청', '대표님 수정 지시 (상세 메모 없음)', '대표님 결재 반려']);
+function cleanCeoNoteText(text = '') {
+  return String(text || '')
+    .replace(/^\[대표님 결재 의견 반영[^\]]*\]\s*/, '')
+    .replace(/^대표님\s*(수정 지시|중단·종료 지시|결재 반려|피드백\(보류 해제\))\s*(\([^)]*\))?\s*:\s*/, '')
+    .replace(/\s+—\s+(최신 CEO 지시가|이 업무는 접고).*$/s, '')
     .replace(/\s*\(최신 타임스탬프[^)]*\)\s*$/, '')
     .trim();
-  return cleaned ? { text: cleaned, at: note.at || '' } : null;
+}
+
+/** 이 업무에 남은 대표님 지시 중 시각이 가장 늦은 것 (ceoFeedback · ceo/ceo_memo 노트 비교, 시각 모르면 표기 생략) */
+function extractLatestCeoNote(task = {}) {
+  const cands = [];
+  const fb = String(task?.ceoFeedback || '').trim();
+  if (fb && !CEO_NOTE_PLACEHOLDERS.has(fb)) {
+    cands.push({ text: fb, at: task?.ceoDecision?.at || task?.lastDecision?.at || '', order: 0 });
+  }
+  (Array.isArray(task?.leadNotes) ? task.leadNotes : []).forEach((n, i) => {
+    if (!n || !['ceo', 'ceo_memo'].includes(n.kind)) return;
+    const text = cleanCeoNoteText(n.text);
+    if (!text || CEO_NOTE_PLACEHOLDERS.has(text) || CEO_NOTE_PLACEHOLDERS.has(String(n.text || '').trim())) return;
+    cands.push({ text, at: n.at || '', order: i + 1 });
+  });
+  if (!cands.length) return null;
+  const ts = (c) => {
+    const v = Date.parse(c.at || '');
+    return Number.isFinite(v) ? v : -Infinity;
+  };
+  // 시각이 가장 늦은 지시 우선. 시각이 같거나 모두 없으면 ceoFeedback → 최신 노트(leadNotes는 최신이 앞) 순
+  cands.sort((a, b) => ts(b) - ts(a) || a.order - b.order);
+  const best = cands[0];
+  return { text: best.text, at: Number.isFinite(ts(best)) ? best.at : '' };
 }
 
 export function buildDispatchPrompt(agent, task, mission, db = null) {
