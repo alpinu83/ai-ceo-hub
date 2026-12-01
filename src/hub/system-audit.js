@@ -13,6 +13,7 @@ import { sendTelegramReport } from '../telegram.js';
 import { leadSay } from './missions.js';
 import { notifyAllApprovalChannels } from './notify.js';
 import { notifyOutsourceCreated } from './task-results.js';
+import { resolveDevPolicyRoute } from './dev-policy.js';
 
 const BOT_IDS = ['agent_cue', 'agent_pickle', 'agent_muse', 'agent_vooy', 'agent_instinct'];
 const DEV_IDS = ['agent_aside', 'agent_agy'];
@@ -603,20 +604,23 @@ export async function handleSystemImprovementDecision(apr, decision, ceoNote = '
       ]
         .filter(Boolean)
         .join('\n');
+      const devRoute = resolveDevPolicyRoute(db.settings, { title: p.title, description: `${p.rationale || ''} ${p.concretePlan || ''}` });
       const { request, created } = createOutsourcingRequest(db, {
         kind: 'code',
-        worker: 'antigravity',
-        pinnedWorker: 'antigravity',
-        codeWorkflow: 'agy_then_aside',
+        worker: devRoute.worker,
+        pinnedWorker: devRoute.pinnedWorker,
+        codeWorkflow: devRoute.codeWorkflow,
+        ...(devRoute.deliverable ? { deliverable: devRoute.deliverable } : {}),
         missionId: liveApr.missionId || hubMission?.id || '',
         approvalId: liveApr.id,
         repo: targetRepo,
         branch: 'main',
         title: `[시스템 개선] ${p.title}`.slice(0, 120),
         goal,
-        reason: '총괄 팀장 시스템 회고 제안 → 대표님 승인 → AGY 구현 → Aside 검수',
+        reason: `총괄 팀장 시스템 회고 제안 → 대표님 승인 → 개발 지침(${devRoute.routeLabel})`,
         createdBy: 'CEO'
       });
+      request.devCase = devRoute.kase;
       liveApr.dispatchedOutsourceId = request.id;
       if (created) notifyOutsourceCreated(db, request);
       rememberFact(db, {

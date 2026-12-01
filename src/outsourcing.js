@@ -371,7 +371,7 @@ export function createOutsourcingRequest(db, spec = {}) {
     reviewRound: Number(spec.reviewRound) || (spec.reviewStage ? 1 : 0),
     sourceOutsourceId: spec.sourceOutsourceId || '',
     sourcePrUrl: spec.sourcePrUrl || '',
-    codeWorkflow: spec.codeWorkflow === 'agy_then_aside' ? 'agy_then_aside' : '',
+    codeWorkflow: ['agy_then_aside', 'design_first'].includes(spec.codeWorkflow) ? spec.codeWorkflow : '',
     effort: inferEffort({ kind, title: spec.title, goal: spec.goal, effort: spec.effort }),
     queuedAt: new Date().toISOString(),
     skipWorkers: [],

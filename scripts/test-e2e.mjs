@@ -2558,6 +2558,55 @@ async function runTests() {
       assert.ok(!appJsSrc.includes('/api/auth/telegram-request'), 'public/app.js must not call /api/auth/telegram-request');
     }
 
+    // 39. 바로 지시 코드 수정 요청도 저장된 개발 지침(devPolicy)을 그대로 따름 (작은 수정 / 큰 구현 / 위험·설계 우선)
+    {
+      const savePolRes = await fetch(`${BASE}/api/settings`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ devPolicy: { small: 'agy_aside', large: 'aside', risky: 'design_first', incident: 'aside' } })
+      });
+      assert.equal(savePolRes.status, 200, 'PUT /api/settings devPolicy should succeed');
+
+      const largeRes = await (
+        await fetch(`${BASE}/api/chat/send`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: '결재 알람 누르면 셈노트로 가는 버그 고쳐줘', missionId: '', quickOrder: true })
+        })
+      ).json();
+      const largeReq = (largeRes.state?.outsourcing || []).find((r) => r.id === largeRes.intake?.outsourceId);
+      assert.equal(largeReq?.kind, 'code');
+      assert.equal(largeReq?.devCase, 'large', 'bug fix should classify as large');
+      assert.equal(largeReq?.pinnedWorker, 'aside', 'large devPolicy=aside must route quickOrder directly to Aside');
+      assert.equal(largeReq?.codeWorkflow, '', 'aside solo route should not set agy_then_aside');
+
+      const smallRes = await (
+        await fetch(`${BASE}/api/chat/send`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: '홈 화면 버튼 오타 고쳐줘', missionId: '', quickOrder: true })
+        })
+      ).json();
+      const smallReq = (smallRes.state?.outsourcing || []).find((r) => r.id === smallRes.intake?.outsourceId);
+      assert.equal(smallReq?.kind, 'code');
+      assert.equal(smallReq?.devCase, 'small', 'typo fix should classify as small');
+      assert.equal(smallReq?.pinnedWorker, 'antigravity', 'small devPolicy=agy_aside must route to Antigravity first');
+      assert.equal(smallReq?.codeWorkflow, 'agy_then_aside', 'small devPolicy=agy_aside must enable agy_then_aside review');
+
+      const riskyRes = await (
+        await fetch(`${BASE}/api/chat/send`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: '홈 화면 로그인 보안 패치 고쳐줘', missionId: '', quickOrder: true })
+        })
+      ).json();
+      const riskyReq = (riskyRes.state?.outsourcing || []).find((r) => r.id === riskyRes.intake?.outsourceId);
+      assert.equal(riskyReq?.kind, 'code');
+      assert.equal(riskyReq?.devCase, 'risky', 'security patch should classify as risky');
+      assert.equal(riskyReq?.pinnedWorker, 'aside', 'risky devPolicy=design_first must route design to Aside');
+      assert.equal(riskyReq?.codeWorkflow, 'design_first', 'risky devPolicy=design_first must set design_first workflow');
+    }
+
     // Clean reset after tests
     await fetch(`${BASE}/api/reset`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: 'RESET-ALL-DATA' }) });
     console.log('✅ All AI CEO Hub E2E tests (REST + Continuous Project Loop + Team Lead Chat + Official MCP SDK + Async Pickle HTTPS Inbox + Heartbeat + Cascade Delete + Web Push + Telegram) passed!');
