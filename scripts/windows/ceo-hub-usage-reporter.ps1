@@ -993,30 +993,36 @@ function Get-AgyCloudUsage {
   return $r
 }
 
-# A window missing from one answer (e.g. Google sent only the 5h or only the weekly bucket) keeps its last value
-# until its own reset time, so a nearly used-up weekly limit is not forgotten between reads.
+# A window missing from one answer keeps its last value for up to 30 minutes (and never past its own reset time),
+# so one incomplete read does not flip AGY between "limited" and "free". Longer than that, a missing window is treated
+# as gone: Google also drops a window after an early reset (e.g. a quota reset gift on 12/1).
 function Merge-CachedWindows([string]$W, $Windows) {
   $file = Join-Path $BaseDir "official-windows-$W.json"
   $now = [DateTime]::UtcNow
   $out = New-Object System.Collections.Generic.List[object]
   $keys = @{}
-  foreach ($x in @($Windows)) { $out.Add($x); $keys[[string]$x.key] = $true }
+  foreach ($x in @($Windows)) { $out.Add(@{ key = [string]$x.key; label = [string]$x.label; usedPercent = [int]$x.usedPercent; resetAt = [string]$x.resetAt; seenAt = $now.ToString('o') }); $keys[[string]$x.key] = $true }
   if (Test-Path $file) {
     try {
       # PS 5.1 ConvertFrom-Json returns a JSON array as one object: unroll it with ForEach-Object
       $cached = Get-Content -Path $file -Raw -Encoding UTF8 | ConvertFrom-Json
       foreach ($c in @($cached | ForEach-Object { $_ })) {
-        if (-not $c -or $keys.ContainsKey([string]$c.key) -or (-not $c.resetAt)) { continue }
+        if (-not $c -or $keys.ContainsKey([string]$c.key) -or (-not $c.resetAt) -or (-not $c.seenAt)) { continue }
         $t = [DateTime]::MinValue
-        if ([DateTime]::TryParse([string]$c.resetAt, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal, [ref]$t) -and ($t -gt $now)) {
-          $out.Add(@{ key = [string]$c.key; label = [string]$c.label; usedPercent = [int]$c.usedPercent; resetAt = [string]$c.resetAt })
+        $s = [DateTime]::MinValue
+        $okT = [DateTime]::TryParse([string]$c.resetAt, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal, [ref]$t)
+        $okS = [DateTime]::TryParse([string]$c.seenAt, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal, [ref]$s)
+        if ($okT -and $okS -and ($t -gt $now) -and (($now - $s).TotalMinutes -lt 30)) {
+          $out.Add(@{ key = [string]$c.key; label = [string]$c.label; usedPercent = [int]$c.usedPercent; resetAt = [string]$c.resetAt; seenAt = [string]$c.seenAt })
           $keys[[string]$c.key] = $true
         }
       }
     } catch { }
   }
   try { Set-Content -Path $file -Value (ConvertTo-Json -InputObject @($out.ToArray()) -Depth 4) -Encoding UTF8 } catch { }
-  return $out.ToArray()
+  $send = New-Object System.Collections.Generic.List[object]
+  foreach ($x in $out) { $send.Add(@{ key = $x.key; label = $x.label; usedPercent = $x.usedPercent; resetAt = $x.resetAt }) }
+  return $send.ToArray()
 }
 
 function Format-Windows($Windows) {
