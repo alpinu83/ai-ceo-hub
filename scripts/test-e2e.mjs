@@ -2166,6 +2166,35 @@ async function runTests() {
       assert.equal(deskMod.agyLeadAvailable(okDb), true, 'AGY becomes available again once the limit clears');
     }
 
+
+    // 28. 공식 사용량(5시간·주간) 스냅샷: 앱이 보여 주는 값을 그대로 쓰고, 30분 넘게 안 오면 건수 기준으로 돌아감
+    {
+      const usageMod2 = await import('../src/subscription-usage.js');
+      const offDb = { settings: {}, outsourcing: [], leadJobs: [], agentConnections: {} };
+      const resetSoon = new Date(Date.now() + 90 * 60 * 1000).toISOString();
+      const resetWeek = new Date(Date.now() + 53 * 3600 * 1000).toISOString();
+      const snapA = usageMod2.saveUsageSnapshot(offDb, { worker: 'aside', source: 'official', limited: false, windows: [{ key: '5h', label: '5시간', usedPercent: 29, resetAt: resetSoon }, { key: 'weekly', label: '주간', usedPercent: 23, resetAt: resetWeek }] }, 'usage-reporter:official');
+      assert.equal(snapA.source, 'official');
+      assert.equal(snapA.remainingPercent, 71, 'remaining comes from the most-used window');
+      const snapG = usageMod2.saveUsageSnapshot(offDb, { worker: 'agy', source: 'official', limited: true, windows: [{ key: '5h', label: '5시간', usedPercent: 33, resetAt: resetSoon }, { key: 'weekly', label: '주간', usedPercent: 98, resetAt: resetWeek }] }, 'usage-reporter:official');
+      assert.equal(snapG.remainingPercent, 2);
+      const u = usageMod2.computeSubscriptionUsage(offDb);
+      const ua = u.workers.find((w) => w.id === 'aside');
+      const ug = u.workers.find((w) => w.id === 'agy');
+      assert.equal(ua.source, 'official', 'official snapshot drives the gauge');
+      assert.equal(ua.usedPercent, 29);
+      assert.equal(ua.windows.length, 2, 'both windows are exposed for the widget');
+      assert.equal(ug.source, 'limited', 'official limited shows as limit reached');
+      assert.equal(ug.level, 'limit');
+      assert.equal(usageMod2.agyUsageLimited(offDb), true, 'fresh official limit blocks AGY');
+      offDb.subscriptionSnapshots.agy.at = new Date(Date.now() - 40 * 60 * 1000).toISOString();
+      offDb.subscriptionSnapshots.aside.at = new Date(Date.now() - 40 * 60 * 1000).toISOString();
+      assert.equal(usageMod2.agyUsageLimited(offDb), false, 'stale official limit (>30 min) no longer blocks AGY');
+      const u2 = usageMod2.computeSubscriptionUsage(offDb);
+      assert.equal(u2.workers.find((w) => w.id === 'aside').source, 'count', 'stale official value falls back to counts');
+      assert.equal(u2.workers.find((w) => w.id === 'aside').windows, null);
+    }
+
     // Clean reset after tests
     await fetch(`${BASE}/api/reset`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: 'RESET-ALL-DATA' }) });
     console.log('✅ All AI CEO Hub E2E tests (REST + Continuous Project Loop + Team Lead Chat + Official MCP SDK + Async Pickle HTTPS Inbox + Heartbeat + Cascade Delete + Web Push + Telegram) passed!');
