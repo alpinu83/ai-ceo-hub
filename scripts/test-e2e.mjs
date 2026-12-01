@@ -2024,6 +2024,27 @@ async function runTests() {
       assert.ok(reassignedPrompt.startsWith('[최신 대표님 지시'), 'reassigned dispatchPrompt must preserve latest CEO directive at the very top');
       assert.ok(reassignedPrompt.includes('미니앱 2종만 우선 출시'), 'reassigned dispatchPrompt preserves CEO feedback text');
 
+      // C-1: 예전 ceoFeedback보다 나중에 붙은 대표님 메모(ceo_memo)가 선두에 와야 함 (시각 비교)
+      const staleFbTask = {
+        ...targetTask,
+        ceoFeedback: '예전 지시: 티스토리 글 3편 먼저 작성',
+        ceoDecision: { action: 'revision_requested', feedback: '예전 지시: 티스토리 글 3편 먼저 작성', at: '2026-11-29T01:00:00.000Z' },
+        updatedAt: '2026-12-01T00:00:00.000Z',
+        leadNotes: [
+          {
+            at: '2026-11-30T09:00:00.000Z',
+            kind: 'ceo_memo',
+            text: '[대표님 결재 의견 반영 · 11/30 18:00 · 최신 지시 우선] 티스토리는 중단하고 미니앱 출시에 집중 — 최신 CEO 지시가 이전 본문·이전 메모와 충돌하면 항상 최신 타임스탬프의 CEO 지시가 최우선이며, 이전 반대 내용은 무시한다.'
+          }
+        ]
+      };
+      const staleFbPrompt = orch.buildDispatchPrompt(mockDb.agents[3], staleFbTask, mockMission, mockDb);
+      const headBlock = staleFbPrompt.split('\n\n')[0];
+      assert.ok(headBlock.startsWith('[최신 대표님 지시 · 11/30 18:00 · 최우선]'), 'newest CEO memo (by timestamp) must lead with its own KST stamp');
+      assert.ok(headBlock.includes('티스토리는 중단하고 미니앱 출시에 집중'), 'header carries the newer CEO memo');
+      assert.ok(!headBlock.includes('예전 지시'), 'older ceoFeedback must not be labeled as latest');
+      assert.ok(!headBlock.includes('[대표님 결재 의견 반영'), 'header body is cleaned of note prefix');
+
       // Dev team (Aside/AGY) outsource context also includes shared mission context & acceptance criteria
       const outCtx = taskResults.buildOutsourceContext(mockDb, mockMission, targetTask);
       assert.ok(outCtx.includes('[공유 작전 맥락 — 전 팀원 동기화]'), 'outsource context must include shared mission context');
