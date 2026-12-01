@@ -1,7 +1,11 @@
 #Requires -Version 5.1
 <#
-  CEO Hub <- Local AI usage reporter (Aside / Claude, plus a manual/hook one-shot for any worker)
-  - Reads ONLY local evidence on this PC (no AI calls, no browser, no credential files are read):
+  CEO Hub <- Local AI usage reporter (Aside / Claude, AGY / Antigravity, plus a manual/hook one-shot for any worker)
+  - Official usage first (same numbers the apps show; only % and reset times are sent):
+      a) Claude 5h / weekly: api.anthropic.com/api/oauth/usage with the Claude Code login token of this PC
+         (the token is read locally for that one request; never logged, printed or sent to CEO Hub)
+      b) AGY 5h / weekly: local Antigravity language server (127.0.0.1) GetUserStatus model quota
+  - Fallback for Aside when (a) is unavailable: local evidence on this PC (no AI calls, no browser):
       1) Claude Code local session logs (%USERPROFILE%\.claude\projects\**\*.jsonl or CLAUDE_CONFIG_DIR):
          token usage per assistant message -> current 5-hour block and its reset time,
          "usage limit reached" / rate_limit_error lines -> limited=true (+ reset time when the text has one)
@@ -337,6 +341,8 @@ function Get-SnapshotKey([hashtable]$Body) {
 }
 
 function Invoke-ReportCycle([object]$Cfg, [object]$Auth, [bool]$Force) {
+  # Official usage first (Claude 5h/weekly, AGY 5h/weekly). When Claude official works, the local-log estimate for Aside is skipped.
+  if (Invoke-OfficialCycle -Cfg $Cfg -Auth $Auth -Force $Force) { return }
   $snap = Build-AsideSnapshot -Cfg $Cfg
   $state = Load-State
   if (-not $snap.Body) {
@@ -365,6 +371,262 @@ function Invoke-ReportCycle([object]$Cfg, [object]$Auth, [bool]$Force) {
   } else {
     Write-Log "$summary -> send failed (HTTP $($res.Status)): $($res.Error)"
   }
+}
+
+# ---------- official usage (the same numbers the apps show) ----------
+# Claude (Aside runs on the Claude Code login of this PC):
+#   GET https://api.anthropic.com/api/oauth/usage with the Claude Code OAuth token (~/.claude/.credentials.json).
+#   The token is read only to make this one request. It is never logged, printed, saved elsewhere or sent to CEO Hub.
+# AGY (Antigravity): the local Antigravity language server on 127.0.0.1 -> GetUserStatus (model quota: remaining fraction + reset time).
+# Only percentages and reset times are sent to CEO Hub. If an official source is not available, the old local-log estimate is used.
+$OfficialLimitUsedPercent = 98
+$AgyRawFile = Join-Path $BaseDir 'agy-user-status.json'
+
+if (-not ('CeoHubLocalTls' -as [type])) {
+  Add-Type -TypeDefinition @'
+using System;
+using System.Net;
+using System.Net.Security;
+using System.Security.Cryptography.X509Certificates;
+public static class CeoHubLocalTls {
+  public static bool LoopbackOnly(object sender, X509Certificate cert, X509Chain chain, SslPolicyErrors errors) {
+    if (errors == SslPolicyErrors.None) return true;
+    HttpWebRequest req = sender as HttpWebRequest;
+    if (req != null && req.RequestUri != null && (req.RequestUri.Host == "127.0.0.1" || req.RequestUri.Host == "localhost")) return true;
+    return false;
+  }
+}
+'@
+}
+$LoopbackTlsCallback = [System.Delegate]::CreateDelegate([System.Net.Security.RemoteCertificateValidationCallback], [CeoHubLocalTls].GetMethod('LoopbackOnly'))
+
+function New-UsageWindow([string]$Key, [string]$Label, [double]$UsedPercent, [string]$ResetAt) {
+  $u = [Math]::Max(0, [Math]::Min(100, [Math]::Round($UsedPercent)))
+  $w = @{ key = $Key; label = $Label; usedPercent = [int]$u }
+  if ($ResetAt) {
+    $t = [DateTime]::MinValue
+    if ([DateTime]::TryParse($ResetAt, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal, [ref]$t)) { $w.resetAt = $t.ToString('o') }
+  }
+  return $w
+}
+
+function Get-ClaudeCredentialPath {
+  $cands = New-Object System.Collections.Generic.List[string]
+  if ($env:CLAUDE_CONFIG_DIR) { foreach ($d in ($env:CLAUDE_CONFIG_DIR -split ',')) { if ($d.Trim()) { $cands.Add((Join-Path $d.Trim() '.credentials.json')) } } }
+  $cands.Add((Join-Path $env:USERPROFILE '.claude\.credentials.json'))
+  foreach ($c in $cands) { if (Test-Path $c) { return $c } }
+  return $null
+}
+
+function Get-ClaudeOfficialUsage {
+  $r = [PSCustomObject]@{ Ok = $false; Reason = ''; Windows = @() }
+  $path = Get-ClaudeCredentialPath
+  if (-not $path) { $r.Reason = 'Claude Code login file not found (~/.claude/.credentials.json)'; return $r }
+  $tok = ''
+  $exp = 0
+  try {
+    $j = Get-Content -Path $path -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($j.claudeAiOauth) {
+      $tok = [string]$j.claudeAiOauth.accessToken
+      if ($j.claudeAiOauth.expiresAt) { $exp = [double]$j.claudeAiOauth.expiresAt }
+    }
+  } catch { $r.Reason = 'cannot read the Claude Code login file'; return $r }
+  if (-not $tok) { $r.Reason = 'no Claude OAuth token in the login file'; return $r }
+  if (($exp -gt 0) -and ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -gt $exp)) { $tok = ''; $r.Reason = 'Claude login token expired (it refreshes on the next Aside/Claude Code use)'; return $r }
+  $res = $null
+  try {
+    $req = [System.Net.HttpWebRequest]::Create('https://api.anthropic.com/api/oauth/usage')
+    $req.Method = 'GET'
+    $req.Timeout = 20000
+    $req.ReadWriteTimeout = 20000
+    $req.Accept = 'application/json'
+    $req.UserAgent = 'ceo-hub-usage-reporter'
+    $req.Headers.Add('Authorization', 'Bearer ' + $tok)
+    $req.Headers.Add('anthropic-beta', 'oauth-2025-04-20')
+    $resp = $req.GetResponse()
+    $rd = New-Object System.IO.StreamReader($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)
+    try { $res = $rd.ReadToEnd() | ConvertFrom-Json } finally { $rd.Dispose(); $resp.Close() }
+  } catch [System.Net.WebException] {
+    $code = 0
+    if ($_.Exception.Response) { $code = [int]$_.Exception.Response.StatusCode }
+    $r.Reason = "Claude usage API failed (HTTP $code)"
+    return $r
+  } catch {
+    $r.Reason = 'Claude usage API failed'
+    return $r
+  } finally { $tok = '' }
+  $wins = New-Object System.Collections.Generic.List[object]
+  $map = @(
+    @('five_hour', '5h', (K '5\uc2dc\uac04')),
+    @('seven_day', 'weekly', (K '\uc8fc\uac04')),
+    @('seven_day_opus', 'weekly_opus', (K 'Opus \uc8fc\uac04'))
+  )
+  foreach ($m in $map) {
+    $p = $res.PSObject.Properties[$m[0]]
+    if ($p -and $p.Value -and ($p.Value.PSObject.Properties['utilization']) -and ($null -ne $p.Value.utilization)) {
+      $wins.Add((New-UsageWindow -Key $m[1] -Label $m[2] -UsedPercent ([double]$p.Value.utilization) -ResetAt ([string]$p.Value.resets_at)))
+    }
+  }
+  if ($wins.Count -eq 0) { $r.Reason = 'Claude usage API returned no windows'; return $r }
+  $r.Ok = $true
+  $r.Windows = @($wins)
+  return $r
+}
+
+function Invoke-LocalJson([string]$Url, [string]$Json, [hashtable]$Headers) {
+  try {
+    $req = [System.Net.HttpWebRequest]::Create($Url)
+    $req.Method = 'POST'
+    $req.Timeout = 5000
+    $req.ReadWriteTimeout = 5000
+    $req.Proxy = $null
+    $req.ContentType = 'application/json'
+    $req.Accept = 'application/json'
+    if ($Url.StartsWith('https')) { $req.ServerCertificateValidationCallback = $LoopbackTlsCallback }
+    foreach ($k in $Headers.Keys) { if ($Headers[$k]) { $req.Headers.Add($k, [string]$Headers[$k]) } }
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($Json)
+    $req.ContentLength = $bytes.Length
+    $s = $req.GetRequestStream()
+    try { $s.Write($bytes, 0, $bytes.Length) } finally { $s.Dispose() }
+    $resp = $req.GetResponse()
+    $rd = New-Object System.IO.StreamReader($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)
+    try { return $rd.ReadToEnd() } finally { $rd.Dispose(); $resp.Close() }
+  } catch { return $null }
+}
+
+function Get-AgyLanguageServers {
+  $list = @()
+  $procs = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^language_server' -and $_.CommandLine -and ($_.CommandLine -match '(?i)antigravity') })
+  foreach ($p in $procs) {
+    $csrf = ''
+    $m = [System.Text.RegularExpressions.Regex]::Match($p.CommandLine, '--csrf_token[= ]+"?([A-Za-z0-9_\-]+)')
+    if ($m.Success) { $csrf = $m.Groups[1].Value }
+    $ports = New-Object System.Collections.Generic.List[int]
+    try { foreach ($c in @(Get-NetTCPConnection -State Listen -OwningProcess $p.ProcessId -ErrorAction SilentlyContinue)) { $ports.Add([int]$c.LocalPort) } } catch { }
+    foreach ($pat in @('--extension_server_port[= ]+(\d+)', '--server_port[= ]+(\d+)', '--http_server_port[= ]+(\d+)')) {
+      foreach ($mm in [System.Text.RegularExpressions.Regex]::Matches($p.CommandLine, $pat)) { $ports.Add([int]$mm.Groups[1].Value) }
+    }
+    $list += [PSCustomObject]@{ ProcessId = $p.ProcessId; Csrf = $csrf; Ports = @($ports | Select-Object -Unique) }
+  }
+  return $list
+}
+
+# Walk GetUserStatus JSON: any object with resetTime + remainingFraction (or a quotaInfo object; a missing remainingFraction there means 0 left)
+function Find-AgyQuotas($Node, [string]$Label, [string]$Key, [System.Collections.Generic.List[object]]$Out, [int]$Depth) {
+  if (($Depth -gt 14) -or ($null -eq $Node)) { return }
+  if ($Node -is [System.Array]) { foreach ($x in $Node) { Find-AgyQuotas $x $Label $Key $Out ($Depth + 1) }; return }
+  if (-not ($Node -is [System.Management.Automation.PSCustomObject])) { return }
+  $lbl = $Label
+  foreach ($n in @('label', 'displayName', 'modelName', 'model', 'name')) {
+    $v = $Node.PSObject.Properties[$n]
+    if ($v -and ($v.Value -is [string]) -and $v.Value) { $lbl = [string]$v.Value; break }
+  }
+  $rt = $Node.PSObject.Properties['resetTime']
+  $fr = $Node.PSObject.Properties['remainingFraction']
+  if ($rt -and $rt.Value -and ($fr -or ($Key -match '(?i)quota'))) {
+    $frac = 0.0
+    if ($fr -and ($null -ne $fr.Value)) { $frac = [double]$fr.Value }
+    $Out.Add([PSCustomObject]@{ Label = $lbl; Remaining = $frac; ResetTime = [string]$rt.Value; Key = $Key })
+  }
+  foreach ($p in $Node.PSObject.Properties) {
+    if (($p.Value -is [System.Management.Automation.PSCustomObject]) -or ($p.Value -is [System.Array])) { Find-AgyQuotas $p.Value $lbl $p.Name $Out ($Depth + 1) }
+  }
+}
+
+function Get-AgyOfficialUsage {
+  $r = [PSCustomObject]@{ Ok = $false; Reason = ''; Windows = @(); Quotas = 0 }
+  $servers = @(Get-AgyLanguageServers)
+  if ($servers.Count -eq 0) { $r.Reason = 'Antigravity is not running (language server not found)'; return $r }
+  $body = '{"metadata":{"ideName":"antigravity","extensionName":"antigravity","locale":"en"}}'
+  $txt = $null
+  foreach ($srv in $servers) {
+    foreach ($port in $srv.Ports) {
+      foreach ($scheme in @('https', 'http')) {
+        $t = Invoke-LocalJson ($scheme + '://127.0.0.1:' + $port + '/exa.language_server_pb.LanguageServerService/GetUserStatus') $body @{ 'X-Codeium-Csrf-Token' = $srv.Csrf; 'Connect-Protocol-Version' = '1' }
+        if ($t -and $t.TrimStart().StartsWith('{') -and ($t -match 'userStatus|quota|resetTime')) { $txt = $t; break }
+      }
+      if ($txt) { break }
+    }
+    if ($txt) { break }
+  }
+  if (-not $txt) { $r.Reason = "Antigravity GetUserStatus not reachable (servers=$($servers.Count))"; return $r }
+  try { Set-Content -Path $AgyRawFile -Value $txt -Encoding UTF8 } catch { }
+  $obj = $null
+  try { $obj = $txt | ConvertFrom-Json } catch { $r.Reason = 'Antigravity GetUserStatus is not JSON'; return $r }
+  $found = New-Object System.Collections.Generic.List[object]
+  Find-AgyQuotas $obj '' '' $found 0
+  $r.Quotas = $found.Count
+  if ($found.Count -eq 0) { $r.Reason = "no quota fields in GetUserStatus (saved to $AgyRawFile)"; return $r }
+  $use = @($found | Where-Object { $_.Label -match '(?i)gemini' })
+  if ($use.Count -eq 0) { $use = @($found) }
+  # Group by reset time: a reset more than 24h away is the weekly limit, otherwise the 5-hour limit (same as the app's Usage panel)
+  $now = [DateTime]::UtcNow
+  $groups = @{}
+  foreach ($q in $use) {
+    $t = [DateTime]::MinValue
+    if (-not [DateTime]::TryParse($q.ResetTime, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal, [ref]$t)) { continue }
+    $key = '5h'
+    if (($t - $now).TotalHours -gt 24) { $key = 'weekly' }
+    if ((-not $groups.ContainsKey($key)) -or ($q.Remaining -lt $groups[$key].Remaining) -or (($q.Remaining -eq $groups[$key].Remaining) -and ($t -gt $groups[$key].T))) {
+      $groups[$key] = [PSCustomObject]@{ Remaining = $q.Remaining; T = $t }
+    }
+  }
+  if ($groups.Count -eq 0) { $r.Reason = 'quota fields have no usable reset time'; return $r }
+  $wins = New-Object System.Collections.Generic.List[object]
+  foreach ($k in @('5h', 'weekly')) {
+    if ($groups.ContainsKey($k)) {
+      $label = (K '5\uc2dc\uac04')
+      if ($k -eq 'weekly') { $label = (K '\uc8fc\uac04') }
+      $wins.Add((New-UsageWindow -Key $k -Label $label -UsedPercent (100 - ($groups[$k].Remaining * 100)) -ResetAt ($groups[$k].T.ToString('o'))))
+    }
+  }
+  $r.Ok = $true
+  $r.Windows = @($wins)
+  return $r
+}
+
+function Format-Windows($Windows) {
+  return (@($Windows | ForEach-Object { "$($_.key) used=$($_.usedPercent)% reset=$($_.resetAt)" }) -join ', ')
+}
+
+function Send-OfficialSnapshot([string]$W, $Windows, [string]$Src, [object]$Cfg, [object]$Auth, [bool]$Force) {
+  $tight = @($Windows | Sort-Object { [int]$_.usedPercent } -Descending)[0]
+  $isLimited = ([int]$tight.usedPercent -ge $OfficialLimitUsedPercent)
+  $body = @{ worker = $W; by = 'usage-reporter:official'; source = 'official'; windows = @($Windows); limited = $isLimited; note = $Src }
+  $key = "$isLimited|" + (@($Windows | ForEach-Object { "$($_.key)=$([Math]::Floor([int]$_.usedPercent / 2) * 2)" }) -join ',')
+  $stFile = Join-Path $BaseDir "reporter-state-$W-official.json"
+  $last = $null
+  if (Test-Path $stFile) { try { $last = Get-Content -Path $stFile -Raw -Encoding UTF8 | ConvertFrom-Json } catch { } }
+  $due = $Force -or (-not $last) -or ([string]$last.key -ne $key)
+  if ((-not $due) -and $last.at) {
+    # The hub trusts official values for 30 min, so resend every 10 min even when unchanged
+    if (([DateTime]::UtcNow - [DateTime]::Parse([string]$last.at).ToUniversalTime()).TotalMinutes -ge 10) { $due = $true }
+  }
+  $summary = "$W official ($Src): limited=$isLimited $(Format-Windows $Windows)"
+  if ($DryRun) { Write-Log "DRY RUN (not sent) $summary"; return }
+  if (-not $due) { Write-Log "$summary (unchanged, not sent)"; return }
+  $res = Send-UsageSnapshot -Auth $Auth -BaseUrl $Cfg.hubBaseUrl -Body $body
+  if ($res.Ok) {
+    Set-Content -Path $stFile -Value (@{ key = $key; at = [DateTime]::UtcNow.ToString('o') } | ConvertTo-Json) -Encoding UTF8
+    Write-Log "$summary -> sent (HTTP $($res.Status))"
+  } else {
+    Write-Log "$summary -> send failed (HTTP $($res.Status)): $($res.Error)"
+  }
+}
+
+function Invoke-OfficialCycle([object]$Cfg, [object]$Auth, [bool]$Force) {
+  $claudeOk = $false
+  try {
+    $c = Get-ClaudeOfficialUsage
+    if ($c.Ok) { Send-OfficialSnapshot -W 'aside' -Windows $c.Windows -Src 'Claude usage API' -Cfg $Cfg -Auth $Auth -Force $Force; $claudeOk = $true }
+    else { Write-Log "aside official: $($c.Reason) -> using local log estimate" }
+  } catch { Write-Log "aside official error: $($_.Exception.Message)" }
+  try {
+    $a = Get-AgyOfficialUsage
+    if ($a.Ok) { Send-OfficialSnapshot -W 'agy' -Windows $a.Windows -Src 'Antigravity GetUserStatus' -Cfg $Cfg -Auth $Auth -Force $Force }
+    else { Write-Log "agy official: $($a.Reason)" }
+  } catch { Write-Log "agy official error: $($_.Exception.Message)" }
+  return $claudeOk
 }
 
 # ---------- commands ----------
