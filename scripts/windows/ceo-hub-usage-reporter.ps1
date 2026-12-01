@@ -478,7 +478,7 @@ function Get-ClaudeOfficialUsage {
   }
   if ($wins.Count -eq 0) { $r.Reason = 'Claude usage API returned no windows'; return $r }
   $r.Ok = $true
-  $r.Windows = @($wins)
+  $r.Windows = $wins.ToArray()  # PS 5.1: @(List) -> "Argument types do not match"
   return $r
 }
 
@@ -616,7 +616,7 @@ function Get-AgyOfficialUsage {
     }
   }
   $r.Ok = $true
-  $r.Windows = @($wins)
+  $r.Windows = $wins.ToArray()  # PS 5.1: @(List) -> "Argument types do not match"
   return $r
 }
 
