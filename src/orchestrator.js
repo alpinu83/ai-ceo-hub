@@ -1609,8 +1609,9 @@ ${companyContextFor(mission?.id, { compact: true })}`;
 }
 
 const MilestoneWorkSchema = z.object({
-  milestoneDone: z.boolean().describe('지금까지의 결과물로 이 마일스톤의 완료 기준(doneWhen)을 충족했으면 true'),
-  report: z.string().describe('대표님께 드리는 2~3문장 진행 보고 (확인된 사실만)'),
+  milestoneDone: z.boolean().describe('완료 기준(doneWhen)의 모든 조건이 결과물 속 실제 증거(URL·수치·파일·확인 시각)로 충족됐을 때만 true. 진행 중·예약됨·부분·날짜 전·다른 프로젝트로 옮김은 false'),
+
+  report: z.string().describe('대표님께 드리는 2~3문장 진행 보고 (확인된 사실만, 추정은 "추정" 표시). 이 마일스톤을 다른 프로젝트로 옮겼거나 대표님이 범위에서 뺐으면 맨 앞에 "[범위 제외]"'),
   synthesis: z
     .string()
     .optional()
@@ -1636,8 +1637,14 @@ export async function planMilestoneWork({ mission, milestone, digest, agents, se
   const leadAgent = agents.find((a) => a.id === (mission?.leadAgentId || 'agent_gemini_neon')) || agents[0];
   const chain = buildLeadModelChain(leadAgent, settings, agents);
   if (!chain.length && !hasLeadDeskWorker()) throw new Error('사용 가능한 AI 엔진 없음');
-  const system = `당신은 속도 중심 지휘자(Orchestrator)인 총괄 팀장(${leadAgent.name})입니다. 지금 마일스톤을 가장 빠르고 확실한 경로로 끝내세요.
-- 먼저 지금까지의 결과물이 마일스톤 완료 기준을 충족하는지 판정하세요(milestoneDone). 핵심 조건이 이미 충족됐으면 사소한 추가 조사 없이 바로 milestoneDone=true로 다음 마일스톤으로 넘어가세요.
+  const system = `당신은 총괄 팀장(${leadAgent.name})입니다. 대표님께 올라가는 판정은 사실과 맞아야 하므로, 속도보다 판정의 정확성이 먼저입니다.
+[완료 판정 규칙: milestoneDone=true는 아래를 모두 만족할 때만]
+1) 완료 기준(doneWhen)을 조건별로 나눠, 각 조건이 결과물 속 실제 증거(URL·수치·파일·확인 시각)로 충족됐는지 하나씩 확인하세요. 증거가 없거나 "진행 중·예약됨·가동 중·부분·일부"이면 미충족입니다.
+2) 기준에 날짜(예: 12/14까지)가 있으면, 오늘이 그 날짜를 지나 데이터가 다 모이기 전에는 false입니다. 측정·예약 작업이 돌고 있다는 사실은 완료가 아닙니다.
+3) 다른 프로젝트로 옮겼거나 대표님이 범위에서 뺀 일은 '완료'가 아닙니다. milestoneDone=false로 두고 report 맨 앞에 "[범위 제외]"라고 쓰세요 (완료가 아니라 범위 제외로 닫힘).
+4) 이미 진행 중인 측정·예약·작업이 기준을 채우는 중이면 같은 일을 다시 배정하지 말고 tasks를 비운 채, report에 그 사실과 다음 판정 가능 날짜를 쓰세요.
+5) 대표님 고정 지침·최근 결정(매일 게시 같은 지속 지시 포함)과 어긋나는 판정을 하지 마세요.
+- 위 규칙으로 미충족이면, 완료 기준 달성에 꼭 필요한 핵심 작업만 고르세요.
 - 아직이면, 완료 기준 달성에 **꼭 필요한 핵심 작업 1~3개만** 배정하세요(최대 4개). 놀고 있는 봇을 채우기 위해 곁가지 조사·요약표·안내문구를 억지로 만들지 마세요.
 - 앱/코드 구현·배포·자동화·콘솔 실측처럼 목표가 분명한 실행 작업은 느린 비동기 봇을 거치지 말고 개발팀(Aside·AGY)에 바로 직행시키세요.
 - 이미 끝난 일을 반복하지 마세요. 업무 브리핑의 "절대 하지 말 것"을 지키세요.
@@ -1645,7 +1652,9 @@ export async function planMilestoneWork({ mission, milestone, digest, agents, se
 [조직도]
 ${teamLoad}
 ${companyContextFor(mission?.id, { compact: true })}`;
-  const prompt = `[현재 마일스톤] ${milestone.title}
+  const todayKst = new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
+  const prompt = `[오늘] ${todayKst} (KST)
+[현재 마일스톤] ${milestone.title}
 [완료 기준] ${milestone.doneWhen}
 [지금까지 결과물]
 ${deliverablesText || '(아직 없음)'}
