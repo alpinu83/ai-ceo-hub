@@ -230,7 +230,7 @@ const COST_LABELS = {
 const STATUS_META = {
   queued: { label: '팀장 추진 중', cls: 'badge-neutral' },
   running: { label: '자동 작업 중', cls: 'badge-blue' },
-  awaiting_bridge: { label: '외부 봇 위임됨', cls: 'badge-blue' },
+  awaiting_bridge: { label: '봇 팀원 위임됨', cls: 'badge-blue' },
   review_pending: { label: '팀장 검수 대기', cls: 'badge-amber' },
   outsourced: { label: '개발팀 진행 중', cls: 'badge-blue' },
   awaiting_approval: { label: 'CEO 결재 대기', cls: 'badge-amber' },
@@ -1595,7 +1595,7 @@ function renderUnifiedTasksView(tasks, mission = null) {
   const filters = [
     { key: 'all', label: '전체', match: () => true },
     { key: 'active', label: '추진 중', match: (t) => t.status === 'queued' || t.status === 'running' },
-    { key: 'external', label: '외부 봇', match: (t) => t.status === 'awaiting_bridge' },
+    { key: 'external', label: '봇 팀원', match: (t) => t.status === 'awaiting_bridge' },
     { key: 'approval', label: 'CEO 결재', match: (t) => t.status === 'awaiting_approval' },
     { key: 'done', label: '완료', match: (t) => t.status === 'completed' || t.status === 'rejected' }
   ];
@@ -4836,8 +4836,8 @@ function bindEvents() {
         const tok = encodeURIComponent(state.settings?.mcpToken || '');
         const res = await api(`/api/agent-inbox/${encodeURIComponent(inboxKey)}?token=${tok}&dryRun=1`);
         const headerLine = res.externalBotConnected
-          ? `✅ 서버 수신함 정상 · 실제 외부 봇 접속 기록 있음 (${formatRelativeTime(res.lastExternalSeenAt)})`
-          : `⚠️ 서버 수신함 주소는 열려있으나, 실제 외부 봇(${res.agent?.name || inboxKey})은 아직 접속 기록이 없습니다.\n→ 왼쪽 '명령어 복사'를 해당 봇 앱에 붙여넣어 실행해야 실제로 연결됩니다.`;
+          ? `✅ 서버 수신함 정상 · 실제 봇 팀원 접속 기록 있음 (${formatRelativeTime(res.lastExternalSeenAt)})`
+          : `⚠️ 서버 수신함 주소는 열려있으나, 실제 봇 팀원(${res.agent?.name || inboxKey})은 아직 접속 기록이 없습니다.\n→ 왼쪽 '명령어 복사'를 해당 봇 앱에 붙여넣어 실행해야 실제로 연결됩니다.`;
         out.textContent = `${headerLine}\n\n${JSON.stringify({ serverInboxReady: res.serverInboxReady, externalBotConnected: res.externalBotConnected, lastExternalSeenAt: res.lastExternalSeenAt, pendingTaskCount: (res.myPendingTasks || []).length, myPendingTasks: (res.myPendingTasks || []).map((t) => ({ id: t.id, title: t.title, status: t.status })) }, null, 2)}`;
         toast(
           res.externalBotConnected

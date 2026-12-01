@@ -992,7 +992,7 @@ async function runTests() {
     ).json();
     assert.equal(backSingle.routing.codeWorkflow, 'single', 'codeWorkflow should switch back to single');
 
-    // 13. 쇼츠 JSON 본문 자동 가독화 + 결재 반려·수정 지시 피드백이 외부 봇 수신함(HTTPS/text)과 MCP에 전달되는지 검증
+    // 13. 쇼츠 JSON 본문 자동 가독화 + 결재 반려·수정 지시 피드백이 봇 팀원 수신함(HTTPS/text)과 MCP에 전달되는지 검증
     const cueReply = await (
       await fetch(`${BASE}/api/agent-inbox/cue/reply?${tokQ}`, {
         method: 'POST',
@@ -1130,7 +1130,7 @@ async function runTests() {
     const refinedDoc = await (await fetch(`${BASE}/api/approvals/${encodeURIComponent(refinedApr.id)}/deliverable?format=json`)).json();
     assert.ok(refinedDoc.markdown.includes('총괄 팀장 재가공 보고서') && refinedDoc.markdown.includes('## 핵심 결론'), 'Deliverable markdown must include Team Lead refined report');
 
-    // 15. Cue 등 외부 봇에 대기 업무가 2건 이상 있을 때 taskId 누락/오류 보고가 다른 프로젝트 업무에 잘못 붙지 않는지 검증
+    // 15. Cue 등 봇 팀원에 대기 업무가 2건 이상 있을 때 taskId 누락/오류 보고가 다른 프로젝트 업무에 잘못 붙지 않는지 검증
     if (leadMission.tasks.length >= 3) {
       await fetch(`${BASE}/api/tasks/${encodeURIComponent(leadMission.tasks[1].id)}`, {
         method: 'PATCH',
@@ -1264,7 +1264,7 @@ async function runTests() {
         'Text inbox must render Team Lead feedback reply section'
       );
 
-      // 16b. 로그인·유튜브 스튜디오·GSC/GA4 업무는 pickTwinBot이 외부 봇 교차 조사로 복제하지 않는지 단위 검증
+      // 16b. 로그인·유튜브 스튜디오·GSC/GA4 업무는 pickTwinBot이 봇 팀원 교차 조사로 복제하지 않는지 단위 검증
       const { pickTwinBot } = await import('../src/lead-engine.js');
       const mockDb = {
         agents: [
@@ -1531,17 +1531,17 @@ async function runTests() {
             worker: 'agy_lead',
             result: {
               healthStatus: 'action_needed',
-              executiveSummary: '최근 48시간 동안 부이의 보완 재제출 대기가 누적됐고 일부 로그인 업무가 외부 봇에 남아 있습니다. 자동 재알림 및 규칙 보강을 제안합니다.',
+              executiveSummary: '최근 48시간 동안 부이의 보완 재제출 대기가 누적됐고 일부 로그인 업무가 봇 팀원에 남아 있습니다. 자동 재알림 및 규칙 보강을 제안합니다.',
               findings: [
                 {
                   area: 'review_loop',
                   severity: 'high',
-                  title: '외부 봇 보완 재제출 대기 장기화',
+                  title: '봇 팀원 보완 재제출 대기 장기화',
                   evidence: '부이 보완 재제출 대기 1건 확인',
                   rootCause: '반려 후 봇 폴링 주기와 재제출 안내 불일치'
                 }
               ],
-              lessonsToRemember: ['로그인 필요 업무는 외부 봇에 절대 배정하지 않고 Aside로 직행한다.'],
+              lessonsToRemember: ['로그인 필요 업무는 봇 팀원에 절대 배정하지 않고 Aside로 직행한다.'],
               improvementProposals: [
                 {
                   title: '장기 정체 보완 요청 자동 리마인드 추가',
@@ -1556,7 +1556,7 @@ async function runTests() {
                   title: '쇼츠 벤치마크 공개 메타데이터 기준 고정',
                   priority: 'medium',
                   needsCodeChange: false,
-                  rationale: '외부 봇이 재생 불가한 영상 훅 문구를 억지로 요구하지 않도록 운영 규칙을 고정합니다.',
+                  rationale: '봇 팀원이 재생 불가한 영상 훅 문구를 억지로 요구하지 않도록 운영 규칙을 고정합니다.',
                   concretePlan: '쇼츠 벤치마크 지시 시 공개 제목·조회수·설명란 기준으로만 완료 기준을 설정한다.'
                 }
               ]
@@ -1582,7 +1582,7 @@ async function runTests() {
       assert.ok(codePropApr && rulePropApr, 'System audit must create CEO approval cards for both code and policy proposals');
       assert.ok((codePropApr.leadBrief || '').includes('구체적 개선 방안'), 'System improvement approval must include structured leadBrief');
       assert.ok(
-        (auditAfter.memory?.facts || []).some((f) => String(f.text || '').includes('로그인 필요 업무는 외부 봇에 절대 배정하지 않고')),
+        (auditAfter.memory?.facts || []).some((f) => String(f.text || '').includes('로그인 필요 업무는 봇 팀원에 절대 배정하지 않고')),
         'System audit lessonsToRemember must be saved into company memory'
       );
 

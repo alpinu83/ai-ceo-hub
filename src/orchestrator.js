@@ -1288,7 +1288,7 @@ CEO 원지시: ${String(mission.directive || '').slice(0, 800)}
       const { text } = await generateText({
         model: helperModel.model,
         system: withCompanyContext(`당신은 총괄 팀장 보좌 AI입니다. 외부 실행 봇(${agent.name})이 바로 처리할 수 있도록 핵심 실행 체크리스트와 조건을 간결한 한국어 마크다운으로 정리하세요. 전화 예약·결제·이메일 발송을 "이미 완료했다"고 거짓으로 쓰지 마세요.`, mission?.id, { compact: true }),
-        prompt: `미션: ${mission.title}\n담당 외부 봇: ${agent.name} (${channelLabel})\n작업: ${task.title}\n상세: ${task.description}${contextBlock}`
+        prompt: `미션: ${mission.title}\n담당 봇 팀원: ${agent.name} (${channelLabel})\n작업: ${task.title}\n상세: ${task.description}${contextBlock}`
       });
       return {
         output: `> **상태**: ${channelLabel}\n\n${text.trim()}`,
@@ -1879,7 +1879,7 @@ export async function generateTeamChatReplies({ userMessage, mission, tasks, age
       const chatCtx = companyContextFor(mission?.id, { compact: true });
       const system = `당신은 "${settings?.companyName || 'CEO Office'}"의 ${ag.tier === 'lead' ? '총괄 팀장' : 'AI 실무 에이전트'} "${ag.name}" (${ag.roleTitle})입니다.
 ${ceoName}의 지시나 질문에 팀 대표로 핵심만 간결하고 정확하게 한국어로 답하세요 (2~4문장).
-다른 외부 봇(피클, Cue, Muse)이 해야 할 전화 예약·결제 등을 "이미 전화했다/완료했다"고 거짓말하지 말고, 현재 실제 진행 상태와 다음 조치만 사실대로 보고하세요.
+다른 봇 팀원(피클, Cue, Muse)이 해야 할 전화 예약·결제 등을 "이미 전화했다/완료했다"고 거짓말하지 말고, 현재 실제 진행 상태와 다음 조치만 사실대로 보고하세요.
 ${
   actionNote
     ? `[시스템이 실제로 수행한 조치] ${actionNote}

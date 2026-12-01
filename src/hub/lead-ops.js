@@ -760,7 +760,7 @@ export async function leadAutoAdvance(missionId) {
   return plan;
 }
 
-/** 정기 점검: 누락된 보고 · 오래된 결재 · 멈춘 외부 봇 · 실패한 코드 반영을 찾아 먼저 보고하고, 끝난 업무는 다음 단계를 스스로 추진 */
+/** 정기 점검: 누락된 보고 · 오래된 결재 · 멈춘 봇 팀원 · 실패한 코드 반영을 찾아 먼저 보고하고, 끝난 업무는 다음 단계를 스스로 추진 */
 export async function runLeadFollowUp({ manual = false } = {}) {
   const db = loadDb();
   ensureLeadDefaults(db);

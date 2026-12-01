@@ -94,7 +94,7 @@ export function createCeoMcpServer() {
         companyName: db.settings.companyName,
         ceoName: db.settings.ceoName,
         defaultCostPolicy: db.settings.defaultCostPolicy,
-        // 모든 외부 에이전트(Claude·Muse·Cue)도 내부 AI와 같은 CEO 전역 지침·회사 기억을 따르도록 공유
+        // 모든 에이전트 팀원(Claude·Muse·Cue)도 내부 AI와 같은 CEO 전역 지침·회사 기억을 따르도록 공유
         globalDirectives: db.settings.globalDirectives || '',
         // 진행 중인 쇼츠 업무가 있으면 최신 쇼츠 뉴스 후보 목록도 함께
         companyContext: [buildCompanyContext(db, '', { compact: true }), shortsContextForTasks(db, openTasks)].filter(Boolean).join('\n\n'),

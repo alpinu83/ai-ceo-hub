@@ -40,7 +40,7 @@ export const LEAD_ENGINE_DEFAULTS = {
   autoFollowUp: true, // 팀장이 정기적으로 미션을 점검하고 후속 업무를 스스로 배정
   followUpMinutes: 10, // 정기 점검 간격(분) — 당일 실행 속도 유지
   maxAutoRounds: 3, // 대표님 개입 없이 팀장이 스스로 이어갈 수 있는 후속 라운드 수(미션별, 대표님이 말하면 초기화)
-  reminderHours: 3, // 결재·외부 봇 대기가 이 시간 이상 멈춰 있으면 다시 알림
+  reminderHours: 3, // 결재·봇 팀원 대기가 이 시간 이상 멈춰 있으면 다시 알림
   fillIdleBots: false, // 기본 OFF: 놀고 있는 봇을 채우기 위해 곁가지 서브태스크를 자동 증식하지 않음
   enableTwinTasks: false // 기본 OFF: 일반 작업을 다른 비동기 봇에 중복 복제하지 않음 (1명 전담 직진)
 };
@@ -631,16 +631,17 @@ export const ASSIGNMENT_RULES = [
   '배정 원칙(속도·완결성 최우선 — 최단 경로 실행):',
   '- 목표가 이미 분명한 실행 작업(앱·사이트 개발, 코드·PR, 배포, 자동화, 쇼츠 제작 파이프라인, 로그인 콘솔·실데이터 확인)은 비동기 봇을 거치지 말고 개발팀(Aside·AGY)에 바로 직행 배정하세요. 대표님이 Aside·AGY로 하루 만에 끝낼 수 있는 일을 조사·요약표·기획서·안내문구로 쪼개지 마세요.',
   '- 놀고 있는 봇을 채우기 위해 곁가지 서브태스크를 억지로 만들지 마세요. 봇이 대기 중이어도 괜찮습니다 — 마일스톤 완료 기준에 꼭 필요한 핵심 작업(1~3건)만 배정하고, 작업 1건은 가장 적합한 1명에게 전담시키세요.',
-  '- 외부 봇 팀원은 꼭 필요한 독립 전문 업무에만 선택 배정하세요: 매일 반복 수집·브리핑은 부이(Vooy), 공개 웹 리서치·근거 수집은 Manus Cue 또는 피클(Pickle), 짧은 외부 연락·메시지 초안은 인스팅스(Instinct), 독립 기획 보드·카피는 Meta Muse.',
+  '- 봇 팀원은 꼭 필요한 독립 전문 업무에만 선택 배정하세요: 매일 반복 수집·브리핑은 부이(Vooy), 공개 웹 리서치·근거 수집은 Manus Cue 또는 피클(Pickle), 짧은 외부 연락·메시지 초안은 인스팅스(Instinct), 독립 기획 보드·카피는 Meta Muse.',
   '- 핵심 출시 경로(Critical Path)가 느린 비동기 봇 응답 때문에 멈추지 않게 하세요. 바로 제작·실행할 수 있는 단계면 조사 봇이 아니라 개발팀(Aside·AGY)이 설계부터 구현까지 한 번에 끝내도록 배정하세요.',
-  '- 외부 봇(Cue·피클·Muse·부이)은 유튜브 영상 직접 재생·자막 추출·비공개 스튜디오/GSC/GA4 로그인을 못 합니다. 그런 업무는 Aside에게 배정하고, 봇에게 쇼츠 벤치마크를 맡길 때는 공개 제목·조회수·설명란·메타데이터 기준으로 지시하세요.',
+  '- 봇 팀원(Cue·피클·Muse·부이)은 유튜브 영상 직접 재생·자막 추출·비공개 스튜디오/GSC/GA4 로그인을 못 합니다. 그런 업무는 Aside에게 배정하고, 봇에게 쇼츠 벤치마크를 맡길 때는 공개 제목·조회수·설명란·메타데이터 기준으로 지시하세요.',
   '- 실제 웹 조사(시장·경쟁·가격·사례)가 정말 필요할 때만 웹 조사가 되는 팀원(Manus Cue, 피클, Aside)에게 맡기세요. 웹을 못 보는 API 팀원에게 맡기면 근거를 지어냅니다.',
   '- LG EXAONE에게는 짧은 요약·정리·번역 같은 단순 작업만 맡기세요.',
-  '- "최근 접속 없음" 외부 앱 팀원에게는 배정하지 마세요.',
+  '- 용어: 모든 팀원(Cue·Muse·피클·부이·인스팅스 포함)은 사내 직원입니다. "외부 봇·외부 팀원"이라고 부르지 말고 이름 또는 "봇 팀원"으로 부르세요.',
+  '- "최근 접속 없음" 앱 연동 팀원에게는 배정하지 마세요.',
   '- "오늘 사용 한도 소진" 팀원에게는 오늘 배정하지 마세요. 같은 일을 할 수 있는 다른 팀원에게 맡기세요.'
 ].join('\n');
 
-/** 계획 후 보정: EXAONE에 어려운 일, 응답 없는 외부 앱, 한 사람 몰림을 고쳐서 재배정 */
+/** 계획 후 보정: EXAONE에 어려운 일, 응답 없는 앱 연동 팀원, 한 사람 몰림을 고쳐서 재배정 */
 export function rebalanceAssignments(db, tasks = []) {
   const changes = [];
   const agentsById = Object.fromEntries((db.agents || []).map((a) => [a.id, a]));
@@ -780,7 +781,7 @@ export function buildTaskRecap(task = {}) {
 
 /**
  * 전 팀원 공유 작전 맥락 (유기적 오케스트레이션용):
- * 모든 담당자(개발팀 Aside·AGY, 외부 봇, 내부 AI)가 같은 맥락(현재/다음 마일스톤, 대표님 최신 확정 지침,
+ * 모든 담당자(개발팀 Aside·AGY, 봇 팀원, 내부 AI)가 같은 맥락(현재/다음 마일스톤, 대표님 최신 확정 지침,
  * 선행 완료 산출물, 동시 진행 중인 동료 작업)을 보고 중복·모순 없이 바통을 이어받도록 생성.
  */
 export function buildMissionSharedContext(db, mission, currentTask = null, { compact = false, ultraCompact = false } = {}) {
@@ -916,7 +917,7 @@ const TWIN_NO_BOT_RE = /(PR\s*코드|코드\s*검수|pull\s*request|유튜브\s*
 /** 같은 일을 다른 봇도 동시에: 리서치는 Cue↔피클 교차 조사, 문서·카피·기획은 Muse 대안안(Cue·피클 중 한가한 쪽) */
 export function pickTwinBot(db, task) {
   const text = `${task?.title || ''} ${task?.description || ''}`;
-  // 로그인·콘솔·스튜디오·GSC/GA4·PR 코드 검수처럼 외부 봇이 할 수 없는 일은 교차 조사로 복제하지 않음
+  // 로그인·콘솔·스튜디오·GSC/GA4·PR 코드 검수처럼 봇 팀원이 할 수 없는 일은 교차 조사로 복제하지 않음
   if (LOGIN_RE.test(text) || TWIN_NO_BOT_RE.test(text)) return null;
   const open = (id) => (db.tasks || []).filter((t) => t.assigneeId === id && !['completed', 'rejected'].includes(t.status)).length;
   const pairs = { agent_cue: ['agent_pickle'], agent_pickle: ['agent_cue'], agent_aside: ['agent_cue', 'agent_pickle'] };
@@ -1093,7 +1094,7 @@ export function buildCompanyContext(db, missionId = '', { compact = false } = {}
     const st = db.leadState.missions[mission.id];
     const lines = [
       `- 업무: ${mission.title} (상태 ${mission.status}${mission.mode === 'project' ? `, Phase ${Number(mission.phase) || 1}` : ''})`,
-      `- 작업: 완료 ${count('completed')} · 진행 ${count('running') + count('queued')} · 결재 대기 ${count('awaiting_approval')} · 외부 봇 대기 ${count('awaiting_bridge')}`,
+      `- 작업: 완료 ${count('completed')} · 진행 ${count('running') + count('queued')} · 결재 대기 ${count('awaiting_approval')} · 봇 팀원 대기 ${count('awaiting_bridge')}`,
       mission.githubRepo
         ? `- 연결 저장소: ${mission.githubRepo} (PR로 실제 반영 가능)`
         : '- 연결 저장소: 없음 → PR·배포·저장소 작업은 계획하지 말고, 결과물은 파일 내용·문서로 만들 것. 저장소가 꼭 필요하면 팀장이 대표님께 연결을 요청',
@@ -1104,6 +1105,8 @@ export function buildCompanyContext(db, missionId = '', { compact = false } = {}
     parts.push(`[이 업무의 현재 상태]\n${lines.join('\n')}`);
   }
 
+  // 용어: 모든 팀원은 사내 직원 (보고서·지시서에 '외부 봇' 같은 표현이 나오지 않게)
+  parts.unshift('[용어] 모든 팀원(봇 팀원 포함)은 사내 직원입니다. "외부 봇·외부 팀원" 표현을 쓰지 말고 이름 또는 "봇 팀원"으로 부르세요.');
   let out = parts.join('\n\n');
   if (out.length > maxChars) out = `${out.slice(0, maxChars - 20)}\n…(이하 생략)`;
   return out;
@@ -1356,7 +1359,7 @@ export function collectFollowUps(db, now = Date.now()) {
     }
     for (const t of tasks) {
       if (t.status === 'awaiting_bridge' && ageMs(t.updatedAt) > remindMs && remindOnce(`bridge:${t.id}`)) {
-        items.push({ type: 'bridge_waiting', key: `bridge:${t.id}`, text: `외부 봇 업무 "${oneLine(t.title, 80)}"가 ${Math.round(ageMs(t.updatedAt) / 3600000)}시간째 처리되지 않았습니다. 해당 앱 연동을 확인하거나 내부 AI로 재배정할까요?` });
+        items.push({ type: 'bridge_waiting', key: `bridge:${t.id}`, text: `봇 팀원 업무 "${oneLine(t.title, 80)}"가 ${Math.round(ageMs(t.updatedAt) / 3600000)}시간째 처리되지 않았습니다. 해당 앱 연동을 확인하거나 내부 AI로 재배정할까요?` });
       }
       if (t.autoRetryExhausted && remindOnce(`retry:${t.id}`)) {
         items.push({ type: 'retry_exhausted', key: `retry:${t.id}`, text: `"${oneLine(t.title, 80)}"가 자동 재시도 3회에도 실패했습니다. 지시를 바꾸거나 다른 팀원에게 맡겨야 합니다.` });

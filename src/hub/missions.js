@@ -515,7 +515,7 @@ export function applyApprovalDecisionInDb(aprId, decision, ceoNote = '') {
     text: `결재 ${labelMap[decision]}: ${apr.title}${apr.ceoNote && !autoNote ? ` — 메모: ${apr.ceoNote}` : ''}`,
     source: 'approval'
   });
-  // 반려·수정 지시는 회의실에도 남겨 외부 봇(Cue·피클·Muse 등) 수신함의 recentMeetingRoom에서도 바로 사유를 보게 함
+  // 반려·수정 지시는 회의실에도 남겨 봇 팀원(Cue·피클·Muse 등) 수신함의 recentMeetingRoom에서도 바로 사유를 보게 함
   if ((decision === 'rejected' || decision === 'revision_requested') && !autoNote) {
     const targetAg = db.agents.find((a) => a.id === (task?.assigneeId || apr.agentId));
     const mentionPrefix = targetAg ? `@${targetAg.name} ` : '';
@@ -570,7 +570,7 @@ function applyCeoApprovalNote(db, apr, task, decision) {
     .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
   for (const old of notePins.slice(MAX_PINNED_APPROVAL_NOTES)) old.pinned = false;
 
-  // 승인은 기존에 회의실 게시가 없었음 → 외부 봇 수신함(recentMeetingRoom)에서도 바로 보이게 남김 (반려·수정 지시는 위에서 이미 게시)
+  // 승인은 기존에 회의실 게시가 없었음 → 봇 팀원 수신함(recentMeetingRoom)에서도 바로 보이게 남김 (반려·수정 지시는 위에서 이미 게시)
   if (decision === 'approved') {
     appendMessage(db, {
       missionId: missionId || db.missions[0]?.id || '',

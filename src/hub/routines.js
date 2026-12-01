@@ -293,7 +293,7 @@ export async function runWatchdog() {
   }
 
   const relaunch = new Set();
-  // 외부 봇(Muse·Cue 등)이 6시간 넘게 안 가져간 업무: 대표님 범위 밖이면 보류, 실제 전화·결제·발송이 아니면 내부 AI로 재배정
+  // 봇 팀원(Muse·Cue 등)이 6시간 넘게 안 가져간 업무: 대표님 범위 밖이면 보류, 실제 전화·결제·발송이 아니면 내부 AI로 재배정
   const EXTERNAL_BOTS = new Set(['pickle', 'manus', 'muse', 'vooy', 'instinct']);
   const fallbackAgent =
     (agentMap.agent_groq?.active && agentMap.agent_groq) ||
@@ -319,7 +319,7 @@ export async function runWatchdog() {
     t.updatedAt = nowIso;
     t.dispatchPrompt = buildDispatchPrompt(fallbackAgent, t, mission, db);
     relaunch.add(t.missionId);
-    actions.push(`외부 봇 무응답(90분) → 재배정 "${t.title}" (${ag.name} → ${fallbackAgent.name})`);
+    actions.push(`봇 팀원 무응답(90분) → 재배정 "${t.title}" (${ag.name} → ${fallbackAgent.name})`);
   }
 
   // 결재 대기 상태인데 실제 대기 결재가 없는 업무는 상태를 바로잡음
