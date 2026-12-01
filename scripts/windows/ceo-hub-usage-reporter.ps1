@@ -687,7 +687,12 @@ function Get-AgySavedToken {
     $p = $node.PSObject.Properties[$k]
     if ($p -and ($p.Value -is [string]) -and $p.Value.Trim()) { $tok = $p.Value.Trim(); break }
   }
-  if (-not $tok) { return @{ Reason = 'saved Antigravity sign-in has no access token' } }
+  $rtok = ''
+  foreach ($k in @('refresh_token', 'refreshToken')) {
+    $p = $node.PSObject.Properties[$k]
+    if ($p -and ($p.Value -is [string]) -and $p.Value.Trim()) { $rtok = $p.Value.Trim(); break }
+  }
+  if ((-not $tok) -and (-not $rtok)) { return @{ Reason = 'saved Antigravity sign-in has no access token' } }
   $exp = $null
   foreach ($k in @('expiry', 'expires_at', 'expiresAt')) {
     $p = $node.PSObject.Properties[$k]
@@ -702,18 +707,148 @@ function Get-AgySavedToken {
     $t = [DateTime]::MinValue
     if ([DateTime]::TryParse([string]$v, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal, [ref]$t)) { $exp = $t; break }
   }
-  return @{ Token = $tok; ExpiresUtc = $exp; Source = $src }
+  $fp = ''
+  try {
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $seed = $rtok; if (-not $seed) { $seed = $tok }
+    $fp = (($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($seed)) | ForEach-Object { $_.ToString('x2') }) -join '').Substring(0, 16)
+    $sha.Dispose()
+  } catch { }
+  return @{ Token = $tok; Refresh = $rtok; ExpiresUtc = $exp; Source = $src; Fingerprint = $fp }
+}
+
+function Write-DpapiText([string]$Path, [string]$Text) {
+  Set-Content -Path $Path -Value (ConvertFrom-SecureString (ConvertTo-SecureString $Text -AsPlainText -Force)) -Encoding UTF8
+}
+
+# Antigravity's own Google OAuth client (public installed-app client, RFC 8252). It is NOT stored in this public script:
+# it is read once from the Antigravity files on this PC (or config.json agyOAuthClientId / agyOAuthClientSecret)
+# and cached locally with Windows DPAPI. A refreshed access token is cached the same way (never logged / sent).
+$AgyClientFile = Join-Path $BaseDir 'agy-oauth-client.dat'
+$AgyAccessFile = Join-Path $BaseDir 'agy-oauth-access.dat'
+
+function Find-AgyOAuthClients {
+  $ids = New-Object System.Collections.Generic.List[string]
+  $secs = New-Object System.Collections.Generic.List[string]
+  $cfgFile = $ConfigFile
+  if (Test-Path $cfgFile) {
+    try { $c = Get-Content -Path $cfgFile -Raw -Encoding UTF8 | ConvertFrom-Json; if ($c.agyOAuthClientId -and $c.agyOAuthClientSecret) { $ids.Add([string]$c.agyOAuthClientId); $secs.Add([string]$c.agyOAuthClientSecret); return @{ Ids = $ids; Secrets = $secs; From = 'config.json' } } } catch { }
+  }
+  $files = New-Object System.Collections.Generic.List[string]
+  $roots = New-Object System.Collections.Generic.List[string]
+  foreach ($p in @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { ($_.Name -match '^language_server' -and $_.CommandLine -match '(?i)antigravity') -or ($_.Name -match '(?i)^antigravity') })) {
+    if ($p.ExecutablePath) {
+      if (-not $files.Contains($p.ExecutablePath)) { $files.Add($p.ExecutablePath) }
+      $d = Split-Path $p.ExecutablePath -Parent
+      for ($i = 0; ($i -lt 5) -and $d; $i++) {
+        if ((Test-Path (Join-Path $d 'resources')) -and (-not $roots.Contains($d))) { $roots.Add($d) }
+        $d = Split-Path $d -Parent
+      }
+    }
+  }
+  foreach ($cand in @((Join-Path $env:LOCALAPPDATA 'Programs\Antigravity'), (Join-Path $env:ProgramFiles 'Antigravity'))) { if ((Test-Path $cand) -and (-not $roots.Contains($cand))) { $roots.Add($cand) } }
+  foreach ($r in $roots) {
+    foreach ($f in @(Get-ChildItem -Path (Join-Path $r 'resources') -Recurse -File -Include '*.js', '*.asar', '*.cjs', '*.mjs' -ErrorAction SilentlyContinue | Where-Object { $_.Length -lt 300MB } | Sort-Object Length -Descending)) {
+      if (-not $files.Contains($f.FullName)) { $files.Add($f.FullName) }
+    }
+  }
+  $latin = [System.Text.Encoding]::GetEncoding(28591)
+  $n = 0
+  foreach ($f in $files) {
+    if ($n -ge 400) { break }
+    $n++
+    try {
+      $info = Get-Item $f -ErrorAction Stop
+      if ($info.Length -gt 400MB) { continue }
+      $text = $latin.GetString([System.IO.File]::ReadAllBytes($f))
+      if ($text.IndexOf('GOCSPX-') -lt 0) { $text = $null; continue }
+      foreach ($m in [System.Text.RegularExpressions.Regex]::Matches($text, '\d{6,}-[a-z0-9]{20,}\.apps\.googleusercontent\.com')) { if (-not $ids.Contains($m.Value)) { $ids.Add($m.Value) } }
+      foreach ($m in [System.Text.RegularExpressions.Regex]::Matches($text, 'GOCSPX-[A-Za-z0-9_\-]{28}')) { if (-not $secs.Contains($m.Value)) { $secs.Add($m.Value) } }
+      $text = $null
+      if (($ids.Count -gt 0) -and ($secs.Count -gt 0)) { break }
+    } catch { }
+  }
+  [GC]::Collect()
+  # Antigravity's default client id starts with 1071006060591- (a second "GCP terms" client may also be present)
+  $sorted = New-Object System.Collections.Generic.List[string]
+  foreach ($i in $ids) { if ($i.StartsWith('1071006060591-')) { $sorted.Add($i) } }
+  foreach ($i in $ids) { if (-not $sorted.Contains($i)) { $sorted.Add($i) } }
+  return @{ Ids = $sorted; Secrets = $secs; From = "Antigravity files ($n scanned)" }
+}
+
+function Invoke-GoogleRefresh([string]$ClientId, [string]$ClientSecret, [string]$RefreshToken) {
+  try {
+    $req = [System.Net.HttpWebRequest]::Create('https://oauth2.googleapis.com/token')
+    $req.Method = 'POST'
+    $req.Timeout = 15000
+    $req.ReadWriteTimeout = 15000
+    $req.ContentType = 'application/x-www-form-urlencoded'
+    $req.Accept = 'application/json'
+    $form = 'grant_type=refresh_token&refresh_token=' + [Uri]::EscapeDataString($RefreshToken) + '&client_id=' + [Uri]::EscapeDataString($ClientId) + '&client_secret=' + [Uri]::EscapeDataString($ClientSecret)
+    $b = [System.Text.Encoding]::UTF8.GetBytes($form)
+    $form = ''
+    $req.ContentLength = $b.Length
+    $s = $req.GetRequestStream()
+    try { $s.Write($b, 0, $b.Length) } finally { $s.Dispose() }
+    $resp = $req.GetResponse()
+    $rd = New-Object System.IO.StreamReader($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)
+    try { $j = $rd.ReadToEnd() | ConvertFrom-Json } finally { $rd.Dispose(); $resp.Close() }
+    if (-not $j.access_token) { return @{ Status = 200; Reason = 'no access_token in refresh answer' } }
+    $sec = 3000
+    if ($j.expires_in) { $sec = [int]$j.expires_in }
+    return @{ Status = 200; Token = [string]$j.access_token; ExpiresUtc = [DateTime]::UtcNow.AddSeconds($sec - 60) }
+  } catch [System.Net.WebException] {
+    $code = 0
+    if ($_.Exception.Response) { $code = [int]$_.Exception.Response.StatusCode }
+    return @{ Status = $code; Reason = "HTTP $code" }
+  } catch {
+    return @{ Status = -1; Reason = 'request failed' }
+  }
+}
+
+# Returns @{ Token; How } or @{ Reason }. Order: saved token (still valid) -> cached refreshed token -> refresh now
+function Get-AgyAccessToken {
+  $st = Get-AgySavedToken
+  if ((-not $st.Token) -and (-not $st.Refresh)) { return @{ Reason = $st.Reason } }
+  if ($st.Token -and $st.ExpiresUtc -and ($st.ExpiresUtc -gt [DateTime]::UtcNow.AddSeconds(60))) { return @{ Token = $st.Token; How = 'saved sign-in' } }
+  if (Test-Path $AgyAccessFile) {
+    try {
+      $c = Read-DpapiText $AgyAccessFile | ConvertFrom-Json
+      if (($c.fp -eq $st.Fingerprint) -and ([DateTime]::Parse([string]$c.exp).ToUniversalTime() -gt [DateTime]::UtcNow.AddSeconds(60))) { return @{ Token = [string]$c.at; How = 'cached refresh' } }
+    } catch { }
+  }
+  if (-not $st.Refresh) { return @{ Reason = 'saved Antigravity sign-in is expired and has no refresh token; open Antigravity and sign in again' } }
+  $pairs = New-Object System.Collections.Generic.List[object]
+  if (Test-Path $AgyClientFile) { try { $cc = Read-DpapiText $AgyClientFile | ConvertFrom-Json; if ($cc.id -and $cc.secret) { $pairs.Add(@([string]$cc.id, [string]$cc.secret)) } } catch { } }
+  $found = $null
+  if ($pairs.Count -eq 0) {
+    $found = Find-AgyOAuthClients
+    foreach ($i in $found.Ids) { foreach ($s in $found.Secrets) { $pairs.Add(@($i, $s)) } }
+    if ($pairs.Count -eq 0) { return @{ Reason = "saved sign-in expired and Antigravity's OAuth client was not found in its files (set agyOAuthClientId / agyOAuthClientSecret in config.json)" } }
+  }
+  $last = ''
+  foreach ($pr in ($pairs | Select-Object -First 6)) {
+    $r = Invoke-GoogleRefresh $pr[0] $pr[1] $st.Refresh
+    if ($r.Token) {
+      try { Write-DpapiText $AgyClientFile (@{ id = $pr[0]; secret = $pr[1] } | ConvertTo-Json -Compress) } catch { }
+      try { Write-DpapiText $AgyAccessFile (@{ at = $r.Token; exp = $r.ExpiresUtc.ToString('o'); fp = $st.Fingerprint } | ConvertTo-Json -Compress) } catch { }
+      $st = $null
+      return @{ Token = $r.Token; How = 'refreshed now' }
+    }
+    $last = $r.Reason
+    if (($r.Status -eq 0) -or ($r.Status -eq -1)) { break }
+  }
+  if (Test-Path $AgyClientFile) { Remove-Item $AgyClientFile -Force -ErrorAction SilentlyContinue }
+  $st = $null
+  if ($last -eq 'HTTP 0' -or $last -eq 'request failed') { return @{ Reason = 'token refresh: oauth2.googleapis.com not reachable (network / company firewall?)' } }
+  return @{ Reason = "token refresh failed ($last); open Antigravity and sign in again if this repeats" }
 }
 
 function Get-AgyCloudUsage {
   $r = [PSCustomObject]@{ Ok = $false; Reason = ''; Windows = @(); Extra = '' }
-  $st = Get-AgySavedToken
+  $st = Get-AgyAccessToken
   if (-not $st.Token) { $r.Reason = $st.Reason; return $r }
-  if ($st.ExpiresUtc -and ($st.ExpiresUtc -lt [DateTime]::UtcNow.AddSeconds(60))) {
-    $st.Token = ''
-    $r.Reason = 'saved Antigravity sign-in token is expired (it is renewed when Antigravity is used; open Antigravity once)'
-    return $r
-  }
+  $r | Add-Member -NotePropertyName How -NotePropertyValue $st.How -Force
   $txt = $null
   $last = ''
   foreach ($u in @('https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary', 'https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary')) {
@@ -748,7 +883,10 @@ function Get-AgyCloudUsage {
   }
   $st.Token = ''
   if (-not $txt) {
-    if ($last -eq 'HTTP 401' -or $last -eq 'HTTP 403') { $r.Reason = "Cloud Code quota rejected the saved sign-in ($last); open Antigravity once so it renews the sign-in" }
+    if ($last -eq 'HTTP 401' -or $last -eq 'HTTP 403') {
+      if (Test-Path $AgyAccessFile) { Remove-Item $AgyAccessFile -Force -ErrorAction SilentlyContinue }
+      $r.Reason = "Cloud Code quota rejected the sign-in ($last, token: $($st.How)); it retries with a fresh token next time"
+    }
     elseif ($last -eq 'HTTP 0' -or $last -eq 'request failed') { $r.Reason = 'Cloud Code quota not reachable (network / company firewall?)' }
     else { $r.Reason = "Cloud Code quota failed ($last)" }
     return $r
@@ -861,6 +999,7 @@ if ($Diagnose) {
   $sv = $null
   $a2 = Get-AgyCloudUsage
   foreach ($d in $LocalDiag) { Write-Host ('try: ' + $d) }
+  if ($a2.How) { Write-Host ('token: ' + $a2.How) }
   if ($a2.Ok) { Write-Host ('OK ' + (Format-Windows $a2.Windows) + $(if ($a2.Extra) { ' | Claude/GPT: ' + $a2.Extra } else { '' })) } else { Write-Host ('FAIL ' + $a2.Reason) }
   exit 0
 }
