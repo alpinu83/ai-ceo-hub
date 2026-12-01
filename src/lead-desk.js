@@ -82,7 +82,7 @@ export function leadDeskStatus(db) {
     enabled: getLeadDeskSettings(db.settings).enabled,
     onDuty: agy ? 'agy_lead' : geminiApiLive() ? 'gemini_api' : 'gemini_app',
     onDutyLabel: agy
-      ? '주간 팀장: AGY (Hydrogen)'
+      ? '주간 팀장: AGY (Neon)'
       : geminiApiLive()
         ? `팀장: Gemini API${agyUsageLimited(db) ? ' (AGY 사용량 한도)' : ' (AGY 꺼짐)'}`
         : '당직 팀장: Gemini 앱 (API 한도)',
@@ -98,7 +98,7 @@ export function leadDeskStatus(db) {
 export function leadSpeakerProfile(db) {
   if (!getLeadDeskSettings(db?.settings).enabled) return null;
   const agy = agyLeadAvailable(db);
-  if (agy) return { id: 'agent_gemini_neon', name: '총괄 팀장 (AGY · Hydrogen)', roleTitle: '주간 총괄 팀장 · AGY (Hydrogen)', shortCode: 'AG', accent: '#0E6245', onDuty: 'agy_lead' };
+  if (agy) return { id: 'agent_gemini_neon', name: '총괄 팀장 (AGY · Neon)', roleTitle: '주간 총괄 팀장 · AGY (Neon)', shortCode: 'AG', accent: '#0E6245', onDuty: 'agy_lead' };
   // AGY가 없으면 실제로 판단하는 쪽: 쓸 수 있는 Gemini API가 있으면 API 팀장, API가 모두 막혔을 때만 Gemini 앱 당직
   return geminiApiLive()
     ? { id: 'agent_gemini_neon', name: '총괄 팀장 (Gemini API)', roleTitle: '총괄 팀장 · Gemini API (Hydrogen)', shortCode: '팀장', accent: '#2563EB', onDuty: 'gemini_api' }
