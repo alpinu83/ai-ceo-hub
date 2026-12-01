@@ -600,17 +600,16 @@ const RECURRING_RE = /(매일|일일|정기\s*(수집|브리핑|모니터링|점
 // 네이버 블로그 글 발행·수정·게시 (alpinu 계정이 로그인된 Meta Muse 전담 — 회사 PC Aside는 정책 차단)
 const NAVER_BLOG_SITE_RE = /(네이버\s*블로그|blog\.naver\.com|엔지니어의\s*돈\s*계산\s*노트)/i;
 const NAVER_BLOG_PUB_ACTION_RE = /(전체\s*공개\s*발행|신규\s*(?:경제\s*)?글[^\n]{0,20}(?:발행|게시|포스팅)|블로그[^\n]{0,24}(?:발행|게시|포스팅|수정|업로드|글쓰기|임시저장)|(?:글|포스트)\s*\d+\s*건[^\n]{0,20}(?:발행|게시|포스팅)|(?:발행|게시|포스팅)\s*(?:진행|실행|완료|하기|해\s*주|요청))/i;
-const NAVER_BLOG_NON_PUB_TITLE_RE = /(원고\s*(?:작성|초안|준비)|blog-drafts\s*커밋|저장소\s*커밋|서치\s*어드바이저|비로그인\s*검수|RSS\s*검수|\bPR\b|코드\s*수정)/i;
+// 발행 이후 검수·분석·측정, 원고 작성·커밋, 서치어드바이저·RSS, 코드·PR, 기획·조사는 발행 업무가 아님 (기존 담당 Aside·개발팀·조사 봇 유지)
+const NAVER_BLOG_NON_PUB_TITLE_RE = /(검수|검증|분석|측정|성과|통계|유입|조회수|GA4|서치\s*콘솔|애드센스|색인|RSS|URL|원고\s*(?:작성|초안|준비)|blog-drafts|저장소\s*커밋|서치\s*어드바이저|웹마스터\s*도구|\bPR\b|코드|전략|기획|조사|리서치|분리|제외|보고서|팀장\s*취합)/i;
 
-/** 네이버 블로그 직접 발행·게시·수정 업무인지 (원고 커밋·서치어드바이저·RSS 검수는 제외) */
+/** 네이버 블로그 직접 발행·게시·수정 업무인지 (제목 기준 판정 — 원고 커밋·서치어드바이저·RSS·발행 후 검수/분석은 제외) */
 export function isNaverBlogPublishTask(task = {}) {
   const title = String(task?.title || '');
-  const desc = String(task?.description || '');
-  const text = `${title} ${desc}`;
+  const text = `${title} ${String(task?.description || '')}`;
   if (!NAVER_BLOG_SITE_RE.test(text)) return false;
-  if (NAVER_BLOG_NON_PUB_TITLE_RE.test(title) && !/(발행|게시|포스팅)/.test(title)) return false;
-  if (/(서치\s*어드바이저|웹마스터\s*도구|blog-drafts\s*커밋)/i.test(title)) return false;
-  return NAVER_BLOG_PUB_ACTION_RE.test(title) || (NAVER_BLOG_SITE_RE.test(title) && /(발행|게시|포스팅|수정|업로드|글쓰기|임시저장)/.test(title)) || NAVER_BLOG_PUB_ACTION_RE.test(text);
+  if (NAVER_BLOG_NON_PUB_TITLE_RE.test(title)) return false;
+  return NAVER_BLOG_PUB_ACTION_RE.test(title) || (NAVER_BLOG_SITE_RE.test(title) && /(발행|게시|포스팅|수정|업로드|글쓰기|임시저장)/.test(title));
 }
 
 const HANDOFF_ALIASES = [
