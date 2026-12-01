@@ -5548,7 +5548,7 @@ async function init() {
           // ignore transient network glitches
         }
       };
-      setInterval(syncState, 15000);
+      setInterval(syncState, 60000); // 대역폭 절약 (Render 무료 월 5GB): 15초 → 60초
       document.addEventListener('visibilitychange', () => {
         if (!document.hidden) syncState();
       });
