@@ -413,6 +413,7 @@ export function isCeoStopNote(note = '') {
 export function withLatestCeoDirective(prompt = '', note = '', stamp = '') {
   const n = String(note || '').trim();
   if (!n) return prompt;
+  if (String(prompt || '').startsWith('[최신 대표님 지시') && String(prompt || '').includes(n.slice(0, 60))) return prompt;
   return `[최신 대표님 지시${stamp ? ` · ${stamp}` : ''} · 최우선]\n${n}\n※ ${LATEST_CEO_RULE}\n\n${prompt}`;
 }
 

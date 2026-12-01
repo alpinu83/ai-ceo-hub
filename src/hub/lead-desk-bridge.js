@@ -57,11 +57,13 @@ function rebalanceBridgeTasks(db) {
     if (Number(t.botHandoffs || 0) >= 2) continue;
     t.triage = t.triage || { retries: 0, tried: [] };
     if (ag?.id && !t.triage.tried.includes(ag.id)) t.triage.tried.push(ag.id);
-    // 2차 지연부터는 비동기 봇끼리 핑퐁하지 않고 바로 개발팀 Aside로 승격
+    // 2차 지연부터는 비동기 봇끼리 핑퐁하지 않고 바로 개발팀 Aside로 승격 (단, 현실 행동 작업·한도 소진 제외)
+    const isRealWorld = /전화|예약\s*확정|결제|송금|대외\s*발송|방문/.test(`${t.title || ''} ${t.description || ''}`);
     const asideAg = db.agents.find((a) => a.id === 'agent_aside' && a.active && !a.retired);
-    const alt = Number(t.botHandoffs || 0) >= 1 && asideAg && !t.triage.tried.includes('agent_aside')
+    const canEscalateAside = Boolean(!isRealWorld && asideAg && !t.triage.tried.includes('agent_aside') && !isAgentExhausted(asideAg, db.settings));
+    const alt = Number(t.botHandoffs || 0) >= 1 && canEscalateAside
       ? asideAg
-      : pickBotOrDevMember(db, t, t.triage.tried) || (asideAg && !t.triage.tried.includes('agent_aside') ? asideAg : null);
+      : pickBotOrDevMember(db, t, t.triage.tried) || (canEscalateAside ? asideAg : null);
     if (!alt) continue;
     const mission = db.missions.find((m) => m.id === t.missionId);
     t.assigneeId = alt.id;

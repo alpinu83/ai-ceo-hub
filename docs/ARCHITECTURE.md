@@ -21,17 +21,16 @@
 등록 순서는 `server.js`에 있으며, 인증 미들웨어가 가장 먼저 등록되어야 합니다.
 
 ## 운영 방식 (Fast-Track 오케스트레이션 · 전 팀원 공유 맥락)
-모든 프로젝트는 운영 사이클 하나로 진행합니다: 팀장이 **당일~수 시간 단위 실행 마일스톤(2~4개)**과 완료 기준을 세우고, **핵심 작업 1~3건**만 배정·검수하며, 대표님 결재는 관문(`gate=true`: 방향 선택, 비용, 외부 계정, 출시)에서만 받습니다.
+모든 프로젝트는 운영 사이클 하나로 진행합니다: 팀장이 **당일~수 시간 단위 실행 마일스톤(2~4개)**과 완료 기준을 세우고, **핵심 작업 1~3건**만 배정·검수하며, 대표님 결재는 관문(`gate=true`: 방향 선택, 비용, 외부 계정, 출시) 또는 대표님 직접 실행·체크리스트(`EXTERNAL_ACTION_RE`)가 필요한 시점에 받습니다.
 - **곁가지 서브태스크·중복 복제 차단**: `fillIdleBots`(놀고 있는 봇 강제 채우기)와 `enableTwinTasks`(무조건 교차 복제)는 기본 OFF이며, 설령 보조 작업(`idle_fill`, `twinOf`)이 있더라도 마일스톤 진행을 차단하지 않습니다.
-- **전 팀원 공유 작전 맥락 (`buildMissionSharedContext`)**: 개발팀(Aside·AGY), 외부 봇(Cue·피클·Muse·부이·인스팅스), 내부 AI, 팀장 검수 모두 동일한 `[공유 작전 맥락]`(현재/다음 마일스톤, 대표님 최신 확정 지침, 선행 완료 산출물, 동시 진행 동료 작업)을 공유하며, 작업 완료 시 핵심 결과가 공유 기억(`memory.facts`)에 자동 등록됩니다.
-- **병목 타이머 단축**: 후속 전환 30초, 오프라인/지연 봇 재배정 45분/2시간(2차 지연 시 Aside 승격), 무응답 봇 90분, 검수 최대 1회 보완(`MAX_REVIEW_ROUNDS=1`), 마일스톤 최대 2라운드(`MAX_MILESTONE_ROUNDS=2`).
+- **전 팀원 공유 작전 맥락 (`buildMissionSharedContext`)**: 개발팀(Aside·AGY), 외부 봇(Cue·피클·Muse·부이 — 인스팅스는 `ultraCompact` 1~2줄 최소 맥락), 내부 AI, 팀장 검수 모두 동일한 `[공유 작전 맥락]`(현재/다음 마일스톤, 시각 표기된 대표님 최신 확정 지침, 완료된 `db.tasks` 선행 산출물, 동시 진행 동료 작업)을 공유합니다.
+- **병목 타이머 단축**: 후속 전환 30초, 오프라인/지연 봇 재배정 45분/2시간(2차 지연 시 현실 행동·한도 소진 제외 Aside 승격), 무응답 봇 90분, 큐 재시도 3→10→30분 점진 백오프, 검수 최대 1회 보완(`MAX_REVIEW_ROUNDS=1`), 마일스톤 최대 2라운드(`MAX_MILESTONE_ROUNDS=2`).
 
 ## 팀장 업무함 (lead desk)
 - `src/lead-desk.js`: 팀장의 백그라운드 판단(결과물 검수 `review`, 작전 계획 `plan`, 마일스톤 판정 `milestone`)을 업무함에 올리고 깨어 있는 팀장에게 맡김. `generateObjectChain(..., { leadDesk })`가 진입점.
   - 주간: AGY 팀장 감시기(`worker=agy_lead`, Hydrogen 고정)가 최근 3분 안에 `GET /api/lead-jobs?worker=agy_lead`로 접속했으면 AGY 몫
-  - 야간·부재: Gemini 앱 예약 작업이 MCP `list_lead_jobs` / `claim_lead_job` / `submit_lead_job`(worker `gemini_app`)으로 처리
-  - 주간 AGY·당직 Gemini 앱 모두 최근(90분) 접속이 없고 API 폴백이 가능하면 대기 없이 즉시 API 체인으로 판단
-  - AGY 몫이 6분 안 잡히면 Gemini 앱으로, Gemini 앱 몫이 20분 지나면 만료 → 기존 Gemini API 체인으로 판단
+  - 야간·부재: 주간 AGY가 오프라인일 때 실제 호출 가능한(쿨다운 아님) API가 있으면 대기 없이 즉시 API 체인으로 판단(`hasLiveApiModel`). API가 모두 쿨다운/불가일 때만 Gemini 앱 당직(`gemini_app`) 업무함에 올려 처리
+  - AGY 몫이 6분 안 잡히면 Gemini 앱으로, Gemini 앱 몫은 60분 예약 주기를 고려해 리스 30분·만료 75분 → 만료 시 API 체인으로 판단
   - 서버는 기다리지 않음: `LeadPendingError`를 던지고 검수 작업은 `review_pending` 상태. 답이 제출되면 `src/hub/lead-desk-bridge.js`가 원래 일을 다시 실행(같은 키로 저장된 답을 사용)
 - HTTP: `GET /api/lead-jobs`, `GET /api/lead-jobs/:id`, `POST /api/lead-jobs/:id/claim`, `POST /api/lead-jobs/:id/submit` (`src/routes/lead-desk.js`, 인증은 외주 API와 동일)
 - 새 업무 분해·회의실 답변처럼 즉답이 필요한 것은 업무함을 거치지 않고 Gemini API가 처리

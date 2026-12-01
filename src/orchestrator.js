@@ -11,7 +11,7 @@ import { isProviderCooling } from './ai-guard.js';
 import { selectSkills, renderSkills, skillBlock, shouldReview, buildReviewRubric, getSkillSettings } from './skills.js';
 import { getRepoSnapshot, buildCodeEvidence, factCheckOutput } from './grounding.js';
 import { buildAnalyticsContext } from './google-data.js';
-import { AGENT_PROFILES, buildComplianceChecklist, deriveAcceptance, buildMissionBrief, buildMissionSharedContext, buildTaskWorkOrder, buildTaskRecap, baseTaskDescription, extractChecklistItems } from './lead-engine.js';
+import { AGENT_PROFILES, buildComplianceChecklist, deriveAcceptance, buildMissionBrief, buildMissionSharedContext, buildTaskWorkOrder, buildTaskRecap, baseTaskDescription, extractChecklistItems, kstShort } from './lead-engine.js';
 
 function repoTokenFrom(settings) {
   return String(settings?.providers?.githubRepo?.apiKey || process.env.GITHUB_REPO_TOKEN || '').trim();
@@ -567,23 +567,54 @@ export async function notifyWebhook(settings, eventType, payload) {
   }
 }
 
+const LATEST_CEO_PRIORITY_LINE = '최신 타임스탬프의 CEO 지시가 최우선이며, 이전 본문·이전 메모의 반대 내용은 무시합니다.';
+
+function extractLatestCeoNote(task = {}) {
+  const fb = String(task?.ceoFeedback || '').trim();
+  if (fb) return { text: fb, at: task?.lastDecision?.at || task?.ceoDecision?.at || task?.updatedAt || '' };
+  const note = (Array.isArray(task?.leadNotes) ? task.leadNotes : []).find((n) => n && ['ceo', 'ceo_memo'].includes(n.kind) && String(n.text || '').trim());
+  if (!note) return null;
+  const cleaned = String(note.text || '')
+    .replace(/^\[대표님 결재 의견 반영\]\s*/, '')
+    .replace(/^대표님 수정 지시:\s*/, '')
+    .replace(/\s*\(최신 타임스탬프[^)]*\)\s*$/, '')
+    .trim();
+  return cleaned ? { text: cleaned, at: note.at || '' } : null;
+}
+
 export function buildDispatchPrompt(agent, task, mission, db = null) {
   const approvalRule = task.requiresApproval
     ? '⚠️ [CEO 결재 게이트] 결제, 예약 확정, 외부 이메일/문자 발송, 프로덕션 배포 전에는 절대 실행하지 말고 후보·금액·리스크를 정리해 멈춘 뒤 CEO 승인을 요청하세요.'
     : '완료 후 핵심 3줄 요약과 실행 산출물(표·체크리스트·링크)을 함께 보고하세요.';
-  // 모든 봇·팀원(피클·인스팅스 포함)이 동일한 작업 지시서 + 전 팀원 공유 작전 맥락을 보고 한 맥락에서 유기적으로 움직이게 함
+  let assembled = '';
   if (mission) {
-    const order = buildTaskWorkOrder(task, mission, { compact: true });
+    const body = buildDispatchPromptBody(agent, { ...task, description: baseTaskDescription(task) }, mission, approvalRule);
     let sharedCtx = '';
     try {
-      sharedCtx = buildMissionSharedContext(db || loadDb(), mission, task, { compact: true });
+      sharedCtx = buildMissionSharedContext(db || loadDb(), mission, task, {
+        compact: true,
+        ultraCompact: agent?.provider === 'instinct'
+      });
     } catch {
       sharedCtx = '';
     }
-    const body = buildDispatchPromptBody(agent, { ...task, description: baseTaskDescription(task) }, mission, approvalRule);
-    return [order, sharedCtx, body].filter(Boolean).join('\n\n');
+    // 인스팅스(shortOnly)는 문자 지시문 형식을 깨지 않도록 1~2줄 최소 맥락만 부착, 피클·기타 팀원은 전체 작업 지시서 + 공유 맥락 부착
+    if (agent?.provider === 'instinct') {
+      assembled = [sharedCtx, body].filter(Boolean).join('\n');
+    } else {
+      const order = buildTaskWorkOrder(task, mission, { compact: true });
+      assembled = [order, sharedCtx, body].filter(Boolean).join('\n\n');
+    }
+  } else {
+    assembled = buildDispatchPromptBody(agent, task, mission, approvalRule);
   }
-  return buildDispatchPromptBody(agent, task, mission, approvalRule);
+  // 재배정·재작업 경로에서도 대표님 최신 지시 선두 우선순위가 유실되지 않게 자동 보존
+  const latestCeo = extractLatestCeoNote(task);
+  if (latestCeo && !assembled.startsWith('[최신 대표님 지시')) {
+    const stamp = latestCeo.at ? kstShort(latestCeo.at) : '';
+    assembled = `[최신 대표님 지시${stamp ? ` · ${stamp}` : ''} · 최우선]\n${latestCeo.text}\n※ ${LATEST_CEO_PRIORITY_LINE}\n\n${assembled}`;
+  }
+  return assembled;
 }
 
 function buildDispatchPromptBody(agent, task, mission, approvalRule) {
@@ -878,6 +909,19 @@ function buildLeadModelChain(leadAgent, settings, agents = null) {
   return chain;
 }
 
+export function hasLiveApiModel(models = []) {
+  return (
+    Array.isArray(models) &&
+    models.some((m) => {
+      const raw = String(m?.label || '');
+      const colon = raw.indexOf(':');
+      const prov = (colon >= 0 ? raw.slice(0, colon) : raw).replace(/-openai$|-backup$/, '');
+      const model = colon >= 0 ? raw.slice(colon + 1) : '';
+      return Boolean(prov) && !isProviderCooling(prov, model);
+    })
+  );
+}
+
 async function generateObjectChain(models, opts) {
   // 팀장 업무함: 깨어 있는 팀장(AGY 주간 · Gemini 앱 당직)에게 먼저. 답이 없으면 LeadPendingError, 쓰지 않으면 아래 API 체인
   if (opts.leadDesk) {
@@ -887,7 +931,7 @@ async function generateObjectChain(models, opts) {
       system: rest.system,
       prompt: rest.prompt,
       schema: rest.schema,
-      hasApiFallback: Array.isArray(models) && models.length > 0
+      hasApiFallback: hasLiveApiModel(models)
     });
     if (viaDesk) return viaDesk;
     opts = rest;

@@ -295,7 +295,8 @@ export async function runWatchdog() {
       // 오늘 한도 소진으로 대체 팀원도 없어 멈춘 작업은 재시도 횟수를 쓰지 않고 자정까지 대기
       if (t.quotaHold && isAgentExhausted(ag, db.settings)) continue;
       const age = ageMin(t.updatedAt);
-      if (age < 3 || age > 3 * 24 * 60) continue;
+      const retryWaitMin = [3, 10, 30][Number(t.autoRetries || 0)] ?? 30;
+      if (age < retryWaitMin || age > 3 * 24 * 60) continue;
       if (db.tasks.some((x) => x.missionId === t.missionId && x.status === 'running')) continue;
       if ((t.autoRetries || 0) >= 3) {
         if (!t.autoRetryExhausted) {

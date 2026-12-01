@@ -14,10 +14,9 @@ export const LEAD_WORKERS = {
   gemini_app: 'Gemini 앱 당직 팀장'
 };
 export const LEAD_ONLINE_MS = 3 * 60 * 1000; // 감시기가 이 시간 안에 접속했으면 근무 중
-const LEASE_MS = { agy_lead: 5 * 60 * 1000, gemini_app: 15 * 60 * 1000 };
+const LEASE_MS = { agy_lead: 5 * 60 * 1000, gemini_app: 30 * 60 * 1000 };
 const AGY_GIVEUP_MS = 6 * 60 * 1000; // AGY가 잡지 못하고 6분 지나면 당직 팀장에게
-const GEMINI_APP_GIVEUP_MS = 20 * 60 * 1000; // 당직 팀장이 20분 안에 못 하면 Gemini API로 즉시 폴백
-const GEMINI_APP_RECENT_MS = 90 * 60 * 1000; // 당직 팀장이 90분 이내 접속 기록이 없으면 API 폴백 우선
+const GEMINI_APP_GIVEUP_MS = 75 * 60 * 1000; // Gemini 앱 60분 예약 주기를 고려해 75분 뒤 만료 → API 폴백
 const KEEP_MS = 24 * 3600 * 1000;
 const MAX_JOBS = 200;
 
@@ -190,8 +189,11 @@ export function refreshLeadJobs(db) {
  *  - null              : 업무함을 쓰지 않음(꺼짐/만료/실패) → 호출한 쪽이 Gemini API로 처리
  *  - throw LeadPendingError : 업무함에 올림, 답이 오면 hub가 원래 일을 다시 실행
  */
-export function askLeadDesk({ key, purpose, system, prompt, schema, refs = {}, hasApiFallback = false }) {
-  const db = loadDb();
+export function askLeadDesk({ key, purpose, system, prompt, schema, refs = {}, hasApiFallback = false, db: injectedDb = null }) {
+  const db = injectedDb || loadDb();
+  const persist = () => {
+    if (!injectedDb) saveDb(db);
+  };
   if (!getLeadDeskSettings(db.settings).enabled || !key) return null;
   refreshLeadJobs(db);
   const list = jobs(db);
@@ -202,22 +204,20 @@ export function askLeadDesk({ key, purpose, system, prompt, schema, refs = {}, h
       job.status = 'used';
       job.updatedAt = new Date().toISOString();
       prune(db);
-      saveDb(db);
+      persist();
       return { object: parsed.data, label: `${job.claimedBy || job.worker}:lead-desk` };
     }
     job.status = 'invalid';
     job.error = String(parsed.error?.message || '형식 오류').slice(0, 300);
     appendLog(db, '팀장 업무함', `${job.id} 답 형식이 맞지 않아 Gemini API로 대신 판단합니다: ${job.error.slice(0, 120)}`, 'warning');
-    saveDb(db);
+    persist();
     return null;
   }
   if (job && ['expired', 'invalid', 'used', 'failed'].includes(job.status)) return null;
   if (job) throw new LeadPendingError(job);
   const agyOn = leadWorkerOnline(db, 'agy_lead');
-  const geminiSeenAt = leadWorkerSeenAt(db, 'gemini_app');
-  const geminiRecent = Boolean(geminiSeenAt) && Date.now() - Date.parse(geminiSeenAt) < GEMINI_APP_RECENT_MS;
-  // 주간 AGY·당직 Gemini 앱 모두 최근 접속이 없고 API 폴백이 가능하면, 업무함에서 대기시키지 않고 즉시 API로 판단
-  if (hasApiFallback && !agyOn && !geminiRecent) return null;
+  // 주간 AGY 감시기가 오프라인이고 실제로 호출 가능한(쿨다운 아님) API가 있으면, 60분 주기 당직 Gemini 앱을 기다리지 않고 즉시 API로 판단 (Gemini 앱은 API가 모두 막혔을 때 비상 당직으로 활용)
+  if (!agyOn && hasApiFallback) return null;
   const nowIso = new Date().toISOString();
   const worker = agyOn ? 'agy_lead' : 'gemini_app';
   const created = {
@@ -238,7 +238,7 @@ export function askLeadDesk({ key, purpose, system, prompt, schema, refs = {}, h
   };
   list.unshift(created);
   prune(db);
-  saveDb(db);
+  persist();
   throw new LeadPendingError(created);
 }
 

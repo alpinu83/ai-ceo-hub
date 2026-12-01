@@ -1956,7 +1956,14 @@ async function runTests() {
         },
         memory: {
           facts: [
-            { id: 'f1', missionId: 'msn_fast_1', kind: 'directive', pinned: true, text: 'TOSS 광고대행 약관 동의 완료, 티스토리는 중단하고 미니앱 출시에 집중' }
+            {
+              id: 'f1',
+              missionId: 'msn_fast_1',
+              kind: 'directive',
+              pinned: true,
+              createdAt: '2026-11-30T06:00:00.000Z',
+              text: 'TOSS 광고대행 약관 동의 완료, 티스토리는 중단하고 미니앱 출시에 집중'
+            }
           ]
         },
         missions: [mockMission],
@@ -1991,15 +1998,31 @@ async function runTests() {
         acceptance: ['누락 항목 0건 확인']
       };
 
-      // All agents (including Pickle & Instinct) receive unified work order + shared context (next milestone, CEO directive, completed upstream deliverable, active peer)
-      for (const ag of [mockDb.agents[1], mockDb.agents[2], mockDb.agents[3]]) {
+      // Pickle & Cue receive full work order + shared context with KST timestamp (B-4)
+      for (const ag of [mockDb.agents[1], mockDb.agents[3]]) {
         const prompt = orch.buildDispatchPrompt(ag, { ...targetTask, assigneeId: ag.id }, mockMission, mockDb);
         assert.ok(prompt.includes('[공유 작전 맥락 — 전 팀원 동기화]'), `${ag.provider} dispatch prompt must include shared context`);
         assert.ok(prompt.includes('다음 단계: 앱인토스 콘솔 제출'), `${ag.provider} must see next milestone handoff`);
-        assert.ok(prompt.includes('TOSS 광고대행 약관 동의 완료'), `${ag.provider} must see pinned CEO directive`);
+        assert.ok(prompt.includes('[11/30 15:00] TOSS 광고대행 약관 동의 완료'), `${ag.provider} must see KST-stamped pinned CEO directive`);
         assert.ok(prompt.includes('1분 습관 체크·오늘 지출 한 줄 MVP'), `${ag.provider} must see completed upstream deliverable`);
         assert.ok(prompt.includes('빌드 검증 및 출시 패키지 생성'), `${ag.provider} must see active sibling task`);
       }
+
+      // Instinct (shortOnly, A-5) receives ultraCompact 1-line context preserving SMS format without verbose work order
+      const instinctPrompt = orch.buildDispatchPrompt(mockDb.agents[2], { ...targetTask, assigneeId: 'agent_instinct' }, mockMission, mockDb);
+      assert.ok(instinctPrompt.includes('[공유 맥락]') && instinctPrompt.includes('[인스팅스 문자 지시문]'), 'Instinct gets ultraCompact context + SMS body');
+      assert.ok(!instinctPrompt.includes('[이번 작업 지시서'), 'Instinct must NOT get verbose work order');
+      assert.ok(instinctPrompt.length < 500, 'Instinct prompt stays concise');
+
+      // Reassignment/revision preserves [최신 대표님 지시] at the top (B-2)
+      const ceoRevTask = {
+        ...targetTask,
+        ceoFeedback: '미니앱 2종만 우선 출시하고 티스토리는 완전히 제외해줘',
+        updatedAt: '2026-11-30T07:00:00.000Z'
+      };
+      const reassignedPrompt = orch.buildDispatchPrompt(mockDb.agents[3], ceoRevTask, mockMission, mockDb);
+      assert.ok(reassignedPrompt.startsWith('[최신 대표님 지시'), 'reassigned dispatchPrompt must preserve latest CEO directive at the very top');
+      assert.ok(reassignedPrompt.includes('미니앱 2종만 우선 출시'), 'reassigned dispatchPrompt preserves CEO feedback text');
 
       // Dev team (Aside/AGY) outsource context also includes shared mission context & acceptance criteria
       const outCtx = taskResults.buildOutsourceContext(mockDb, mockMission, targetTask);
@@ -2015,27 +2038,41 @@ async function runTests() {
       );
       assert.equal(createdNoTwin.length, 1, 'createLeadTasks must NOT auto-clone twin task by default');
 
-      // Lead Desk instant API fast-path when neither AGY nor Gemini App is recently active
-      const storeMod = await import('../src/store.js');
-      const liveDb = storeMod.loadDb();
-      const savedConns = structuredClone(liveDb.agentConnections || {});
+      // Cooldown-aware hasLiveApiModel (A-2)
+      assert.equal(orch.hasLiveApiModel([]), false, 'empty model chain has no live API fallback');
+      assert.equal(orch.hasLiveApiModel([{ label: 'gemini:gemini-4-hydrogen' }]), true, 'non-cooling provider counts as live API fallback');
+
+      // Race-free injected-DB askLeadDesk tests (A-1 & B-6):
+      // 1) Offline AGY + live API fallback -> returns null immediately (skips 60m Gemini App wait)
+      const isolatedDb = { settings: { leadDesk: { enabled: true } }, agentConnections: {}, leadJobs: [], logs: [] };
+      assert.equal(leadDesk.getLeadDeskSettings(isolatedDb.settings).enabled, true, 'lead desk enabled asserted explicitly');
+      const fastPathRes = leadDesk.askLeadDesk({
+        key: `fastpath-live:${Date.now()}`,
+        purpose: 'review',
+        system: 'sys',
+        prompt: 'p',
+        hasApiFallback: true,
+        db: isolatedDb
+      });
+      assert.equal(fastPathRes, null, 'offline AGY + live API fallback must return null immediately');
+      assert.equal(isolatedDb.leadJobs.length, 0, 'fast-path must not enqueue a lead job');
+
+      // 2) Offline AGY + NO live API fallback (e.g. all APIs cooling) -> enqueues for gemini_app emergency duty
+      let threwPending = false;
       try {
-        delete liveDb.agentConnections?.['lead:agy_lead'];
-        delete liveDb.agentConnections?.['lead:gemini_app'];
-        storeMod.saveDb(liveDb);
-        const skipDesk = leadDesk.askLeadDesk({
-          key: `fastpath:${Date.now()}`,
+        leadDesk.askLeadDesk({
+          key: `fastpath-noapi:${Date.now()}`,
           purpose: 'review',
           system: 'sys',
           prompt: 'p',
-          hasApiFallback: true
+          hasApiFallback: false,
+          db: isolatedDb
         });
-        assert.equal(skipDesk, null, 'askLeadDesk must return null immediately when no Lead Desk worker is recently active and API fallback exists');
-      } finally {
-        const curDb = storeMod.loadDb();
-        curDb.agentConnections = savedConns;
-        storeMod.saveDb(curDb);
+      } catch (err) {
+        threwPending = leadDesk.isLeadPending(err);
       }
+      assert.equal(threwPending, true, 'offline AGY + no API fallback must enqueue to gemini_app');
+      assert.equal(isolatedDb.leadJobs[0]?.worker, 'gemini_app', 'queued emergency job targets gemini_app');
     }
 
     // Clean reset after tests

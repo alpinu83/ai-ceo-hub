@@ -1,7 +1,7 @@
 // hub/lead-ops.js: server.js에서 분리 (공유 로직)
 import { registerDeliverable } from './task-results.js';
 import { ensureShorts, findShortsMission } from './shorts.js';
-import { pickTwinBot, ASSIGNMENT_RULES, buildCompletionReport, buildMissionDigest, buildPlanningRoster, collectFollowUps, ensureLeadDefaults, findScopeViolations, getLeadSettings, getMissionGoal, isForbiddenCodeTask, markCeoActivity, missionLeadState, rebalanceAssignments, rememberFact } from '../lead-engine.js';
+import { EXTERNAL_ACTION_RE, pickTwinBot, ASSIGNMENT_RULES, buildCompletionReport, buildMissionDigest, buildPlanningRoster, collectFollowUps, ensureLeadDefaults, findScopeViolations, getLeadSettings, getMissionGoal, isForbiddenCodeTask, markCeoActivity, missionLeadState, rebalanceAssignments, rememberFact } from '../lead-engine.js';
 import { appendLog, appendMessage, flushCloudBackup, loadDb, saveDb, uid } from '../store.js';
 import { buildDispatchPrompt, draftMissionPlan, planLeadFollowUp, planMilestoneWork, missionRepoSnapshot } from '../orchestrator.js';
 import { getAiProviderHealth } from '../ai-guard.js';
@@ -85,9 +85,19 @@ function attachReviewDeliverablesToApproval(db, mission, reviewTasks = [], check
     return { approval: existingPending, created: false };
   }
 
-  // 운영 사이클 프로젝트의 비관문(gate=false) 중간 단계에서는 별도 결재 카드를 새로 만들어 흐름을 멈추지 않음
-  if (isOpsMission(mission) && !currentMilestone(mission.plan)?.gate) {
-    return { approval: null, created: false };
+  // 운영 사이클 프로젝트의 비관문(gate=false) 중간 단계라도 대표님 직접 실행·외부 권한·체크리스트(EXTERNAL_ACTION_RE)가 있으면 결재를 유지하고,
+  // 순수 중간 산출물(모든 reviewTasks의 소속 마일스톤이 gate=false + 직접 실행/체크리스트 없음)일 때만 자동 결재 생성을 억제
+  if (isOpsMission(mission)) {
+    const milestones = Array.isArray(mission.plan?.milestones) ? mission.plan.milestones : [];
+    const fallbackMs = currentMilestone(mission.plan);
+    const anyGateTask = reviewTasks.some((t) => {
+      const ms = (t.milestoneId && milestones.find((x) => x.id === t.milestoneId)) || fallbackMs;
+      return Boolean(ms?.gate);
+    });
+    const anyDirectAction = checklistItems.length > 0 || reviewTasks.some((t) => EXTERNAL_ACTION_RE.test(String(t.output || '')));
+    if (!anyGateTask && !anyDirectAction) {
+      return { approval: null, created: false };
+    }
   }
 
   // 2) 대기 결재가 없으면 별도 확인이 필요한 성과품·시안·체크리스트 확인 결재를 자동 생성

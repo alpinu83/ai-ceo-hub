@@ -2,7 +2,7 @@
 import { OUTSOURCE_KIND_LABELS, OUTSOURCE_WORKER_LABELS, createOutsourcingRequest, extractOutsourceFlag, getOutsourcingSettings, resolveTarget } from '../outsourcing.js';
 import { appendLog, appendMessage } from '../store.js';
 import { buildDispatchPrompt, createApprovalForTask, leadReviewDeliverable } from '../orchestrator.js';
-import { pickBotOrDevMember, buildMissionSharedContext, classifyBlocker, deriveAcceptance, detectNonResult, findOutputViolations, getLeadSettings, pickAlternateMember, rebalanceAssignments, rememberFact, triageGuidance, addLeadNote, addReviewLesson } from '../lead-engine.js';
+import { pickBotOrDevMember, buildMissionSharedContext, classifyBlocker, deriveAcceptance, detectNonResult, findOutputViolations, getLeadSettings, pickAlternateMember, rebalanceAssignments, triageGuidance, addLeadNote, addReviewLesson } from '../lead-engine.js';
 import { saysNothingToDo } from '../grounding.js';
 import { sendTelegramReport } from '../telegram.js';
 import { getMissionRepoCfg, isCodeTask, maybeScheduleCodeBundle } from './code-pipeline.js';
@@ -327,18 +327,6 @@ export async function processTaskResult(db, task, agent, mission, res, { skipRev
   } else {
     task.status = 'completed';
     registerDeliverable(db, mission, task, agent);
-    // 다음 담당자가 선행 확정 결과를 바로 이어받을 수 있도록 공유 기억에 1줄 요약 등록
-    if (mission) {
-      const handoff = oneLineText(task.review?.executiveSummary || task.leadBrief || task.output, 180);
-      if (handoff) {
-        rememberFact(db, {
-          kind: 'result',
-          missionId: mission.id,
-          text: `[확정 산출물 · ${agent?.name || '팀원'}] ${oneLineText(task.title, 70)}: ${handoff}`,
-          source: `task:${task.id}`
-        });
-      }
-    }
     appendLog(db, agent?.name || '팀원', `"${task.title}" 팀장 검수 통과${task.review?.acceptedWithGaps ? '(부족한 점 기록)' : ''} → 완료.`, 'success');
     notifyTaskCompleted(db.settings, task, agent?.name || '');
     if (mission) maybeScheduleCodeBundle(db, mission, task);

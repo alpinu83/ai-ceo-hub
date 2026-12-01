@@ -167,7 +167,7 @@ export function findScopeViolations(mission, text = '') {
 
 const MAX_FACTS = 150;
 const MAX_PINNED = 20;
-const EXTERNAL_ACTION_RE = /외부 권한 미연동|대표님 실행 가이드|대표님이 직접|체크리스트|승인 전 확인/;
+export const EXTERNAL_ACTION_RE = /외부 권한 미연동|대표님 실행 가이드|대표님이 직접|체크리스트|승인 전 확인/;
 const DELIVERABLE_HINT_RE = /(시안|기획안|기획서|초안|대본|카피|프로세스|가이드라인|체크리스트|제안서|템플릿|매뉴얼|전략|로드맵|분석|보고서|개선안|설계|리스트|심사|검토)/;
 const CHECKLIST_HEAD_RE = /(체크리스트|대표님\s*(확인|실행|직접|조치)|외부\s*(권한|작업)|실행\s*가이드|승인\s*전\s*확인|확정\s*항목)/;
 // 보고서 머리말(수신·발신·담당·인사말 등)은 요약에서 제외
@@ -783,30 +783,47 @@ export function buildTaskRecap(task = {}) {
  * 모든 담당자(개발팀 Aside·AGY, 외부 봇, 내부 AI)가 같은 맥락(현재/다음 마일스톤, 대표님 최신 확정 지침,
  * 선행 완료 산출물, 동시 진행 중인 동료 작업)을 보고 중복·모순 없이 바통을 이어받도록 생성.
  */
-export function buildMissionSharedContext(db, mission, currentTask = null, { compact = false } = {}) {
+export function buildMissionSharedContext(db, mission, currentTask = null, { compact = false, ultraCompact = false } = {}) {
   if (!db || !mission) return '';
-  const lines = ['[공유 작전 맥락 — 전 팀원 동기화]'];
   const agentsById = Object.fromEntries((db.agents || []).map((a) => [a.id, a]));
   const milestones = Array.isArray(mission.plan?.milestones) ? mission.plan.milestones : [];
+  let stageLine = '';
   if (milestones.length) {
     const curIdx = milestones.findIndex((x) => (currentTask?.milestoneId ? x.id === currentTask.milestoneId : x.status !== 'done'));
     const curMs = curIdx >= 0 ? milestones[curIdx] : milestones.find((x) => x.status !== 'done');
     const nextMs = curIdx >= 0 ? milestones[curIdx + 1] : null;
     if (curMs) {
-      lines.push(
-        `- 현재 단계: ${oneLine(curMs.title, 90)}${nextMs ? ` → 다음 단계: ${oneLine(nextMs.title, 80)} (완료 기준: ${oneLine(nextMs.doneWhen, 100)})` : ' (최종 단계)'}`
-      );
+      stageLine = ultraCompact
+        ? `단계: ${oneLine(curMs.title, 45)}${nextMs ? ` → ${oneLine(nextMs.title, 40)}` : ''}`
+        : `- 현재 단계: ${oneLine(curMs.title, 90)}${nextMs ? ` → 다음 단계: ${oneLine(nextMs.title, 80)} (완료 기준: ${oneLine(nextMs.doneWhen, 100)})` : ' (최종 단계)'}`;
     }
   }
 
-  // 1) 대표님 최신 확정 지침·결정 (최신순, 최우선)
+  // 1) 대표님 최신 확정 지침·결정 (최신순, 시각 표기, 최우선)
   const facts = Array.isArray(db.memory?.facts) ? db.memory.facts : [];
   const decisions = facts
     .filter((f) => f && (!f.missionId || f.missionId === mission.id) && (f.pinned || ['directive', 'decision'].includes(f.kind)))
-    .slice(0, compact ? 3 : 5);
+    .slice(0, ultraCompact ? 1 : compact ? 3 : 5);
+
+  // 인스팅스 등 shortOnly 에이전트용: 2줄 이내 최소 맥락 (문자 지시문 형식 유지)
+  if (ultraCompact) {
+    const parts = [];
+    if (stageLine) parts.push(stageLine);
+    if (decisions[0]) {
+      const stamp = decisions[0].createdAt ? `(${kstShort(decisions[0].createdAt)}) ` : '';
+      parts.push(`최신 지침: ${stamp}${oneLine(decisions[0].text, 100)}`);
+    }
+    return parts.length ? `[공유 맥락] ${parts.join(' / ')}` : '';
+  }
+
+  const lines = ['[공유 작전 맥락 — 전 팀원 동기화]'];
+  if (stageLine) lines.push(stageLine);
   if (decisions.length) {
-    lines.push('- 대표님 최신 확정 지침(충돌 시 최신 항목이 최우선):');
-    for (const d of decisions) lines.push(`  · ${oneLine(d.text, compact ? 150 : 220)}`);
+    lines.push('- 대표님 최신 확정 지침(충돌 시 최신 시각 항목이 최우선):');
+    for (const d of decisions) {
+      const stamp = d.createdAt ? `[${kstShort(d.createdAt)}] ` : '';
+      lines.push(`  · ${stamp}${oneLine(d.text, compact ? 150 : 220)}`);
+    }
   }
 
   // 2) 선행 완료 산출물 (이미 확정된 사실 — 다시 조사하지 말고 이어서 실행)
