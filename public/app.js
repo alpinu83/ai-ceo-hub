@@ -495,6 +495,36 @@ async function detectRuntime() {
 }
 
 let lastStateEtag = '';
+// 대역폭 4차: 구역별 해시 (서버 /api/state의 __sectionHashes). 다음 조회 때 ?have= 로 보내 바뀐 구역만 받음
+let stateSectionHashes = null;
+function stateHaveParam() {
+  if (!stateSectionHashes) return '';
+  return Object.entries(stateSectionHashes)
+    .map(([k, h]) => `${k}:${h}`)
+    .join(',');
+}
+// 바뀐 구역만 현재 상태에 합침 (업무·협업·결재는 진행 중/오래된 것 구역을 합쳐 최신순 정렬)
+function mergeStateDelta(base, delta) {
+  const next = { ...(base || {}) };
+  const split = {};
+  for (const [k, v] of Object.entries(delta.sections || {})) {
+    const m = /^(.*)~([ao])$/.exec(k);
+    if (m) {
+      split[m[1]] = split[m[1]] || {};
+      split[m[1]][m[2]] = v;
+    } else {
+      next[k] = v;
+    }
+  }
+  for (const [col, parts] of Object.entries(split)) {
+    const cur = Array.isArray(base?.[col]) ? base[col] : [];
+    const active = parts.a || cur.filter((x) => !x?._slim);
+    const old = parts.o || cur.filter((x) => x?._slim);
+    next[col] = [...active, ...old].sort((x, y) => String(y?.createdAt || '').localeCompare(String(x?.createdAt || '')));
+  }
+  for (const k of delta.removed || []) if (!/~[ao]$/.test(k)) delete next[k];
+  return next;
+}
 
 async function api(url, options = {}) {
   if (runtimeMode === 'standalone') {
@@ -515,7 +545,7 @@ async function api(url, options = {}) {
     }
   });
   if (res.status === 304) return null;
-  if (url === '/api/state' && (!options.method || String(options.method).toUpperCase() === 'GET')) {
+  if (url.startsWith('/api/state') && (!options.method || String(options.method).toUpperCase() === 'GET')) {
     const etag = res.headers.get('etag');
     if (etag) lastStateEtag = etag;
   }
@@ -3405,6 +3435,7 @@ function renderIntegrationsView() {
   setConnBadge('status-pickle-live', 'agent_pickle');
   setConnBadge('status-cue-live', 'agent_cue');
   setConnBadge('status-instinct-live', 'agent_instinct');
+  setConnBadge('status-vooy-live', 'agent_vooy'); // 12/2: 부이는 HTML에 '대기 중'이 고정돼 있어 실제 통신 기록이 안 보였음
 
   const tg = s.telegram || {};
   document.getElementById('tg-chat-id').value = tg.chatId || '';
@@ -5756,6 +5787,7 @@ async function init() {
     await detectRuntime();
     await consumeLoginLinkFromHash();
     state = await api('/api/state');
+    if (state?.__sectionHashes) stateSectionHashes = state.__sectionHashes;
     selectedMissionId = state.missions[0]?.id || null;
     officeMissionFilter = state.missions[0]?.id || 'all';
     const policyEl = document.getElementById('input-cost-policy');
@@ -5769,8 +5801,16 @@ async function init() {
         const activeTag = document.activeElement?.tagName;
         if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') return;
         try {
-          const fresh = await api('/api/state', lastStateEtag ? { headers: { 'If-None-Match': lastStateEtag } } : {});
-          if (!fresh) return; // HTTP 304 Not Modified
+          const haveQ = stateHaveParam();
+          const got = await api(haveQ ? `/api/state?have=${encodeURIComponent(haveQ)}` : '/api/state', lastStateEtag ? { headers: { 'If-None-Match': lastStateEtag } } : {});
+          if (!got) return; // HTTP 304 Not Modified
+          let fresh = got;
+          if (got.__delta) {
+            fresh = mergeStateDelta(state, got);
+            stateSectionHashes = got.hashes || stateSectionHashes;
+          } else if (got.__sectionHashes) {
+            stateSectionHashes = got.__sectionHashes;
+          }
           const prevSig = `${(state?.messages || []).length}|${(state?.tasks || []).map((t) => t.status).join(',')}|${(state?.approvals || []).filter((a) => a.status === 'pending').length}|${(state?.logs || []).length}|${(state?.missions || []).map((m) => (m.finalReport || '').length).join(',')}`;
           const newSig = `${(fresh?.messages || []).length}|${(fresh?.tasks || []).map((t) => t.status).join(',')}|${(fresh?.approvals || []).filter((a) => a.status === 'pending').length}|${(fresh?.logs || []).length}|${(fresh?.missions || []).map((m) => (m.finalReport || '').length).join(',')}`;
           if (newSig !== prevSig) {
@@ -5782,6 +5822,10 @@ async function init() {
               const latest = fresh.messages[fresh.messages.length - 1];
               toast(`${latest.senderName} 님의 새 보고가 도착했습니다.`);
             }
+          } else if (got.__delta) {
+            // 바뀐 구역만 받은 경우: 화면 전체를 다시 그리진 않되 상태는 최신으로 (다음 조회 때 같은 구역을 다시 받지 않으므로)
+            state = fresh;
+            renderUsageWidget();
           } else if (fresh?.subscriptionUsage && state) {
             // 다른 변화가 없어도 AI 사용량 위젯(접속·건수)은 변경된 200 응답에서 갱신
             state.subscriptionUsage = fresh.subscriptionUsage;
