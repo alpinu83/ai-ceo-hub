@@ -1,5 +1,6 @@
 // hub/outsourcing-bridge.js: server.js에서 분리 (공유 로직)
 import { createDesignApproval } from './dev-policy.js';
+import { onReportConsultSubmitted } from './project-report.js';
 import { OUTSOURCE_WORKER_LABELS, assignRequest, cancelRequest, createOutsourcingRequest, describeRolesLine, describeRouting, findRequest, getOutsourcingSettings, listRequests, releaseExpiredLeases, resolveTarget, resumeRequest, setOutsourcingHandlers, shortenForeignLeases, submitResult, wantsTwoStage } from '../outsourcing.js';
 import { appendLog, flushCloudBackup, loadDb, saveDb } from '../store.js';
 import { buildMissionDigest, escapeTelegramHtml, findOutputViolations, rememberFact } from '../lead-engine.js';
@@ -155,7 +156,11 @@ export async function handleOutsourceSubmitted(id) {
   const mission = db.missions.find((m) => m.id === req.missionId);
   const nowIso = new Date().toISOString();
   try {
-    if (req.kind === 'consult') {
+    if (req.kind === 'consult' && req.projectReportSlot) {
+      // v3 정기 보고 검증: 검증 결과를 보고 맨 위에 붙여 발송 (별도 '검토 의견 도착' 메시지·기억 기록 없음)
+      onReportConsultSubmitted(db, req);
+      req.status = 'accepted';
+    } else if (req.kind === 'consult') {
       const apr = req.approvalId ? db.approvals.find((a) => a.id === req.approvalId) : null;
       const consult = { requestId: req.id, by: byLabel, summary: r.summary, document: String(r.document || '').slice(0, 12000), at: r.submittedAt };
       if (apr) apr.consult = consult;

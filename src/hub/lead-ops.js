@@ -6,6 +6,7 @@ import { appendLog, appendMessage, flushCloudBackup, loadDb, saveDb, uid } from 
 import { buildDispatchPrompt, draftMissionPlan, planLeadFollowUp, planMilestoneWork, missionRepoSnapshot } from '../orchestrator.js';
 import { getAiProviderHealth } from '../ai-guard.js';
 import { describeGoogleDataStatus } from '../google-data.js';
+import { buildProjectFacts, factsSheetText } from './facts.js';
 import { getOutsourcingSettings } from '../outsourcing.js';
 import { isLeadPending, leadSpeakerProfile } from '../lead-desk.js';
 import { DEV_TEAM, devPolicyRules, dispatchDevTeamTask, routeCodeTask } from './dev-policy.js';
@@ -194,7 +195,9 @@ export async function leadReportAfterRun(missionId, taskIds = [], { codeResult =
   });
 
   const lead = leadAgentFor(db, mission);
-  leadMessage(db, missionId, report.needsCeo.length ? '완료 보고 · 확인 요청' : '완료 보고', report.text, report.needsCeo.length ? 'approval' : 'plan');
+  // v3: 서식 완료 보고는 기본으로 보내지 않음 — 설정 시각의 프로젝트 정기 보고(project-report.js)가 대신함. 기억 기록은 유지
+  const sendTemplate = cfg.templateCompletionReport === true;
+  if (sendTemplate) leadMessage(db, missionId, report.needsCeo.length ? '완료 보고 · 확인 요청' : '완료 보고', report.text, report.needsCeo.length ? 'approval' : 'plan');
   const titles = db.tasks
     .filter((t) => taskIds.includes(t.id))
     .map((t) => `${t.title}(${t.status})`)
@@ -206,9 +209,11 @@ export async function leadReportAfterRun(missionId, taskIds = [], { codeResult =
     text: `작업 결과: ${titles}${report.needsCeo.length ? ` — 대표님 확인 필요: ${report.needsCeo[0]}` : ''}`,
     source: 'lead_report'
   });
-  appendLog(db, `${lead?.name || '총괄 팀장'} (총괄 팀장)`, `"${mission.title}" 완료 보고를 올렸습니다.${attached.approval ? ` (성과품 결재 첨부: ${attached.approval.title})` : ''}`, 'success');
-  const osCfgR = getOutsourcingSettings(db.settings);
-  if (osCfgR.enabled && osCfgR.consultMode === 'proposals_and_reports') requestConsultForReport(db, mission, report.text);
+  if (sendTemplate) {
+    appendLog(db, `${lead?.name || '총괄 팀장'} (총괄 팀장)`, `"${mission.title}" 완료 보고를 올렸습니다.${attached.approval ? ` (성과품 결재 첨부: ${attached.approval.title})` : ''}`, 'success');
+    const osCfgR = getOutsourcingSettings(db.settings);
+    if (osCfgR.enabled && osCfgR.consultMode === 'proposals_and_reports') requestConsultForReport(db, mission, report.text);
+  }
   saveDb(db);
   await flushCloudBackup(db);
 
@@ -217,8 +222,8 @@ export async function leadReportAfterRun(missionId, taskIds = [], { codeResult =
     notifyAllApprovalChannels(db.settings, attached.approval, `${lead?.name || '총괄 팀장'} (총괄 팀장)`);
   }
 
-  // 텔레그램 팀장 보고 + 성과품·체크리스트 .md 파일 자동 첨부 전송
-  leadTelegram(db, report.title, report.telegram, report.reportKey, {
+  // 텔레그램 팀장 보고 + 성과품·체크리스트 .md 파일 자동 첨부 전송 (서식 보고를 켠 경우만)
+  if (sendTemplate) leadTelegram(db, report.title, report.telegram, report.reportKey, {
     htmlBody: report.telegramHtml,
     document: reportBundle
       ? {
@@ -587,7 +592,7 @@ export function connectedToolsNote(settings, mission) {
   const have = [scMatch ? `Search Console(${g.searchConsoleSite})` : '', g.gaEnabled && g.ga4PropertyId ? `GA4(속성 ${g.ga4PropertyId})` : ''].filter(Boolean).join(' · ');
   return [
     '[이미 연결된 데이터 · 새로 만들지 말 것]',
-    `- CEO Office 서버가 서비스 계정 키로 ${have} 데이터를 직접 읽고 있으며, 작업마다 최신 수치가 자동으로 들어갑니다.`,
+    `- CEO Office 서버가 서비스 계정 키로 ${have} 데이터를 직접 읽습니다. 최신 수치는 맨 위 [사실 시트]에 측정 시각과 함께 있습니다 (시트에 없는 숫자는 미확인).`,
     '- 그러므로 서비스 계정 키 발급, 데이터 추출 스크립트, CSV 저장, GitHub Actions 같은 수집 파이프라인 구축을 계획하지 마세요. 사이트 저장소에 키를 넣는 일도 금지입니다.',
     '- 수치 확인이 필요하면 "서버 지표로 확인" 수준의 작업으로 처리하고, 마일스톤은 검색 노출·색인·콘텐츠·전환처럼 지표를 실제로 움직이는 일에 쓰세요.'
   ].join('\n');
@@ -844,8 +849,10 @@ function stableFactsHash(note = '') {
   return `lf:${h.toString(36)}`;
 }
 
+// 사실 시트를 맨 앞에 둠 (프롬프트가 잘려도 실측치는 남게)
 const digestWithTools = async (db, m, precomputedLiveFacts = null) =>
   [
+    factsSheetText(buildProjectFacts(db, m)),
     buildMissionDigest(db, m.id),
     precomputedLiveFacts !== null ? precomputedLiveFacts : await liveFactCheckNote(db, m),
     connectedToolsNote(db.settings, m),
