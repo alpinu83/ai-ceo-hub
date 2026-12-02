@@ -2309,6 +2309,13 @@ async function runTests() {
       assert.equal(milestoneDueAt({ doneWhen: '12/14까지의 일별 DAU 및 광고 수익 데이터 시트 완성' }, now).toISOString(), '2026-12-15T01:00:00.000Z', 'deadline = next day 10:00 KST');
       assert.equal(milestoneDueAt({ doneWhen: '실제 URL에서 확인 완료(2/2건)' }, now), null, 'a fraction is not a date');
       assert.equal(milestoneDueAt({ doneWhen: '1/5까지 정리' }, now).toISOString(), '2027-01-06T01:00:00.000Z', 'January in December = next year');
+      {
+        const { plainChangeNotes, ceoChangeExplain } = await import('../src/hub/code-pipeline.js');
+        const notes = plainChangeNotes('## 대표님용 설명\n- 네이버 로그인이 필요한 일은 Muse에게만 맡깁니다.\n\n## 변경\n- `src/lead-engine.js`: 함수 추가\n```js\nconst x = 1;\n```');
+        assert.deepEqual(notes, ['네이버 로그인이 필요한 일은 Muse에게만 맡깁니다.'], 'only the CEO explanation section is used, no code');
+        const ex = ceoChangeExplain({ changeNotes: notes, changedFiles: ['src/a.js', 'scripts/test-e2e.mjs'], lineStats: '+10/-2줄' });
+        assert.ok(ex.includes('Muse에게만') && ex.includes('파일 2개') && !/const |=>/.test(ex), 'approval explanation is plain language with scope, no code');
+      }
       assert.equal(milestoneDueAt({ title: '숫자 목표 확정 및 12/01 신규 쇼츠 주제 선정', doneWhen: '구국열사 숫자 목표(제안: 구독자 14명→12/15까지 40명) 확정 및 신규 제작 주제 1~2건 대표님 선택 완료' }, now), null, 'a proposed goal date in parentheses is not the milestone deadline');
       assert.equal(milestoneDueAt({ doneWhen: '7일 측정(12/14까지 데이터)' }, now).toISOString(), '2026-12-15T01:00:00.000Z', 'a plain date in parentheses still counts');
     }
