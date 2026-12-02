@@ -165,6 +165,7 @@ export function registerOutsourcingRoutes(app) {
         why: body.why,
         steps: body.steps,
         links: body.links,
+        choices: body.choices,
         afterDone: body.afterDone || body.after_done
       });
       return c.json({ ok: true, request: summarizeRequest(req) });

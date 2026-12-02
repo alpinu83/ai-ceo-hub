@@ -3163,7 +3163,7 @@ async function runTests() {
             { id: 'OUT-9H', title: 'kr-calc-hub 배포', status: 'open', pinnedWorker: 'antigravity', updatedAt: new Date(now - 9 * 3600 * 1000).toISOString() }
           ],
           shorts: {
-            lastKickError: 'HTTP 403',
+            lastKickError: 'HTTP 502',
             jobs: [{ id: 'sj_1', status: 'queued', script: { title: '속보 쇼츠' }, updatedAt: new Date(now - 3 * 3600 * 1000).toISOString() }]
           },
           leadState: { missions: { m_shorts: { lastPlanAt: new Date(now - 4 * 3600 * 1000).toISOString() } } },
@@ -3173,9 +3173,61 @@ async function runTests() {
       );
       assert.equal(tel.stalledProjects.length, 1, 'stalled idle project must be detected');
       assert.equal(tel.stalledOutsourcing.length, 1, '2h+ open outsourcing must be detected');
-      assert.equal(tel.shortsQueueStalls.length, 1, '1h+ queued shorts job must be detected');
+      assert.equal(tel.shortsQueueStalls.length, 1, '1h+ queued shorts job with transient 502 must be detected');
       assert.equal(tel.crossProjectTasks.length, 1, 'blog task inside real-estate project must be detected');
-      assert.ok(tel.summaryMarkdown.includes('선제 감지') && tel.summaryMarkdown.includes('HTTP 403'), 'summaryMarkdown must highlight all proactive stall findings');
+      assert.ok(tel.summaryMarkdown.includes('선제 감지') && tel.summaryMarkdown.includes('HTTP 502'), 'summaryMarkdown must highlight all proactive stall findings');
+    }
+
+    // 41. 감사 오탐 제거(Meta Muse 네이버 전담 · 쇼츠 403 토큰 권한 분리) + 대표님 확인 카드 답변 입력란·선택지(choices)
+    {
+      const now = Date.parse('2026-12-02T10:30:00Z');
+      const { collectSystemAuditTelemetry } = await import('../src/hub/system-audit.js');
+      const telClean = collectSystemAuditTelemetry(
+        {
+          agents: [
+            { id: 'agent_muse', name: 'Meta Muse', active: true },
+            { id: 'agent_cue', name: 'Manus Cue', active: true }
+          ],
+          missions: [{ id: 'm_blog', title: '네이버 블로그 운영', mode: 'project', status: 'in_progress' }],
+          tasks: [
+            {
+              id: 't_muse_ok',
+              missionId: 'm_blog',
+              title: '12/2 신규 경제 글 2건 네이버 블로그 전체 공개 발행',
+              description: '네이버 로그인 계정으로 blog.naver.com/alpinu 발행',
+              status: 'awaiting_bridge',
+              assigneeId: 'agent_muse'
+            },
+            {
+              id: 't_cue_bad',
+              missionId: 'm_blog',
+              title: '네이버 로그인 확인 및 블로그 발행',
+              description: '네이버 로그인 필요',
+              status: 'awaiting_bridge',
+              assigneeId: 'agent_cue'
+            }
+          ],
+          approvals: [],
+          leadJobs: [],
+          outsourcing: [],
+          shorts: {
+            lastKickError: 'HTTP 403',
+            kickBlockedStatus: 403,
+            kickBlockedUntil: new Date(now + 20 * 3600 * 1000).toISOString(),
+            jobs: [{ id: 'sj_403', status: 'queued', script: { title: '대기 쇼츠' }, updatedAt: new Date(now - 3 * 3600 * 1000).toISOString() }]
+          },
+          memory: { facts: [] }
+        },
+        { windowHours: 24, now }
+      );
+      assert.equal(telClean.assignmentMismatches.some((m) => m.taskId === 't_muse_ok'), false, 'Meta Muse Naver publish task must NOT be flagged as assignment mismatch');
+      assert.equal(telClean.assignmentMismatches.some((m) => m.taskId === 't_cue_bad'), true, 'Cue on Naver login task MUST still be flagged');
+      assert.equal(telClean.shortsQueueStalls.length, 0, '403 GitHub token permission error must NOT be treated as code-fixable queue stall');
+      assert.equal(telClean.shortsPermissionBlocked?.status, 403, '403 must be exposed in shortsPermissionBlocked');
+      assert.ok(telClean.summaryMarkdown.includes('권한 설정 필요 · 코드 수정 제안 금지'), 'summaryMarkdown must warn Team Lead not to propose code retries for 403');
+
+      const appJsSrc = await (await fetch(`${BASE}/app.js`)).text();
+      assert.ok(appJsSrc.includes('data-out-reply=') && appJsSrc.includes('data-out-choice='), 'app.js must render inline reply input and choice buttons on needs_ceo cards');
     }
 
     // Clean reset after tests

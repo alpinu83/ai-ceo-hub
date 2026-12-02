@@ -178,6 +178,11 @@ export function registerSettingsRoutes(app) {
         } else if (typeof incoming.apiKey === 'string' && incoming.apiKey.trim()) {
           target.apiKey = incoming.apiKey.trim();
           target.enabled = true;
+          if (pKey === 'githubRepo' && db.shorts) {
+            delete db.shorts.lastKickError;
+            delete db.shorts.kickBlockedStatus;
+            delete db.shorts.kickBlockedUntil;
+          }
         }
         for (const field of ['freeModel', 'paidModel', 'model', 'baseUrl', 'cueEmail', 'repo', 'allowedRepos', 'branch', 'ga4PropertyId', 'searchConsoleSite']) {
           if (typeof incoming[field] === 'string') target[field] = incoming[field].trim();

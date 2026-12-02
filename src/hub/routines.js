@@ -369,16 +369,17 @@ export async function runWatchdog() {
     }
   }
 
-  // 쇼츠 자동 제작기 대기열이 15분 넘게 멈춰 있으면 즉시 workflow_dispatch 재시도 (GitHub 크론 지연 보완)
+  // 쇼츠 자동 제작기 대기열이 15분 넘게 멈춰 있으면 즉시 workflow_dispatch 재시도 (단, 401/403 토큰 권한 오류 중에는 무의미한 재시도 중단)
   let shouldKickShorts = false;
   if (db.shorts && Array.isArray(db.shorts.jobs)) {
+    const kickBlocked = db.shorts.kickBlockedUntil && Date.parse(db.shorts.kickBlockedUntil) > now;
     const staleQueued = db.shorts.jobs.filter(
       (j) =>
         j?.status === 'queued' &&
         (!j.retryAfter || Date.parse(j.retryAfter) <= now) &&
         ageMin(j.updatedAt || j.createdAt) >= 15
     );
-    if (staleQueued.length && now - Date.parse(db.shorts.lastKickAt || 0) >= 20 * 60 * 1000) {
+    if (!kickBlocked && staleQueued.length && now - Date.parse(db.shorts.lastKickAt || 0) >= 20 * 60 * 1000) {
       db.shorts.lastKickAt = nowIso;
       shouldKickShorts = true;
       actions.push(`쇼츠 제작기 즉시 호출 재시도 (대기 ${staleQueued.length}건)`);
@@ -464,10 +465,29 @@ export async function runWatchdog() {
         if (!fresh.shorts) return;
         if (res.ok) {
           delete fresh.shorts.lastKickError;
+          delete fresh.shorts.kickBlockedStatus;
+          delete fresh.shorts.kickBlockedUntil;
           appendLog(fresh, '쇼츠 제작', '대기열 15분+ 감지로 make-shorts.yml 즉시 실행 호출 성공', 'info');
         } else if (!res.skipped) {
-          fresh.shorts.lastKickError = `HTTP ${res.status || res.error || 'unknown'}`;
-          appendLog(fresh, '쇼츠 제작', `make-shorts.yml 즉시 호출 실패(${fresh.shorts.lastKickError}) — GitHub 토큰의 shorts-factory Actions(workflow) 권한 확인 필요`, 'warning');
+          const st = Number(res.status) || 0;
+          fresh.shorts.lastKickError = `HTTP ${st || res.error || 'unknown'}`;
+          if (st === 401 || st === 403) {
+            fresh.shorts.kickBlockedStatus = st;
+            fresh.shorts.kickBlockedUntil = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
+            appendLog(
+              fresh,
+              '쇼츠 제작',
+              `make-shorts.yml 즉시 호출 권한 차단(${fresh.shorts.lastKickError}) — 24시간 자동 재시도 중단. GitHub 토큰에 alpinu83/shorts-factory Actions 쓰기 권한 추가 후 설정에 저장해 주세요.`,
+              'warning'
+            );
+            notifyTelegramAnomaly(
+              fresh.settings,
+              '쇼츠 제작기 GitHub 토큰 권한 필요 (HTTP 403)',
+              'Hub의 GitHub 토큰에 alpinu83/shorts-factory Actions 쓰기 권한이 없어 즉시 제작이 차단됐습니다(24시간 재시도 중단).\n1) GitHub 토큰 설정에서 shorts-factory 저장소 + Actions(Read and write) 권한 추가\n2) 급한 대기 건은 GitHub Actions에서 수동 실행: https://github.com/alpinu83/shorts-factory/actions/workflows/make-shorts.yml'
+            );
+          } else {
+            appendLog(fresh, '쇼츠 제작', `make-shorts.yml 즉시 호출 실패(${fresh.shorts.lastKickError})`, 'warning');
+          }
         }
         saveDb(fresh);
       })
