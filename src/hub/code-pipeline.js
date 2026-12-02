@@ -22,8 +22,12 @@ export const CODE_STATUS_PENDING = new Set(['waiting_team', 'preparing']);
 
 export const CODE_STATUS_DONE = new Set(['merging', 'merged', 'deployed', 'deploy_failed', 'deploy_unknown']);
 
-/** IT 유지보수팀(무료 API 코딩 팀)이 남아 있는지. 없으면 코드 작업은 전부 AGY 수정 → Aside 검수 협업 */
+/**
+ * IT 유지보수팀(무료 API 코딩 팀)을 쓸지. v3(12/2): 기본 꺼짐 — 코드 작업은 전부 개발팀(AGY 수정 → Aside 검수).
+ * 설정 settings.itTeam.enabled === true 이고 활성 IT 팀원이 있을 때만 예전 경로 사용.
+ */
 export function itTeamAvailable(db) {
+  if (db?.settings?.itTeam?.enabled !== true) return false;
   return (db.agents || []).some((a) => a.team === 'it' && a.active && !a.retired);
 }
 

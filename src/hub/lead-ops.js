@@ -343,8 +343,8 @@ export function createLeadTasks(db, mission, specs = [], source = 'lead_followup
     if (spec.isCodeChange && repoLinked && !agentMap.agent_it_dev?.active) routeCodeTask(db, task, spec);
     else if (DEV_TEAM[task.assigneeId]) dispatchDevTeamTask(db, task);
     created.push({ task, agent: ag });
-    // 트윈(중복 교차) 배정은 기본 OFF — 설정(enableTwinTasks) 또는 명시적 allowTwin일 때만 실행해 속도 저하 방지
-    const twinEnabled = Boolean(getLeadSettings(db.settings).enableTwinTasks || spec.allowTwin);
+    // 트윈(중복 교차) 배정은 설정(enableTwinTasks, 기본 OFF)으로만. v3: 업무별 allowTwin 우회는 없앰 (같은 일 중복 방지)
+    const twinEnabled = Boolean(getLeadSettings(db.settings).enableTwinTasks);
     const twin = twinEnabled && !spec.isCodeChange && !spec.noTwin ? pickTwinBot(db, task) : null;
     if (twin) {
       const twinTitle = `${task.title} · ${twin.mode} (${twin.agent.name})`.slice(0, 140);
@@ -1182,7 +1182,8 @@ export async function leadAutoAdvance(missionId) {
   try {
     plan = await planLeadFollowUp({
       mission,
-      digest: buildMissionDigest(db, missionId),
+      // v3: 사실 시트(측정 시각 붙은 실측치)를 맨 앞에 — 잘려도 숫자는 남게
+      digest: `${factsSheetText(buildProjectFacts(db, mission))}\n\n${buildMissionDigest(db, missionId)}`,
       agents: db.agents,
       settings: db.settings,
       teamLoad: `${buildPlanningRoster(db)}\n\n${ASSIGNMENT_RULES}\n${devPolicyRules(db.settings)}`
