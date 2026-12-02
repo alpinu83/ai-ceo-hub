@@ -677,6 +677,18 @@ async function runTests() {
     const { parseShortsScript: parseSh, autoSubs } = await import('../src/hub/shorts.js');
     const shGood = parseSh('```json\n' + JSON.stringify({ title: '판결은 이유 아니라면서, 왜 하필 다음 날?', title_lines: ['판결은 이유 아니라면서,', '왜 하필 다음 날?'], scenes: [{ text: '판결은 탄핵 이유가 아니라면서, 왜 하필 판결 다음 날이었을까요?', subs: ['판결은 탄핵 이유가\n아니라면서,', '왜 하필 판결\n다음 날이었을까요?'], keywords: 'courthouse, court building', card: { big: '왜 다음 날?' } }, { text: '둘째 장면입니다.', keywords: 'seoul night' }, { text: '셋째 장면입니다.', keywords: 'han river' }], sources: ['https://www.youtube.com/watch?v=x', 'https://www.yna.co.kr/view/A'], hashtags: ['#정치'] }) + '\n```');
     assert.deepEqual(shGood.scenes[0].subs, ['판결은 탄핵 이유가\n아니라면서,', '왜 하필 판결\n다음 날이었을까요?'], 'hand-written subs that match the narration are kept');
+    {
+      const viz = parseSh('```json\n' + JSON.stringify({ title: '45조, 국회 심의는?', scenes: [
+        { text: '정부 예산안은 45조 원 늘었습니다.', keywords: 'seoul city', photo: 'National Assembly Proceeding Hall', visual: { type: 'bar', title: '예산 증가', items: [{ label: '2025년', value: 38, text: '38조' }, { label: '2026년', value: 45, text: '45조', hi: true }, { label: '빈 값', value: '' }] } },
+        { text: '여당과 야당의 말이 엇갈립니다.', keywords: 'seoul night', visual: { type: 'compare', left: { who: '민주당', say: '시한 내 처리', when: '11/28' }, right: { who: '국민의힘', say: '졸속 심사 안 돼' } } },
+        { text: '남은 일정은 이렇습니다.', keywords: 'seoul city hall', visual: { type: 'timeline', steps: [{ when: '12/2', what: '법정 시한' }] } }
+      ], sources: ['https://example.com/a'] }) + '\n```');
+      assert.equal(viz.scenes[0].photo, 'National Assembly Proceeding Hall', 'photo search query is kept');
+      assert.equal(viz.scenes[0].visual.type, 'bar', 'bar visual kept');
+      assert.equal(viz.scenes[0].visual.items.length, 2, 'bar items without a number are dropped');
+      assert.equal(viz.scenes[1].visual.left.who, '민주당', 'compare visual kept');
+      assert.equal(viz.scenes[2].visual, undefined, 'a one-step timeline is dropped');
+    }
     assert.equal(shGood.scenes[0].card.big, '왜 다음 날?', 'number/question card is kept');
     assert.deepEqual(shGood.sources, ['https://www.yna.co.kr/view/A'], 'YouTube links are dropped from sources');
     assert.ok(autoSubs('국민의힘은 기금 안 신규사업 79개, 20조 8천억원 대부분이 깜깜이 예산이라며 전액 삭감을 요구했습니다.').some((c) => c.includes('20조 8천억원')), 'auto subtitles keep a number and its unit together');
