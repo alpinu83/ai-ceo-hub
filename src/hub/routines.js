@@ -10,7 +10,7 @@ import { getAiProviderHealth, exportQuotaState } from '../ai-guard.js';
 import { getGithubRepoConfig } from '../it-devops.js';
 import { getOutsourcingSettings } from '../outsourcing.js';
 import { sendTelegramGated } from '../telegram.js';
-import { autoStartLiveMissionTasks, isCeoStopNote, leadSay, updateMissionStatus } from './missions.js';
+import { autoStartLiveMissionTasks, hasOpenMilestones, isCeoStopNote, leadSay, updateMissionStatus } from './missions.js';
 import { flushTelegramQueue, notifyTelegramAnomaly } from './notify.js';
 import { DEV_TEAM, dispatchDevTeamTask } from './dev-policy.js';
 import { getMissionRepoCfg, isCodeTask } from './code-pipeline.js';
@@ -333,6 +333,14 @@ export async function runWatchdog() {
       updateMissionStatus(db, m.id);
       if (m.status === 'waiting_approval') m.status = 'in_progress';
       actions.push(`업무 상태 정정 "${m.title}"`);
+    }
+  }
+
+  // 계획 마일스톤이 남았는데 '완료'로 닫힌 프로젝트는 다시 진행 중으로 (예전 판정으로 닫힌 것 자동 복구)
+  for (const m of db.missions) {
+    if (m.status === 'completed' && hasOpenMilestones(m)) {
+      m.status = 'in_progress';
+      actions.push(`마일스톤이 남은 프로젝트 재개 "${m.title}"`);
     }
   }
 
