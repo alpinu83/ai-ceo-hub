@@ -1,3 +1,4 @@
+// v2026-12-02 badge
 // Network-First PWA Service Worker + Native Web Push Notification Handler for CEO Office
 
 self.addEventListener('install', (event) => {
@@ -43,12 +44,14 @@ self.addEventListener('push', (event) => {
     }
   }
   const iconUrl = new URL('./icons/icon-192.png', swBaseUrl()).href;
+  // 상단 상태바 아이콘(badge)은 안드로이드가 흰색 실루엣으로만 그림 → 투명 배경 흰색 모양 전용 이미지 (12/2: 흰 네모로만 보이던 문제)
+  const badgeUrl = new URL('./icons/badge-96.png', swBaseUrl()).href;
 
   event.waitUntil(
     self.registration.showNotification(data.title || 'CEO Office', {
       body: data.body || '',
       icon: iconUrl,
-      badge: iconUrl,
+      badge: badgeUrl,
       vibrate: [120, 60, 120],
       tag: data.tag || 'ceo-office',
       renotify: true,
