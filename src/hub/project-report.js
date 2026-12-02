@@ -4,7 +4,7 @@
 //   → Aside 검증(협업 큐 consult) → 검증이 오거나 30분이 지나면 회의실·텔레그램·푸시로 1번 발송
 // 기존 서식 완료 보고(buildCompletionReport)는 기본으로 발송하지 않음 (leadEngine.templateCompletionReport=false)
 import { appendLog, flushCloudBackup, loadDb, saveDb } from '../store.js';
-import { getLeadSettings, missionLeadState } from '../lead-engine.js';
+import { getLeadSettings, missionLeadState, rememberFact } from '../lead-engine.js';
 import { writeProjectReport } from '../orchestrator.js';
 import { isLeadPending } from '../lead-desk.js';
 import { applyGoalFromFacts, buildProjectFacts, collectProjectFacts, factsSheetText, fmtKst } from './facts.js';
@@ -110,13 +110,18 @@ function pendingApprovalsText(db, mission) {
   return rows.length ? rows.join('\n') : '(대기 결재 없음)';
 }
 
-function directivesText(db, mission) {
-  const pinned = (db.memory?.facts || [])
+export function directivesText(db, mission) {
+  const facts = Array.isArray(db.memory?.facts) ? db.memory.facts : [];
+  const pinned = facts
     .filter((f) => f.pinned && (f.missionId === mission.id || !f.missionId) && /directive|decision/.test(f.kind || ''))
     .slice(0, 8)
     .map((f) => `- ${oneLine(f.text, 160)}`);
+  const lessons = facts
+    .filter((f) => f.missionId === mission.id && f.kind === 'lesson' && f.source === 'project_report_verify')
+    .slice(0, 3)
+    .map((f) => `- (직전 보고 검증 교훈 — 같은 오류 반복 금지) ${oneLine(f.text, 200)}`);
   const global = oneLine(db.settings?.globalDirectives, 600);
-  return [global ? `- (전사 지침) ${global}` : '', ...pinned].filter(Boolean).join('\n') || '(없음)';
+  return [global ? `- (전사 지침) ${global}` : '', ...pinned, ...lessons].filter(Boolean).join('\n') || '(없음)';
 }
 
 export function formatProjectReport(mission, o = {}, slotKey = '') {
@@ -172,6 +177,17 @@ function sendOut(db, mission, pr, text) {
   sendWebPushNotification({ title: `${mission.title} · ${slotLabel(pr.slot)} 보고`, body: clampSentence(pr.report?.headline || text, 140), view: 'command', tag: `projreport-${mission.id}` }).catch(() => {});
 }
 
+function recordReportVerifyLesson(db, mission, note) {
+  const clean = clampSentence(note, 220);
+  if (!clean || !mission?.id) return null;
+  return rememberFact(db, {
+    kind: 'lesson',
+    missionId: mission.id,
+    text: `[보고 검증 교훈 · Aside] ${clean}`,
+    source: 'project_report_verify'
+  });
+}
+
 /** 보고 발송 (검증 결과 또는 시간 초과). 이미 보냈으면, 이견일 때만 짧은 정정 메시지 */
 export function deliverProjectReport(db, mission, { consult = null, timedOut = false } = {}) {
   const st = missionLeadState(db, mission.id);
@@ -190,6 +206,7 @@ export function deliverProjectReport(db, mission, { consult = null, timedOut = f
           st.lastReport.text = `⚠️ Aside 검증 이견: ${note}\n\n${prevText.replace(/^⏳[^\n]*\n+/, '')}`.slice(0, 6000);
         }
       }
+      recordReportVerifyLesson(db, mission, note);
       const msg = `⚠️ ${slotLabel(pr.slot)} 보고에 대한 Aside 검증 이견: ${note}`;
       leadSay(db, mission, '보고 검증 결과', msg);
       sendTelegramReport(db.settings, `${mission.title} 보고 검증 이견`, msg, `projreport-late:${mission.id}:${pr.slot}`).catch(() => {});
@@ -202,6 +219,7 @@ export function deliverProjectReport(db, mission, { consult = null, timedOut = f
     const v = consultVerdict(consult.summary);
     pr.verdict = v;
     consultNote = v === 'disagree' ? clampSentence(stripVerdict(consult.summary), 200) : '';
+    if (v === 'disagree' && consultNote) recordReportVerifyLesson(db, mission, consultNote);
     top = v === 'disagree' ? `⚠️ Aside 검증 이견: ${consultNote}` : '✅ Aside 검증: 사실 확인됨';
   } else if (timedOut) {
     pr.verdict = 'pending';
