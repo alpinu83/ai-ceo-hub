@@ -1109,7 +1109,8 @@ export function describeMissionGoal(mission, now = Date.now()) {
 export function buildCompanyContext(db, missionId = '', { compact = false } = {}) {
   if (!db) return '';
   ensureLeadDefaults(db);
-  const maxChars = compact ? 2900 : 4600;
+  // AGY Neon·Gemini는 컨텍스트가 넉넉하므로 대표님 최신 결정·Aside 교훈이 잘리지 않도록 여유 확보
+  const maxChars = compact ? 4800 : 7200;
   const missionTitles = Object.fromEntries((db.missions || []).map((m) => [m.id, m.title]));
   const directives = String(db.settings.globalDirectives || '').trim();
   const facts = db.memory.facts || [];
@@ -1121,10 +1122,16 @@ export function buildCompanyContext(db, missionId = '', { compact = false } = {}
     ? facts
         .filter((f) => f.pinned && f.missionId === missionId)
         .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
-        .slice(0, compact ? 8 : 12)
+        .slice(0, compact ? 10 : 14)
+    : [];
+  const missionLessons = missionId
+    ? facts
+        .filter((f) => !f.pinned && f.missionId === missionId && f.kind === 'lesson')
+        .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
+        .slice(0, compact ? 4 : 6)
     : [];
   const globalPinned = facts.filter((f) => f.pinned && !f.missionId).slice(0, compact ? 6 : 10);
-  const usedIds = new Set([...missionPinned, ...globalPinned].map((f) => f.id));
+  const usedIds = new Set([...missionPinned, ...missionLessons, ...globalPinned].map((f) => f.id));
   const own = missionId ? facts.filter((f) => !usedIds.has(f.id) && f.missionId === missionId).slice(0, compact ? 6 : 12) : [];
   own.forEach((f) => usedIds.add(f.id));
   const global = facts.filter((f) => !usedIds.has(f.id) && !f.missionId).slice(0, compact ? 3 : 6);
@@ -1138,16 +1145,22 @@ export function buildCompanyContext(db, missionId = '', { compact = false } = {}
     .map((x) => String(x || '').trim().toLowerCase())
     .filter((x) => x.length >= 4);
   if (missionObj) parts.push(buildMissionBrief(missionObj, others.map((m) => m.title).slice(0, 4)));
-  if (directives) parts.push(`[CEO 전역 지침 — 모든 AI 팀원 공통, 항상 최우선 적용]\n${directives}`);
   const scope = getMissionScope(missionObj);
+  // 프로젝트별 대표님 고정 결정과 Aside 검증·자문 교훈을 전역 지침보다 앞쪽에 배치해 절대 잘리지 않게 보장
   if (missionObj && (scope.focus || scope.exclude.length || missionPinned.length)) {
     const sl = [];
     if (scope.focus) sl.push(`- 이 업무가 집중할 일: ${scope.focus}`);
     if (scope.exclude.length) sl.push(`- 이 업무에서 하지 말 것(다른 팀 담당): ${scope.exclude.join(', ')} — 관련 작업·제안·분석 금지`);
     for (const f of missionPinned) sl.push(`- (${kstShort(f.createdAt)}) ${f.text}`);
-    parts.push(`["${missionObj.title}" 업무에 대한 대표님 고정 지침 — 최우선, 어기면 안 됨]\n${sl.join('\n')}`);
+    parts.push(`["${missionObj.title}" 업무에 대한 대표님 고정 지침 — 최우선, 어기면 안 됨 (이미 확정된 항목 재질문·충돌 금지)]\n${sl.join('\n')}`);
+  }
+  if (missionObj && missionLessons.length) {
+    parts.push(
+      `["${missionObj.title}" 최근 검증·자문 교훈 — 같은 오류·중복 질문·근거 누락 반복 금지]\n${missionLessons.map((f) => `- (${kstShort(f.createdAt)}) ${f.text}`).join('\n')}`
+    );
   }
   if (missionObj) parts.push(`["${missionObj.title}" 목표 — 모든 판단·계획·보고의 기준]\n${describeMissionGoal(missionObj)}`);
+  if (directives) parts.push(`[CEO 전역 지침 — 모든 AI 팀원 공통, 항상 최우선 적용]\n${directives}`);
   // 이 업무에 관계없는 전역 기억(다른 프로젝트 이야기·금지 범위 언급)은 빼서 엉뚱한 일을 따라 하지 않게
   const scopeEx = getMissionScope(missionObj).exclude.map((k) => k.toLowerCase());
   const relevant = (f) => {

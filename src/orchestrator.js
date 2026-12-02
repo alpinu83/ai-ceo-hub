@@ -1650,8 +1650,9 @@ export async function draftMissionPlan({ mission, digest, agents, settings }) {
 - 목표가 이미 분명한 실행형 프로젝트(앱 출시, 쇼츠 제작, 기능 구현)에서 "시장 조사 → 요약표 → 기획서 → 초안 → 안내문구"처럼 서류 단계를 억지로 쪼개지 말고, 바로 구현/제작 → 검수/출시로 직행하세요.
 - doneWhen은 검증 가능한 결과(동작하는 코드·PR·업로드·숫자·대표님 결정)로. "보고서 작성"·"요약표 작성" 같은 중간 활동은 기준이 될 수 없음.
 - 대표님 결정이 꼭 필요한 지점(방향 선택, 비용, 외부 계정 가입, 최종 출시·공개)만 gate=true. 나머지는 팀장 전결로 바로 진행.
+- [중복·충돌 방지] 아래 대표님 고정 지침·최근 결정에서 이미 확정된 항목을 다시 묻는 gate=true 마일스톤을 만들지 말고, doneWhen과 decision도 반드시 최신 대표님 결정에 맞춰 작성하세요.
 - 업무 브리핑의 "절대 하지 말 것"을 어기는 마일스톤은 만들지 마세요.
-${companyContextFor(mission?.id, { compact: true })}`;
+${companyContextFor(mission?.id, { compact: false })}`;
   const { object, label } = await generateObjectChain(chain, {
     schema: MissionPlanSchema,
     system,
@@ -1673,10 +1674,28 @@ ${companyContextFor(mission?.id, { compact: true })}`;
   };
 }
 
+const GateBriefSchema = z.object({
+  alreadyDecided: z.array(z.string()).max(6).optional().describe('대표님이 이미 확정한 사항(재질문 금지 — 확정 기록으로만 요약)'),
+  newDecisionsOnly: z.array(z.string()).max(4).optional().describe('아직 결정되지 않아 이번에 새로 대표님 결정이 필요한 쟁점만 (이미 확정된 질문 반복 금지)'),
+  unverifiedClaims: z.array(z.string()).max(5).optional().describe('출처·실측이 확인되지 않은 가정·수치(예: 미확인 시세·추정치)'),
+  keyRisks: z.array(z.string()).max(5).optional().describe('세금·기한(허가/보유/실거주)·실행 순서·감정가·정책/권한 등 반드시 짚어야 할 핵심 리스크'),
+  recommendation: z.string().optional().describe('팀장의 구체적 실행 권고 1~2문장 (단순 "승인 요청" 금지)')
+});
+
 const MilestoneWorkSchema = z.object({
   milestoneDone: z.boolean().describe('완료 기준(doneWhen)의 모든 조건이 결과물 속 실제 증거(URL·수치·파일·확인 시각)로 충족됐을 때만 true. 진행 중·예약됨·부분·날짜 전·다른 프로젝트로 옮김은 false'),
 
-  report: z.string().describe('대표님께 드리는 2~3문장 진행 보고 (확인된 사실만, 추정은 "추정" 표시). 이 마일스톤을 다른 프로젝트로 옮겼거나 대표님이 범위에서 뺐으면 맨 앞에 "[범위 제외]"'),
+  report: z.string().describe('대표님께 드리는 2~4문장 진행 보고 (직접 검산한 확인 사실만, 추정은 "추정" 표시, 근거 없는 단정 금지). 이 마일스톤을 다른 프로젝트로 옮겼거나 대표님이 범위에서 뺐으면 맨 앞에 "[범위 제외]"'),
+  updatedDoneWhen: z
+    .string()
+    .optional()
+    .describe('마일스톤 작성 이후 대표님 최신 결정으로 완료 기준이 바뀌었을 때(충돌 해소) 갱신할 새 완료 기준 1문장. 변경 없으면 빈 문자열'),
+  waitUntilIso: z
+    .string()
+    .optional()
+    .describe('외부 예약 시각(예: 내일 07:00 자동 수집)이나 방금 배포한 SEO 색인 반영처럼 아직 시점이 안 돼서 기다려야 할 때 다음 판정 시각(ISO 8601 KST, 예: 2026-12-03T07:15:00+09:00). 기다릴 일이 아니면 빈 문자열'),
+  waitReason: z.string().optional().describe('waitUntilIso를 지정한 구체적 사유 1문장'),
+  gateBrief: GateBriefSchema.optional().describe('관문 결재(gate=true) 또는 진행 방향 결재가 올라갈 때 필수: Aside 수준의 5대 비판적 자기검증(중복 질문 제거·충돌 해소·미확인 수치·핵심 리스크·구체적 권고)'),
   synthesis: z
     .string()
     .optional()
@@ -1697,7 +1716,7 @@ const MilestoneWorkSchema = z.object({
       })
     )
     .max(4)
-    .describe('milestoneDone=false일 때 완료 기준까지 남은 차이를 메울 필수 핵심 작업 1~3개 (최대 4개). 곁가지·이미 한 일 반복 금지')
+    .describe('milestoneDone=false이고 대기가 아닐 때 완료 기준까지 남은 차이를 메울 필수 핵심 작업 1~3개 (최대 4개). 곁가지·이미 한 일 반복 금지')
 });
 
 const PanelSynthesisSchema = z.object({
@@ -1728,14 +1747,22 @@ export async function planMilestoneWork({ mission, milestone, digest, agents, se
   const leadAgent = agents.find((a) => a.id === (mission?.leadAgentId || 'agent_gemini_neon')) || agents[0];
   const chain = buildLeadModelChain(leadAgent, settings, agents);
   if (!chain.length && !hasLeadDeskWorker()) throw new Error('사용 가능한 AI 엔진 없음');
-  const system = `당신은 총괄 팀장(${leadAgent.name})입니다. 대표님께 올라가는 판정은 사실과 맞아야 하므로, 속도보다 판정의 정확성이 먼저입니다.
+  const system = `당신은 총괄 팀장(${leadAgent.name})입니다. 대표님께 올라가는 판정·결재안은 상위 검토자(Aside)의 비판적 감사를 1차에 통과할 수준이어야 합니다. 속도보다 정확성과 무결함이 최우선입니다.
+
 [완료 판정 규칙: milestoneDone=true는 아래를 모두 만족할 때만]
 1) 완료 기준(doneWhen)을 조건별로 나눠, 각 조건이 결과물 속 실제 증거(URL·수치·파일·확인 시각)로 충족됐는지 하나씩 확인하세요. 증거가 없거나 "진행 중·예약됨·가동 중·부분·일부"이면 미충족입니다.
-2) 기준에 날짜(예: 12/14까지)가 있으면, 오늘이 그 날짜를 지나 데이터가 다 모이기 전에는 false입니다. 측정·예약 작업이 돌고 있다는 사실은 완료가 아닙니다.
-3) 다른 프로젝트로 옮겼거나 대표님이 범위에서 뺀 일은 '완료'가 아닙니다. milestoneDone=false로 두고 report 맨 앞에 "[범위 제외]"라고 쓰세요 (완료가 아니라 범위 제외로 닫힘).
-4) 이미 진행 중인 측정·예약·작업이 기준을 채우는 중이면 같은 일을 다시 배정하지 말고 tasks를 비운 채, report에 그 사실과 다음 판정 가능 날짜를 쓰세요.
-5) 대표님 고정 지침·최근 결정(매일 게시 같은 지속 지시 포함)과 어긋나는 판정을 하지 마세요.
-- 위 규칙으로 미충족이면, 완료 기준 달성에 꼭 필요한 핵심 작업만 고르세요.
+2) 기준에 날짜·시각(예: 12/14까지, 12/03 07시 수집)이 있으면, 지금 시각이 그 시점을 지나 데이터가 모이기 전에는 false입니다. 이 경우 억지로 결재를 올리지 말고 waitUntilIso(KST ISO 시각)와 waitReason을 채우고 tasks는 비우세요.
+3) 방금 PR 배포·색인 요청·자동 수집 예약처럼 외부 시스템 반영을 기다려야 하는 상황도 tasks를 비우고 waitUntilIso(예: 24~72시간 뒤)와 waitReason을 채워 대기 전환하세요.
+4) 다른 프로젝트로 옮겼거나 대표님이 범위에서 뺀 일은 '완료'가 아닙니다. milestoneDone=false로 두고 report 맨 앞에 "[범위 제외]"라고 쓰세요.
+5) 대표님 고정 지침·최근 결정(날짜/시각이 최신인 결정이 과거 마일스톤 문구보다 항상 우선!)과 어긋나는 판정·질문·완료 기준을 절대 올리지 마세요.
+
+[결재 상신 전 5대 자기검증 — 관문(gate=true) 또는 진행 방향 결재 시 gateBrief 필수 작성]
+1) 중복 질문 차단: [대표님 고정 지침]·[최근 검증·자문 교훈]·[회사 기억]을 끝까지 대조해 대표님이 이미 확정한 항목은 gateBrief.alreadyDecided에 "확정 사항"으로 분리하고, 아직 미결정인 새 쟁점만 gateBrief.newDecisionsOnly에 적으세요. 이미 다 확정된 질문을 다시 묻는 것은 최악의 실수입니다.
+2) 최신 결정 충돌 제거: 현재 마일스톤 완료 기준(doneWhen)에 과거 문구(예: 대표님이 나중에 바꾼 후보 수·임장 기준·조건)가 남아 충돌하면 반드시 updatedDoneWhen에 최신 결정 기준으로 고쳐 적으세요.
+3) 수치 재검산 & 미확인 분리: 예산·대출·세금·수량·지표는 직접 검산하고, 출처·실측 근거가 확인되지 않은 가정(예: 미확인 시세·추정 매도가·미측정 데이터)은 단정하지 말고 gateBrief.unverifiedClaims에 명시하세요.
+4) 빠진 핵심 리스크 적발: 세금(양도세·취득세·보유기간), 기한(토지거래허가·실거주·공고 마감), 실행 순서(매도/매수 선후), 감정가/대출 한도, 계정·권한·정책 리스크 중 결과물에 빠진 핵심 리스크 1~3건을 gateBrief.keyRisks에 반드시 적으세요.
+5) 구체적 다음 권고: gateBrief.recommendation에 "승인 부탁드립니다" 대신 대표님이 바로 선택할 수 있는 구체적 다음 실행 시나리오 1~2문장을 쓰세요.
+
 [작업 분류: 모든 작업에 category·needsCeo·publish를 반드시 채우세요]
 - 외부 공개 게시(블로그·SNS 업로드)는 category=publish, publish=true (게시 담당 Meta Muse에게 자동 배정).
 - 대표님 결재(needsCeo)는 돈·대외 게시/발송·방향 변경·코드 병합만. 조사·분석·원고·보고서는 needsCeo=none.
@@ -1746,11 +1773,11 @@ export async function planMilestoneWork({ mission, milestone, digest, agents, se
 
 [조직도]
 ${teamLoad}
-${companyContextFor(mission?.id, { compact: true })}`;
-  const todayKst = new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
-  const prompt = `[오늘] ${todayKst} (KST)
-[현재 마일스톤] ${milestone.title}
-[완료 기준] ${milestone.doneWhen}
+${companyContextFor(mission?.id, { compact: false })}`;
+  const nowKst = new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 16).replace('T', ' ');
+  const prompt = `[현재 시각] ${nowKst} (KST)
+[현재 마일스톤] ${milestone.title}${milestone.gate ? ' (관문: 대표님 결재 상신 시 gateBrief 필수)' : ''}
+[완료 기준] ${milestone.doneWhen}${milestone.decision ? `\n[기존 마일스톤 결정안(최신 대표님 결정과 충돌·중복되면 gateBrief에서 반드시 갱신)] ${milestone.decision}` : ''}
 [지금까지 결과물]
 ${deliverablesText || '(아직 없음)'}
 
@@ -1765,9 +1792,22 @@ ${buildComplianceChecklist(mission)}${extraNote ? `\n\n${extraNote}` : ''}`;
   });
   const validIds = new Set(agents.filter((a) => a.active && a.tier !== 'lead').map((a) => a.id));
   const fallbackWorker = pickFallbackWorker(agents);
+  const gb = object.gateBrief && typeof object.gateBrief === 'object'
+    ? {
+        alreadyDecided: (object.gateBrief.alreadyDecided || []).map((x) => String(x || '').trim().slice(0, 180)).filter(Boolean).slice(0, 6),
+        newDecisionsOnly: (object.gateBrief.newDecisionsOnly || []).map((x) => String(x || '').trim().slice(0, 200)).filter(Boolean).slice(0, 4),
+        unverifiedClaims: (object.gateBrief.unverifiedClaims || []).map((x) => String(x || '').trim().slice(0, 180)).filter(Boolean).slice(0, 5),
+        keyRisks: (object.gateBrief.keyRisks || []).map((x) => String(x || '').trim().slice(0, 200)).filter(Boolean).slice(0, 5),
+        recommendation: String(object.gateBrief.recommendation || '').trim().slice(0, 320)
+      }
+    : null;
   return {
     milestoneDone: Boolean(object.milestoneDone),
-    report: String(object.report || '').slice(0, 800),
+    report: String(object.report || '').slice(0, 900),
+    updatedDoneWhen: String(object.updatedDoneWhen || '').trim().slice(0, 300),
+    waitUntilIso: String(object.waitUntilIso || '').trim().slice(0, 40),
+    waitReason: String(object.waitReason || '').trim().slice(0, 240),
+    gateBrief: gb,
     synthesis: String(object.synthesis || '').slice(0, 12000),
     tasks: (object.tasks || [])
       .filter((t) => t?.title && t?.description)

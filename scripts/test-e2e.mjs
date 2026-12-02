@@ -3449,6 +3449,79 @@ async function runTests() {
       assert.ok(ps1.includes('Send-WatcherStatus') && ps1.includes('Prefetch-Packets') && ps1.includes('/api/outsourcing/watcher-status'), 'ceo-hub-agy-watcher.ps1 must prefetch packets and report watcher status');
     }
 
+    // 45. 팀장(AGY Neon) 판단력 Aside 수준 보강: 대표님 결정·Aside 교훈 최우선(절단 금지) · 시각 포함 기한 파싱 · 결재 상신 5대 자기검증(gateBrief·updatedDoneWhen)
+    {
+      const { buildCompanyContext } = await import('../src/lead-engine.js');
+      const { milestoneDueAt, milestoneNotDueYet, createStageGate } = await import('../src/hub/lead-ops.js');
+
+      const ctxDb = {
+        missions: [{ id: 'm_re', title: '부동산 Search', mode: 'project', directive: '대치동 40분 내 매수 후보 탐색' }],
+        tasks: [],
+        approvals: [],
+        settings: {
+          globalDirectives: '전역 지침 테스트 항목 '.repeat(180) // 2,500자 넘는 긴 전역 지침
+        },
+        memory: {
+          facts: [
+            { id: 'f_pin', missionId: 'm_re', kind: 'decision', pinned: true, text: '12/02 20:24 확정: 예산 상한 16.7억, 임장 리스트 없음, 아파트/빌라 분리', createdAt: '2026-12-02T11:24:00Z' },
+            { id: 'f_lsn', missionId: 'm_re', kind: 'lesson', pinned: false, text: '[검토 의견 · Aside] 매도가 18.7억 근거 미확인 및 2027-07-12 양도세 절감 리스크 누락 금지', createdAt: '2026-12-02T22:30:00Z' }
+          ]
+        },
+        leadState: { missions: {} }
+      };
+      const fullCtx = buildCompanyContext(ctxDb, 'm_re', { compact: false });
+      const pinPos = fullCtx.indexOf('임장 리스트 없음');
+      const lsnPos = fullCtx.indexOf('매도가 18.7억 근거 미확인');
+      const globPos = fullCtx.indexOf('[CEO 전역 지침');
+      assert.ok(pinPos > 0 && lsnPos > 0 && globPos > 0, 'company context must include pinned decision, Aside lesson, and global directives');
+      assert.ok(pinPos < globPos && lsnPos < globPos, 'project CEO decisions and Aside lessons MUST appear BEFORE global directives so they are never truncated');
+
+      // 시각 포함 완료 기준("12/03 07시 자동 수집 뉴스 후보") 파싱 검증
+      const msMorning = { title: '뉴스 후보 선정', doneWhen: '12/03 07시 자동 수집 뉴스 후보에서 신규 제작 주제 1~2건 선정' };
+      const due = milestoneDueAt(msMorning, new Date('2026-12-02T15:37:00Z')); // 2026-12-03 00:37 KST
+      assert.ok(due, '12/03 07시 must parse to a valid Date');
+      assert.ok(milestoneNotDueYet(msMorning, new Date('2026-12-02T15:37:00Z')), '00:37 KST must treat 12/03 07시 as not due yet');
+      assert.equal(milestoneNotDueYet(msMorning, new Date('2026-12-02T22:30:00Z')), null, '07:30 KST must be past 12/03 07:15 KST');
+
+      // createStageGate: updatedDoneWhen으로 낡은 완료 기준 갱신 + gateBrief로 중복 질문 분리·미확인 근거·핵심 리스크·팀장 권고 반영
+      const gateDb = {
+        agents: [],
+        missions: [{ id: 'm_re', title: '부동산 Search', mode: 'project', deliverables: [], plan: { milestones: [] } }],
+        tasks: [],
+        approvals: [],
+        messages: [],
+        logs: [],
+        outsourcing: [],
+        settings: { outsourcing: { enabled: false } },
+        leadState: { missions: {} }
+      };
+      const msGate = {
+        id: 'ms_re1',
+        title: '예산·후보 확정',
+        doneWhen: '후보 10곳 이상 및 임장 후보 3~5곳 확정',
+        decision: '낡은 질문: 실거주 2년·예산 16.7억 확정 여부',
+        gate: true,
+        status: 'doing'
+      };
+      const apr = createStageGate(gateDb, gateDb.missions[0], msGate, {
+        reason: '다음 매도·매수 실행 시나리오 결정 필요',
+        report: '16.7억 예산 기준 후보 17곳 추적 등록 완료',
+        updatedDoneWhen: '16.7억 이하 아파트·빌라 분리 추적(임장 리스트 제외) 기준 반영 완료',
+        gateBrief: {
+          alreadyDecided: ['실거주 2년 · 예산 상한 16.7억 · 추적 17곳 (12/02 확정)'],
+          newDecisionsOnly: ['매도·매수 선후 시나리오(선매도 vs 동시진행) 선택'],
+          unverifiedClaims: ['매도가 18.7억 실거래·호가 근거 미확인'],
+          keyRisks: ['2027-07-12 이후 매도 시 양도세 약 2,840만 원 절감 가능', '토지거래허가 12/31 만료 일정'],
+          recommendation: '선매도·임시거주 포함 2개 시나리오 중 우선순위를 확정하고 매도가 실측부터 진행을 권고합니다.'
+        }
+      });
+      assert.ok(msGate.doneWhen.includes('임장 리스트 제외'), 'updatedDoneWhen must update stale milestone doneWhen');
+      assert.ok(apr.summary.includes('이미 확정된 기준 (재질문 제외)') && apr.summary.includes('매도·매수 선후 시나리오'), 'gate approval must separate already-decided items and ask only new decisions');
+      assert.ok(apr.summary.includes('매도가 18.7억 실거래·호가 근거 미확인'), 'gate approval must surface unverified claims');
+      assert.ok(apr.summary.includes('토지거래허가 12/31 만료'), 'gate approval must surface key risks');
+      assert.ok(apr.proposedAction.startsWith('팀장 권고:'), 'gate approval proposedAction must include concrete Team Lead recommendation');
+    }
+
     // Clean reset after tests
     await fetch(`${BASE}/api/reset`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: 'RESET-ALL-DATA' }) });
     console.log('✅ All AI CEO Hub E2E tests (REST + Continuous Project Loop + Team Lead Chat + Official MCP SDK + Async Pickle HTTPS Inbox + Heartbeat + Cascade Delete + Web Push + Telegram) passed!');
