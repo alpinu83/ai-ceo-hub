@@ -2,6 +2,8 @@ import { spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
 
 const TEST_PORT = 3599;
+// CI에는 AI 엔진이 없으므로 팀장 검수는 예전처럼 통과로 둠 (운영에서는 엔진 없음·오류 = 검수 보류)
+process.env.CEO_HUB_REVIEW_FAIL_OPEN = process.env.CEO_HUB_REVIEW_FAIL_OPEN || '1';
 const BASE = `http://127.0.0.1:${TEST_PORT}`;
 
 async function waitForServer(retries = 30) {
@@ -19,7 +21,7 @@ async function waitForServer(retries = 30) {
 
 async function runTests() {
   const child = spawn(process.execPath, ['server.js'], {
-    env: { ...process.env, PORT: String(TEST_PORT), TELEGRAM_POLLING: 'false', SHORTS_HOOK_TOKEN: 'ci-shorts-token' },
+    env: { ...process.env, PORT: String(TEST_PORT), TELEGRAM_POLLING: 'false', SHORTS_HOOK_TOKEN: 'ci-shorts-token', CEO_HUB_REVIEW_FAIL_OPEN: '1' },
     stdio: ['ignore', 'pipe', 'pipe']
   });
 
@@ -1680,9 +1682,11 @@ async function runTests() {
     // 20. 결재 승인 의견(ceoNote)이 고정 기억·회의실·같은 업무의 대기 중인 봇 업무·팀장 컨텍스트에 바로 반영되는지 검증
     {
       const { isStandingOrder, buildCompanyContext } = await import('../src/lead-engine.js');
-      assert.equal(isStandingOrder('콘솔 등록은 이미 해놨어'), true, 'status decision (이미 해놨어) must be a standing order');
-      assert.equal(isStandingOrder('정산은 나중에 등록한다'), true, 'deferral decision (나중에 등록) must be a standing order');
-      assert.equal(isStandingOrder('Aside가 후속 진행하면 돼'), true, 'follow-up decision (후속 진행) must be a standing order');
+      // v3: 상태 메모("이미 해놨어", "나중에 등록", "후속 진행")는 영구 지침으로 고정하지 않음
+      assert.equal(isStandingOrder('콘솔 등록은 이미 해놨어'), false, 'status note (이미 해놨어) is not a standing order');
+      assert.equal(isStandingOrder('정산은 나중에 등록한다'), false, 'deferral note is not a standing order');
+      assert.equal(isStandingOrder('Aside가 후속 진행하면 돼'), false, 'follow-up note is not a standing order');
+      assert.equal(isStandingOrder('앞으로 티스토리는 하지 마'), true, 'explicit standing order still pinned');
       assert.equal(isStandingOrder('콘솔 등록 이미 했어?'), false, 'questions are not standing orders');
 
       const noteMission = await (
@@ -1803,15 +1807,16 @@ async function runTests() {
         })
       ).json();
       assert.equal(cfSubmit.ok, true, 'conflict report should submit');
-      assert.equal(cfSubmit.taskStatus, 'blocked', 'conflict report must escalate to CEO/lead confirmation (blocked), not be re-queued');
+      // v3: 지시 상충 언급은 작업 보류·대표님 호출 없이 팀장 메모 + 정상 검수
+      assert.notEqual(cfSubmit.taskStatus, 'blocked', 'conflict mention must not block the task by regex');
       assert.ok(!String(cfSubmit.leadBotReply || '').includes('가정:'), 'bot must not receive the "가정:" auto-rejection');
-      assert.ok(String(cfSubmit.leadBotReply || '').includes('보류'), 'bot must be told to hold until a confirmed directive');
       const cfState = await (await fetch(`${BASE}/api/state`)).json();
       const cfTaskState = cfState.tasks.find((t) => t.id === cfTask.id);
       assert.ok(!(cfTaskState.leadNotes || []).some((n) => String(n.text || '').includes('가정:')), 'no "가정:" triage note on a conflict report');
+      assert.ok((cfTaskState.leadNotes || []).some((n) => n.kind === 'conflict' || String(n.text || '').includes('지시 상충')), 'conflict mention is kept as a lead note');
       assert.ok(
-        (cfState.messages || []).some((m) => m.missionId === cfMission.mission.id && m.statusText === '대표님 확인 필요' && String(m.text || '').includes(cfTask.title)),
-        'lead must ask the CEO to confirm the conflicting directive'
+        !(cfState.messages || []).some((m) => m.missionId === cfMission.mission.id && m.statusText === '대표님 확인 필요' && String(m.text || '').includes(cfTask.title)),
+        'conflict mention must not ping the CEO'
       );
 
       const askApproval = async (taskId, rpcId) => {
@@ -2645,6 +2650,44 @@ async function runTests() {
       assert.equal(d.__delta, true, 'delta response');
       assert.ok('logs' in d.sections, 'the changed section is sent');
       assert.ok(Object.keys(d.sections).length < Object.keys(full.__sectionHashes).length, 'unchanged sections are not sent');
+    }
+
+    // 34. v3 1단계 안전장치·결재 정책
+    {
+      const pol = await import('../src/hub/approval-policy.js');
+      const blogMission = { title: '네이버 블로그 「엔지니어의 돈 계산 노트」 운영', directive: '블로그 운영 — 매일 경제 글 2건 게시' };
+      assert.equal(pol.shouldRaiseCeoApproval({ task: { title: '경쟁 앱 분석 보고서 정리', requiresApproval: true } }).raise, false, 'analysis report is not a CEO approval');
+      assert.equal(pol.shouldRaiseCeoApproval({ task: { title: '도메인 결제 진행' } }).raise, true, 'payment needs approval');
+      assert.equal(pol.shouldRaiseCeoApproval({ task: { title: '자료 조사', estimatedCostKRW: 5000 } }).raise, true, 'any cost needs approval');
+      assert.equal(pol.shouldRaiseCeoApproval({ task: { title: '고객사에 제안서 메일 발송' } }).raise, true, 'external send needs approval');
+      assert.equal(pol.shouldRaiseCeoApproval({ task: { title: '12/2 신규 경제 글 네이버 블로그 전체 공개 발행' }, mission: blogMission }).raise, false, 'posting is pre-approved in a blog-operation project');
+      assert.equal(pol.shouldRaiseCeoApproval({ task: { title: '네이버 블로그 글 발행' }, mission: { title: '신사업 조사', directive: '시장 조사' } }).raise, true, 'posting outside an authorized project needs approval');
+      assert.equal(pol.shouldRaiseCeoApproval({ kind: 'stage_gate' }).raise, true);
+      assert.equal(pol.shouldRaiseCeoApproval({ kind: 'deliverable_review' }).raise, false, 'deliverable review cards are not CEO approvals');
+      assert.equal(pol.isPublishTask({ title: '네이버 블로그 신규 글 발행' }), true);
+      assert.equal(pol.isPublishTask({ title: '네이버 블로그 게시 완료 2건 검수' }), false, 'post-publish check is not a publish task');
+
+      const { parseGateMemo } = await import('../src/hub/lead-ops.js');
+      assert.deepEqual(parseGateMemo('완료하지 말고 보류'), { wantsDone: false, wantsDrop: false }, 'negated 완료 is not done');
+      assert.deepEqual(parseGateMemo('완료 처리 하지마'), { wantsDone: false, wantsDrop: false });
+      assert.deepEqual(parseGateMemo('제외하지 말고 계속 진행'), { wantsDone: false, wantsDrop: false }, 'negated 제외 is not drop');
+      assert.equal(parseGateMemo('완료로 처리해').wantsDone, true);
+      assert.equal(parseGateMemo('이건 범위 제외해').wantsDrop, true);
+      assert.equal(parseGateMemo('블로그는 빼줘').wantsDrop, true);
+
+      const { holdForReviewRetry, REVIEW_RETRY_MAX } = await import('../src/hub/task-results.js');
+      const rt = { id: 't_rv', title: '검수 실패 테스트', status: 'running' };
+      const r1 = holdForReviewRetry(null, rt, null, 'engine down');
+      assert.equal(rt.status, 'review_pending', 'review failure keeps the task in review (not completed)');
+      assert.ok(r1.pending && rt.review.retryAfter, 'retry is scheduled');
+      rt.review.retryCount = REVIEW_RETRY_MAX;
+      holdForReviewRetry(null, rt, null, 'engine down');
+      assert.equal(rt.status, 'blocked', 'repeated review failure holds the task instead of completing it');
+
+      const grounding = await import('../src/grounding.js');
+      const trSrc = await (await import('node:fs/promises')).readFile(new URL('../src/hub/task-results.js', import.meta.url), 'utf8');
+      assert.ok(!/saysNothingToDo\(/.test(trSrc), 'no output-text approval bypass in result processing');
+      assert.equal(typeof grounding.saysNothingToDo, 'function');
     }
 
     // Clean reset after tests
