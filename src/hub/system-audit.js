@@ -286,7 +286,7 @@ export function collectSystemAuditTelemetry(db, { windowHours = 48, now = Date.n
     watcherErrors.push({
       worker: key.replace('worker:', ''),
       label,
-      action: conn.lastAction || 'run_error',
+      action: conn.lastErrorAction || 'run_error',
       error: clip(conn.lastError, 180),
       at: conn.lastErrorAt || conn.lastSeenAt || '',
       requestIds: Array.isArray(conn.lastRunIds) ? conn.lastRunIds.slice(0, 5) : []
