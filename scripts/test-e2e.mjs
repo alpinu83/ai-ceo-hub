@@ -3245,6 +3245,8 @@ async function runTests() {
       assert.equal(asideChecks1[0].pinnedWorker, 'aside', 'system check request must be pinned to Aside');
       assert.equal(asideChecks1[0].repo, 'alpinu83/ai-ceo-hub');
       assert.ok((asideChecks1[0].goal || '').includes('추측성 제안 카드 금지'), 'goal must instruct Aside to fix/PR directly instead of guess proposals');
+      assert.ok((asideChecks1[0].context || '').includes('전사 운영 텔레메트리'), 'telemetry must be sent in context (7000 chars) so later sections are not cut by the 3000-char goal limit');
+      assert.ok(!(asideChecks1[0].goal || '').includes('전사 운영 텔레메트리'), 'goal must keep only the instructions, not the long telemetry');
 
       const run2 = await (await fetch(`${BASE}/api/routines/rtn_lead_system_audit/run`, { method: 'POST' })).json();
       assert.equal(run2.ok, true);
