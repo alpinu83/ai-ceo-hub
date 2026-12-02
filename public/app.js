@@ -1448,7 +1448,7 @@ function renderHomeView() {
       <div class="progress-track thin"><div class="progress-fill" style="width:${pct}%"></div></div>
       <div class="home-item-actions" style="align-items:center;">
         <button type="button" class="btn btn-ghost btn-sm" data-open-mission-board="${esc(m.id)}">열기</button>
-        <button type="button" class="btn btn-ghost btn-sm" data-jump-view="office">회의실</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-jump-view="office" data-office-mission="${esc(m.id)}">회의실</button>
         ${workLineHtml(m)}
       </div>
     </div>`;
@@ -1482,7 +1482,7 @@ function renderHomeView() {
   if (chatTeaser) {
     const lastMsg = (state.messages || [])[state.messages.length - 1];
     chatTeaser.innerHTML = lastMsg
-      ? `<button type="button" class="home-chat-card" data-jump-view="office">
+      ? `<button type="button" class="home-chat-card" data-jump-view="office" data-office-mission="all">
           <div style="min-width:0;">
             <div style="font-size:11.5px;color:var(--ink-muted);"><strong>${esc(lastMsg.senderName)}</strong> · 회의실</div>
             <div style="font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(lastMsg.text)}</div>
@@ -4705,6 +4705,11 @@ function bindEvents() {
     }
 
     if (target.dataset.jumpView) {
+      // 12/2: 홈 프로젝트 줄의 회의실 → 그 프로젝트 채널로 (전에는 마지막에 보던 채널로 열림)
+      if (target.dataset.officeMission) {
+        officeMissionFilter = target.dataset.officeMission;
+        if (target.dataset.officeMission !== 'all') selectedMissionId = target.dataset.officeMission;
+      }
       switchView(target.dataset.jumpView);
       return;
     }
