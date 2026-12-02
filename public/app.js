@@ -536,11 +536,15 @@ async function api(url, options = {}) {
       ? `.${url}`
       : url;
   const adminKey = localStorage.getItem('ceoAdminKey') || '';
+  const method = String(options.method || 'GET').toUpperCase();
+  // 대역폭(12/2): POST·PATCH 등은 가진 구역 해시를 보내 응답 state를 변경분으로 받음
+  const haveHdr = method !== 'GET' && stateSectionHashes && state ? stateHaveParam() : '';
   const res = await fetch(targetUrl, {
     ...options,
     headers: {
       'Content-Type': 'application/json',
       ...(adminKey ? { 'x-ceo-key': adminKey } : {}),
+      ...(haveHdr ? { 'x-state-have': haveHdr } : {}),
       ...(options.headers || {})
     }
   });
@@ -557,6 +561,11 @@ async function api(url, options = {}) {
   }
   if (!res.ok) {
     throw new Error((typeof data === 'object' && data.error) || `요청 실패 (${res.status})`);
+  }
+  if (data && typeof data === 'object' && data.state && data.state.__delta && data.state.partial) {
+    const d = data.state;
+    data.state = mergeStateDelta(state, d);
+    stateSectionHashes = { ...(stateSectionHashes || {}), ...(d.hashes || {}) };
   }
   return data;
 }
