@@ -12,7 +12,7 @@
  * - 그 밖의 AI: 웹 화면에서 요청서 복사 → 결과 붙여넣기
  */
 import { loadDb, saveDb, appendLog } from './store.js';
-import { buildCompanyContext, isNaverBlogPublishTask } from './lead-engine.js';
+import { buildCompanyContext, isNaverLoginTask } from './lead-engine.js';
 import { agyUsageLimited } from './subscription-usage.js';
 
 export const OUTSOURCE_WORKER_LABELS = {
@@ -305,7 +305,8 @@ const ACCOUNT_RE =
 const ACCOUNT_ACTION_RE = /(설정|등록|제출|변경|신청|연결|인증|생성|발급|확인해|점검해|조회해)/;
 
 export function assessFeasibility(task, { googleDataConnected = false } = {}) {
-  if (isNaverBlogPublishTask(task)) return { outsource: false };
+  // 네이버 로그인 업무(블로그 발행 포함)는 Meta Muse 전담 → 협업 큐(Aside)로 자동 위탁하지 않음
+  if (isNaverLoginTask(task)) return { outsource: false };
   const text = `${task?.title || ''} ${task?.description || ''}`;
   if (!ACCOUNT_RE.test(text) || !ACCOUNT_ACTION_RE.test(text)) return { outsource: false };
   // GA4·서치콘솔 "데이터 조회"는 읽기 API가 연결돼 있으면 내부에서 가능
