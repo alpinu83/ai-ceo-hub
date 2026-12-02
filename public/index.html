@@ -134,6 +134,7 @@
       <main class="content-area" id="content-area">
         <!-- 1. CEO HOME (MAIN) -->
         <section class="view active" id="view-command" aria-label="CEO 홈">
+          <div id="home-project-reports"></div>
           <div id="home-ceo-inbox"></div>
           <div class="kpi-strip" aria-label="핵심 지표">
             <button type="button" class="kpi-card accent-amber" id="kpi-approvals-cell" title="대표님 To Do List로 이동 (결재 포함)">
@@ -431,6 +432,7 @@
           <div class="approval-desk">
             <div class="approval-queue-col">
               <div class="queue-group-title">대기 <span class="mono" id="queue-pending-count">0</span></div>
+              <div id="approval-kind-chips" class="approval-kind-chips" style="display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 8px;"></div>
               <div id="pending-approvals-list" class="queue-list"></div>
 
               <div class="queue-group-title spaced">완료 <span class="mono" id="queue-decided-count">0</span></div>
@@ -519,6 +521,18 @@
               <label class="field"><span class="field-label">정기 점검 간격(분)</span><input type="number" id="set-lead-interval" min="10" max="1440" /></label>
             </div>
             <label class="field" style="margin-top:10px;"><span class="field-label">프로젝트 정기 보고 시각 (쉼표로 구분, 예: 08:30, 19:30)</span><input type="text" id="set-report-times" placeholder="08:30, 19:30" /></label>
+            <label class="checkbox-row" style="margin-top:6px;">
+              <input type="checkbox" id="set-lead-report-verify" />
+              <span>정기 보고를 보내기 전에 <strong>Aside 검증</strong> (30분 안에 안 오면 '검증 대기 중'으로 먼저 발송)</span>
+            </label>
+            <label class="checkbox-row" style="margin-top:6px;">
+              <input type="checkbox" id="set-lead-template-report" />
+              <span>예전 서식 완료 보고도 회의실·텔레그램으로 보내기 (기본 꺼짐)</span>
+            </label>
+            <label class="checkbox-row" style="margin-top:6px;">
+              <input type="checkbox" id="set-lead-deliverable-cards" />
+              <span>'성과품·체크리스트 확인' 결재 카드 만들기 (기본 꺼짐 — 정기 보고로 대체)</span>
+            </label>
 
             <div class="provider-head" style="margin-top:18px;"><h3>AI 스킬 · 품질 검수</h3></div>
             <p class="field-label" style="margin:6px 0 8px;">작업 유형에 맞는 스킬(절차·출력 형식·자체 점검표)을 골라 AI에게 주입합니다. 중요한 작업은 다른 무료 모델이 채점하고, 기준 미달이면 고쳐 씁니다.</p>
