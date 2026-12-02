@@ -3447,6 +3447,8 @@ async function runTests() {
       const { join } = await import('node:path');
       const ps1 = readFileSync(join(process.cwd(), 'scripts/windows/ceo-hub-agy-watcher.ps1'), 'utf8');
       assert.ok(ps1.includes('Send-WatcherStatus') && ps1.includes('Prefetch-Packets') && ps1.includes('/api/outsourcing/watcher-status'), 'ceo-hub-agy-watcher.ps1 must prefetch packets and report watcher status');
+      assert.ok(!ps1.includes('--mode=auto'), 'ceo-hub-agy-watcher.ps1 must NOT use --mode=auto which fails on Windows without 24H2 Aug 2026 sandbox API');
+      assert.ok(ps1.includes('--dangerously-skip-permissions') && ps1.includes('--yolo'), 'ceo-hub-agy-watcher.ps1 must use --dangerously-skip-permissions with --yolo fallback');
     }
 
     // Clean reset after tests

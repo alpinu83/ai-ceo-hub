@@ -56,11 +56,12 @@ function Resolve-AgyCliPath {
 
 function Load-Config {
   $defaults = [PSCustomObject]@{
-    hubBaseUrl = 'https://ai-ceo-hub.onrender.com'
-    worker     = 'antigravity'
-    workDir    = (Join-Path $env:USERPROFILE 'ceo-hub-work')
-    agyCliPath = ''
-    models     = [PSCustomObject]@{
+    hubBaseUrl     = 'https://ai-ceo-hub.onrender.com'
+    worker         = 'antigravity'
+    workDir        = (Join-Path $env:USERPROFILE 'ceo-hub-work')
+    agyCliPath     = ''
+    permissionFlag = '--dangerously-skip-permissions'
+    models         = [PSCustomObject]@{
       code  = ''
       deep  = ''
       light = ''
@@ -69,10 +70,11 @@ function Load-Config {
   if (Test-Path $ConfigFile) {
     try {
       $loaded = Get-Content -Path $ConfigFile -Raw -Encoding UTF8 | ConvertFrom-Json
-      if ($loaded.hubBaseUrl) { $defaults.hubBaseUrl = [string]$loaded.hubBaseUrl }
-      if ($loaded.worker)     { $defaults.worker     = [string]$loaded.worker }
-      if ($loaded.workDir)    { $defaults.workDir    = [string]$loaded.workDir }
-      if ($loaded.agyCliPath) { $defaults.agyCliPath = [string]$loaded.agyCliPath }
+      if ($loaded.hubBaseUrl)     { $defaults.hubBaseUrl     = [string]$loaded.hubBaseUrl }
+      if ($loaded.worker)         { $defaults.worker         = [string]$loaded.worker }
+      if ($loaded.workDir)        { $defaults.workDir        = [string]$loaded.workDir }
+      if ($loaded.agyCliPath)     { $defaults.agyCliPath     = [string]$loaded.agyCliPath }
+      if ($loaded.permissionFlag) { $defaults.permissionFlag = [string]$loaded.permissionFlag }
       if ($loaded.models) {
         if ($loaded.models.code)  { $defaults.models.code  = [string]$loaded.models.code }
         if ($loaded.models.deep)  { $defaults.models.deep  = [string]$loaded.models.deep }
@@ -345,12 +347,23 @@ function Invoke-AgyRun([string]$AgyExe, [string]$WorkDir, [object[]]$Requests, [
   $prompt = "Use the ceo-outsourcing skill to process open CEO Office outsourcing requests assigned to worker antigravity (detected: $idList).$packetHint Follow Carbon > Neon > Hydrogen model delegation from SKILL.md. For any code task, follow the mandatory 4-step loop: (1) read repo AGENTS.md and docs/ARCHITECTURE.md plus all affected files/callers, and sync latest origin/main via git fetch origin; (2) branch from origin/main as out/<REQ-ID> (or checkout the existing PR branch for agy_rework), make minimal focused edits, and NEVER push directly to main or edit data/db.json/.env/.github; (3) run repo tests (npm test, or npm test && npm run build && npm run verify) until 100% passing, and NEVER git push any branch (out/*, feat/*, any WIP) before npm test passes locally, because every failing push sends a CI failure email to the CEO; if tests cannot pass, do not push and report via request_ceo_action or pass_outsourcing_request; (4) before opening/updating PR, run git fetch origin && git merge origin/main, re-run tests, and self-review git diff origin/main...HEAD for regressions or cache-busting. Include changed files, test output, and review notes in the PR body and submit via submit_outsourcing_result (or request_ceo_action / pass_outsourcing_request if blocked). If no open requests remain, exit briefly."
 
   $escapedPrompt = $prompt.Replace('"', '\"')
-  $baseArgs = "-p `"$escapedPrompt`" --mode=auto"
+  # Windows without 24H2 Aug 2026 sandbox API (CreateProcessSecurityEnvironment) rejects auto sandbox mode and silently declines all tools in headless mode.
+  # Use official --dangerously-skip-permissions (with automatic --yolo fallback) so MCP/edit/git/npm tools run unattended.
+  $permFlag = if ($Cfg -and $Cfg.permissionFlag) { [string]$Cfg.permissionFlag } else { '--dangerously-skip-permissions' }
+  $baseArgs = "-p `"$escapedPrompt`" $permFlag"
   $runArgs = if ($modelSlug) { "$baseArgs --model `"$modelSlug`"" } else { $baseArgs }
   $modelNote = if ($modelSlug) { " model=$modelSlug" } else { '' }
 
-  Write-Log "Launching Antigravity CLI for [$idList]: $AgyExe$modelNote (prefetched=$($packetPaths.Count))"
+  Write-Log "Launching Antigravity CLI for [$idList]: $AgyExe$modelNote perm=$permFlag (prefetched=$($packetPaths.Count))"
   $res = Start-AgyProcess -AgyExe $AgyExe -WorkDir $WorkDir -Arguments $runArgs -IdList $idList
+
+  # Safe fallback: if --dangerously-skip-permissions is rejected by CLI build, retry once with --yolo
+  if ((-not $res.TimedOut) -and ($res.ExitCode -ne 0) -and ($permFlag -eq '--dangerously-skip-permissions') -and ($res.Stderr -match 'unknown|invalid|flag|skip-permissions')) {
+    Write-Log "Permission flag '$permFlag' rejected for [$idList]; retrying with --yolo"
+    $baseArgs = "-p `"$escapedPrompt`" --yolo"
+    $runArgs = if ($modelSlug) { "$baseArgs --model `"$modelSlug`"" } else { $baseArgs }
+    $res = Start-AgyProcess -AgyExe $AgyExe -WorkDir $WorkDir -Arguments $runArgs -IdList $idList
+  }
 
   # Safe fallback: if an explicit --model flag was rejected by CLI, retry once with default model
   if ((-not $res.TimedOut) -and ($res.ExitCode -ne 0) -and $modelSlug -and ($res.Stderr -match 'model|unknown|invalid|flag')) {
