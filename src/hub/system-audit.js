@@ -834,7 +834,8 @@ export async function runAsideSystemCheck({ auditKey = '', manual = false, windo
     auditKey: key,
     mode: 'aside_check',
     manual: Boolean(manual),
-    status: 'pending',
+    // 'pending'이면 lead-desk-bridge가 팀장 회고 대기로 보고 resumeSystemAudit(AGY 회고)를 다시 돌리므로 별도 상태 사용
+    status: 'assigned',
     outsourceId: request.id,
     anomalyScore: telemetry.anomalyScore,
     createdAt: nowIso,
