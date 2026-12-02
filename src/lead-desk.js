@@ -5,7 +5,7 @@
 //  비상 대비  : 기존 Gemini 무료 API (당직 팀장이 오래 처리하지 않으면)
 //
 //  - 대상은 백그라운드 판단만: 결과물 검수(review), 작전 계획(plan), 마일스톤 계획(milestone)
-//  - 새 업무 분해·회의실 답변처럼 바로 답해야 하는 것은 Gemini API가 그대로 처리
+//  - 회의실 답변(chat)은 AGY만 처리 (12/2부터 Gemini API 즉답 중단). 새 업무 분해는 기존대로
 //  - 서버는 기다리지 않음: 업무함에 올리고 "대기"로 돌려준 뒤, 결과가 제출되면 원래 일을 다시 이어서 처리
 import { appendLog, loadDb, saveDb, uid } from './store.js';
 import { agyUsageLimited } from './subscription-usage.js';
@@ -29,6 +29,7 @@ const LEASE_MS = { agy_lead: 5 * 60 * 1000, gemini_app: 30 * 60 * 1000 };
 const AGY_GIVEUP_MS = 6 * 60 * 1000; // AGY가 잡지 못하고 6분 지나면 당직 팀장에게
 const GEMINI_APP_GIVEUP_MS = 75 * 60 * 1000; // Gemini 앱 60분 예약 주기를 고려해 75분 뒤 만료 → API 폴백
 const KEEP_MS = 24 * 3600 * 1000;
+const CHAT_KEEP_MS = 12 * 3600 * 1000; // 회의실 답변: AGY가 꺼져 있어도 API·앱으로 넘기지 않고 12시간까지 AGY를 기다림
 const MAX_JOBS = 200;
 
 export class LeadPendingError extends Error {
@@ -211,6 +212,15 @@ export function refreshLeadJobs(db) {
     }
     if (j.status !== 'open') continue;
     const age = now - Date.parse(j.queuedAt || j.createdAt);
+    if (j.purpose === 'chat') {
+      // 12/2 대표님: 회의실 답변에 Gemini API가 나오지 않게 (날짜·세율을 틀리게 답한 사고). AGY만 답함
+      if (age > CHAT_KEEP_MS) {
+        j.status = 'expired';
+        j.updatedAt = new Date().toISOString();
+        changed = true;
+      }
+      continue;
+    }
     if (j.worker === 'gemini_app' && agy) {
       j.worker = 'agy_lead';
       j.queuedAt = new Date().toISOString();
@@ -301,8 +311,37 @@ const PURPOSE_LABELS = {
   milestone: '마일스톤 판정·작업 계획',
   system_audit: '전사 시스템·운영 회고 및 개선 제안',
   report: '프로젝트 정기 보고 작성',
-  panel: '의견 패널 취합'
+  panel: '의견 패널 취합',
+  chat: '회의실 대표님 말씀에 답변'
 };
+
+/** 회의실 대표님 발언 → AGY 팀장에게 답변 요청 (Gemini API로 즉답하지 않음). 답이 오면 hub가 회의실에 올림 */
+export function queueLeadChat(db, { system, prompt, refs = {} }) {
+  const nowIso = new Date().toISOString();
+  const job = {
+    id: uid('ldj'),
+    key: `chat:${refs.ceoMessageId || nowIso}`,
+    purpose: 'chat',
+    refs,
+    worker: 'agy_lead',
+    status: 'open',
+    system: String(system || '').slice(0, 9000),
+    prompt: String(prompt || '').slice(0, 14000),
+    format: JSON.stringify({ reply: '대표님께 드릴 답 (한국어 2~6문장, 확인 안 된 세율·금액은 "확인 필요"로)' }, null, 2),
+    createdAt: nowIso,
+    queuedAt: nowIso,
+    updatedAt: nowIso,
+    claimedBy: '',
+    leaseUntil: null
+  };
+  jobs(db).unshift(job);
+  prune(db);
+  return job;
+}
+
+export function agyLeadName(db) {
+  return `총괄 팀장 (AGY · ${shortModelLabel(leadWorkerModel(db, 'agy_lead'))})`;
+}
 
 export function summarizeLeadJob(j) {
   return {

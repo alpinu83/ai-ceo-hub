@@ -2561,6 +2561,39 @@ async function runTests() {
       assert.equal(qRes.intake?.outsourceId || '', '', 'simple question must not create outsourcing request');
       const pinnedCountAfterQ = (qRes.state?.memory?.facts || []).filter((f) => f.pinned).length;
       assert.equal(pinnedCountAfterQ, pinnedCountBefore, 'simple question must NOT pollute pinned permanent directives');
+
+      // 37e. 12/2: 바로 지시로 새 프로젝트를 지시하면 "프로젝트를 골라 다시 지시"로 돌려보내지 않고 새 프로젝트로 등록, 팀장 답에 Gemini API 즉답 없음
+      const npRes = await (
+        await fetch(`${BASE}/api/chat/send`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: '프로젝트명 [Zeta 이사 플랜]\nZeta 이사 갈 집을 찾아서 진행해줘', missionId: '', quickOrder: true })
+        })
+      ).json();
+      const npMission = (npRes.state?.missions || []).find((m) => m.title === 'Zeta 이사 플랜');
+      assert.equal(npRes.intake?.mode, 'project_task', 'a new-project quick order is handled as work, not bounced back as a question');
+      if (npMission) assert.equal(npMission.mode, 'project', 'named project is created in project mode');
+      assert.ok(!(npRes.replies || []).some((r) => /Gemini API|비상 즉답/.test(`${r.senderName} ${r.statusText}`)), 'lead reply must not come from the Gemini API');
+      if (npMission) await fetch(`${BASE}/api/missions/${npMission.id}`, { method: 'DELETE' });
+
+      // 37f. 일반 질문은 AGY 팀장 업무함(chat)으로 넘어가고, 답이 제출되면 회의실에 올라감
+      const askRes = await (
+        await fetch(`${BASE}/api/chat/send`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: '오늘 날짜 기준으로 정리해줄래?', missionId: '' })
+        })
+      ).json();
+      assert.equal(askRes.replies.length, 1, 'one lead placeholder reply');
+      assert.equal(askRes.replies[0].statusText, 'AGY 팀장에게 전달', 'lead reply is handed to AGY instead of an API answer');
+      const chatJobs = await (await fetch(`${BASE}/api/lead-jobs?token=${encodeURIComponent(mcpToken)}`)).json();
+      const chatJob = (chatJobs.jobs || chatJobs || []).find?.((j) => j.purpose === 'chat');
+      assert.ok(chatJob, 'a chat job is queued for AGY');
+      const subRes = await fetch(`${BASE}/api/lead-jobs/${chatJob.id}/submit?token=${encodeURIComponent(mcpToken)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ worker: 'agy_lead', result: { reply: '테스트 답변입니다.' } }) });
+      assert.equal(subRes.status, 200, 'AGY can submit a chat answer');
+      await new Promise((r) => setTimeout(r, 800));
+      const afterChat = await (await fetch(`${BASE}/api/state`)).json();
+      assert.ok((afterChat.messages || []).some((m) => m.statusText === 'AGY 팀장 답변' && m.text === '테스트 답변입니다.'), 'AGY chat answer is posted to the meeting room');
     }
 
     // 38. 보안: 비인증 웹 텔레그램 로그인 알림 스팸 차단(403 + IP/UA 로그) · 대표님 전용 /login 발급 검증

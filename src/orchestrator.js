@@ -30,7 +30,7 @@ let companyContextProvider = null;
 export function setCompanyContextProvider(fn) {
   companyContextProvider = typeof fn === 'function' ? fn : null;
 }
-function companyContextFor(missionId = '', opts = {}) {
+export function companyContextFor(missionId = '', opts = {}) {
   if (!companyContextProvider) return '';
   try {
     return String(companyContextProvider(missionId || '', opts) || '').trim();
@@ -1994,16 +1994,12 @@ export async function generateTeamChatReplies({ userMessage, mission, tasks, age
   const responders = pickResponders(userMessage, agents, mission, tasks);
   const ceoName = settings?.ceoName || '대표님';
   const replies = [];
-  const hasExplicitMention = /@(?:엑사원|피클|알렉스|뮤즈|큐|큐이|부이|네모트론|nemotron|젬마|gemma|딥시크|deepseek|큐원|qwen|라마|llama|그록|groq|제미나이|네온|하이드로젠|인스팅스|전체)/i.test(userMessage);
 
   for (const ag of responders) {
     const agTasks = tasks.filter((t) => t.assigneeId === ag.id);
-    // 비상 API 팀장(tier=lead)이 휴직(active=false)이면 API 호출을 하지 않고 팀장 업무함 대기 안내로만 응답
-    const resolved =
-      ag.tier === 'lead' && !ag.active
-        ? null
-        : resolveLanguageModel(ag, settings) ||
-          (!hasExplicitMention && ag.tier === 'lead' ? resolveLiveBackendModel(settings) : null);
+    // 12/2 대표님: 팀장 자리에서 Gemini API가 즉답하지 않음 (날짜·세율을 지어낸 사고). 팀장 답은 AGY 팀장 업무함으로
+    const resolved = ag.tier === 'lead' ? null : resolveLanguageModel(ag, settings);
+    let leadChat = false;
     let replyText = '';
     let live = false;
     let statusText = '수신함 전달됨';
@@ -2044,10 +2040,10 @@ ${
         statusText = 'API 오류';
       }
     } else if (ag.tier === 'lead') {
-      replyText = actionNote
-        ? `접수했습니다. ${actionNote} (세부 검수·계획은 팀장 업무함에서 주간 AGY Neon · 야간 Gemini 앱이 이어서 처리합니다.)`
-        : '말씀을 기록했습니다. 백그라운드 팀장 판단(검수·작전 계획·마일스톤)은 팀장 업무함(주간 AGY Neon · 야간 Gemini 앱)이 처리합니다.';
+      // 실제로 한 조치만 그대로 알리고, 답은 AGY 팀장이 업무함에서 작성 (processCeoChat이 요청을 올림)
+      replyText = actionNote ? `접수했습니다. ${actionNote}` : '말씀 받았습니다.';
       statusText = '팀장 업무함 접수';
+      leadChat = true;
     } else {
       replyText = buildHonestDispatchNotice(ag, userMessage, agTasks);
       statusText = '수신함 대기';
@@ -2064,7 +2060,8 @@ ${
       targetAgentId: prevMsg ? prevMsg.senderId : 'ceo',
       statusText,
       type: live ? 'reply' : 'handoff',
-      text: replyText
+      text: replyText,
+      ...(leadChat ? { leadChat: true } : {})
     });
   }
 

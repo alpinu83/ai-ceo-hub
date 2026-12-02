@@ -5,7 +5,7 @@ import { handleTodoCallback, sendInboxTelegram } from './ceo-inbox.js';
 import { handleShortsCallback } from './shorts.js';
 import { ASSIGNMENT_RULES, buildPlanningRoster, ensureLeadDefaults, escapeTelegramHtml, findScopeViolations, isForbiddenCodeTask, isStandingOrder, markCeoActivity, rebalanceAssignments, rememberFact, addLeadNote } from '../lead-engine.js';
 import { appendLog, appendMessage, flushCloudBackup, loadDb, saveDb, uid } from '../store.js';
-import { buildDispatchPrompt, classifyChatDirective, generateTeamChatReplies } from '../orchestrator.js';
+import { buildDispatchPrompt, classifyChatDirective, companyContextFor, generateTeamChatReplies } from '../orchestrator.js';
 import { applyApprovalDecisionInDb, autoStartLiveMissionTasks, createMissionInDb } from './missions.js';
 import { getMissionRepoCfg, handleCodeDecision, isCodeApproval } from './code-pipeline.js';
 import { handleNotifyCommand } from './notify.js';
@@ -14,7 +14,7 @@ import { handleDeliverableReviewDecision, handleStageGateDecision } from './lead
 import { buildApprovalDeliverable } from './deliverables.js';
 import { handleSystemImprovementDecision } from './system-audit.js';
 import { createOutsourcingRequest, getOutsourcingSettings } from '../outsourcing.js';
-import { leadDeskStatus } from '../lead-desk.js';
+import { agyLeadAvailable, agyLeadName, leadDeskStatus, queueLeadChat } from '../lead-desk.js';
 import { notifyOutsourceCreated } from './task-results.js';
 import { issueTelegramLogin } from '../routes/auth.js';
 
@@ -181,6 +181,51 @@ export async function processCeoChat(text, reqMissionIdRaw = '', { channel = 'we
     actionNote
   });
   db2 = loadDb();
+
+  // 팀장 답: Gemini API 즉답 대신 AGY 팀장 업무함으로 (답이 오면 lead-desk-bridge가 회의실에 올림)
+  const createdWork = Boolean(intake.taskIds?.length || intake.outsourceId || intake.startMissionId || ['policy', 'system_dev'].includes(intake.mode));
+  for (const r of replies) {
+    if (!r.leadChat) continue;
+    delete r.leadChat;
+    const agyOn = agyLeadAvailable(db2);
+    Object.assign(r, { senderName: agyLeadName(db2), senderRole: '총괄 팀장 · AGY', senderShortCode: 'AG' });
+    if (createdWork) continue; // 새 업무·지침 등록은 팀장이 작전 계획·작업으로 이어서 처리
+    const kst = new Date(Date.now() + 9 * 3600000);
+    const today = `${kst.getUTCFullYear()}년 ${kst.getUTCMonth() + 1}월 ${kst.getUTCDate()}일 ${kst.getUTCHours()}시 (한국 시간)`;
+    const chTasks = (mission2 ? db2.tasks.filter((t) => t.missionId === mission2.id) : [])
+      .filter((t) => !['completed', 'rejected'].includes(t.status))
+      .slice(0, 10)
+      .map((t) => `- [${t.status}] ${t.title}`)
+      .join('\n');
+    const thread = (db2.messages || [])
+      .filter((m) => !mission2?.id || !m.missionId || m.missionId === mission2.id)
+      .slice(-12)
+      .map((m) => `${m.senderName}: ${String(m.text || '').slice(0, 800)}`)
+      .join('\n');
+    const memo = companyContextFor(mission2?.id || '', { compact: true });
+    queueLeadChat(db2, {
+      system: [
+        '당신은 CEO Office의 총괄 팀장(AGY)입니다. 대표님이 회의실에서 한 말에 답합니다.',
+        `오늘은 ${today}입니다. 보유 기간·나이·남은 기간 같은 날짜 계산은 반드시 이 날짜로 하세요.`,
+        '한국어 2~6문장으로 핵심만. [시스템 조치]에 적힌 일만 "했다/등록했다"고 말하고, 하지 않은 일을 했다고 하지 마세요.',
+        '세율·법 조항·금액처럼 틀리면 손해가 나는 내용은 근거가 확실할 때만 쓰고, 아니면 "확인이 필요합니다"라고 쓰세요.',
+        '대표님이 준 금액·날짜·명의는 그대로 쓰고 바꾸지 마세요. 필요한 정보가 빠졌으면 무엇이 필요한지 물어보세요.'
+      ].join('\n'),
+      prompt: [
+        `[채널] ${mission2?.title || '전체 채널'}`,
+        `[시스템 조치] ${actionNote || '없음 (이번 발언으로 등록된 업무 없음)'}`,
+        `[열린 작업]\n${chTasks || '(없음)'}`,
+        memo ? `[회사 기억]\n${memo.slice(0, 3000)}` : '',
+        `[최근 대화]\n${thread || '(없음)'}`,
+        `[대표님 방금 발언]\n${text}`
+      ]
+        .filter(Boolean)
+        .join('\n\n'),
+      refs: { missionId: mission2?.id || '', ceoMessageId: ceoMsg?.id || '', channel }
+    });
+    r.text = `${r.text} ${agyOn ? 'AGY 팀장에게 넘겼습니다. 보통 몇 분 안에 이 자리에 답이 올라옵니다.' : 'AGY 팀장 감시기가 지금 꺼져 있어, 켜지면 바로 답합니다.'}`;
+    r.statusText = 'AGY 팀장에게 전달';
+  }
 
   const savedReplies = replies.map((r) => appendMessage(db2, r));
   appendLog(
@@ -466,9 +511,20 @@ export async function intakeChatDirective(text, missionId, { quickOrder = false 
         note: '전체 시스템 고정 지침(회사 기억)에 반영했습니다 (별도 업무 미생성).'
       };
     }
+    // 12/2: "프로젝트명 [부동산 Search] ..."처럼 새 일을 지시했는데 "프로젝트를 골라 다시 지시"로 돌려보내던 문제 → 새 업무로 등록
+    const named = text.match(/프로젝트\s*(?:명|이름)?\s*[:：]?\s*\[([^\]\n]{2,40})\]/) || text.match(/^\s*\[([^\]\n]{2,40})\]/);
+    const asProject = /프로젝트/.test(text);
+    const lifeTopic = /(부동산|이사|아파트|전세|매매|대출|육아|여행|건강|병원|가족)/.test(text);
+    const created = await createMissionInDb({ title: named ? named[1].trim() : '', directive: text, domain: lifeTopic ? 'life' : 'business', mode: asProject ? 'project' : 'one_off' });
+    const logDb = loadDb();
+    appendLog(logDb, '바로 지시', `새 ${asProject ? '프로젝트' : '업무'} 등록: ${created.mission.title}`, 'info');
+    saveDb(logDb);
     return {
-      mode: 'question',
-      note: '특정 프로젝트가 지정되지 않아 고정 지침으로 저장하지 않았습니다. 대상을 프로젝트로 골라 다시 지시해 주세요.'
+      mode: 'project_task',
+      note: `새 ${asProject ? '프로젝트' : '업무'} "${created.mission.title}"로 등록했습니다${created.tasks.length ? ` (작업 ${created.tasks.length}개 배정)` : ' (팀장이 작전 계획을 세웁니다)'}.`,
+      missionId: created.mission.id,
+      taskIds: created.tasks.map((t) => t.id),
+      startMissionId: created.mission.id
     };
   }
 
