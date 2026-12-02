@@ -1002,7 +1002,8 @@ export async function decomposeDirective({
   siteUrl = '',
   extraRepos = [],
   planningRoster = '',
-  assignmentRules = ''
+  assignmentRules = '',
+  factsText = '' // v3: 기존 프로젝트에 업무를 더할 때 사실 시트(실측치)를 맨 앞에 (새 프로젝트는 아직 없음)
 }) {
   const leadAgent = selectLeadAgent(agents, costPolicy, settings);
   const assignableAgents = agents.filter((a) => a.active && a.tier !== 'lead');
@@ -1013,7 +1014,7 @@ export async function decomposeDirective({
     const rosterText = assignableAgents
       .map(
         (a) =>
-          `- id: "${a.id}", 이름: "${a.name}", 소속: "${a.team === 'it' ? 'IT유지보수팀' : '전략실행본부'}", 직책: "${a.roleTitle}", 연동: "${a.connectionMode}", 비용: "${a.costTier}", 강점: "${a.strengths}"`
+          `- id: "${a.id}", 이름: "${a.name}", 소속: "${a.team === 'it' ? 'IT팀(휴면)' : '전략실행본부'}", 직책: "${a.roleTitle}", 연동: "${a.connectionMode}", 비용: "${a.costTier}", 강점: "${a.strengths}"`
       )
       .join('\n');
 
@@ -1028,7 +1029,7 @@ export async function decomposeDirective({
     const system = withCompanyContext(`당신은 AI 조직의 총괄 팀장(${leadAgent.name})입니다.
 CEO의 지시를 3~5개 구체적 실무 작업으로 분해하고, 아래 조직원 중 최적 담당자(assigneeId)를 배정하세요.
 부서 배정 규칙:
-- 업무 영역이 "it_ops"이거나 코드 수정·버그 해결·SEO/데이터 파일 수정·보안 점검 지시일 때는 **IT유지보수팀(agent_it_dev, agent_it_sec, agent_it_qa)** 에게 우선 배정하세요.
+- 코드 수정·버그 해결·SEO/데이터 파일 수정·보안 점검은 isCodeChange=true로 표시하세요. 개발팀(Aside·AGY)이 저장소에서 처리합니다.
 - 일반 비즈니스·콘텐츠·생활 프로젝트는 **전략실행본부** 팀원에게 우선 배정하세요.
 권한 위임 및 정직성 규칙 (매우 중요):
 - 리서치, 시장 조사, 전략/로드맵 수립, MVP 기획, SEO·콘텐츠·문서 초안, 코드 패치 초안·보안 감사·QA 시나리오 등 일반 실무는 모두 **팀장 전결(requiresApproval=false)**로 자동 진행합니다.
@@ -1045,7 +1046,7 @@ ${skillBlock({ agent: leadAgent, mission: { directive, domain }, purpose: 'decom
       const { object } = await generateObjectChain(chain, {
         schema: PlanSchema,
         system,
-        prompt: `미션 제목: ${title || '(자동)'}\n업무 영역: ${domain}\nCEO 지시:\n${directive}${
+        prompt: `${factsText ? `${factsText}\n\n` : ''}미션 제목: ${title || '(자동)'}\n업무 영역: ${domain}\nCEO 지시:\n${directive}${
           liveContext ? `\n\n${liveContext}` : ''
         }`
       });
@@ -1135,7 +1136,7 @@ export async function executeAgentTask({ task, mission, agent, settings, priorOu
 1. 아래 [실제 시스템 권한 및 도구 현황]에 제공된 실제 사이트 점검 결과와 실제 GitHub 저장소 파일 목록·커밋을 근거로 분석하고, **존재하는 실제 파일 경로**를 정확히 인용하세요.
 2. GA4 실제 트래픽·이탈률 수치, AdSense 수익, 서치콘솔 클릭수, 유료 광고 집행, 대외 이메일 발송 등 **미연동 외부 시스템에 접속·조회·실행했다고 절대 거짓으로 쓰지 마세요.** (추정치나 가설 수치를 실제 측정값처럼 꾸며내는 것도 금지)
 3. 미연동 외부 작업이 필요하면 반드시 \`[외부 권한 미연동 — 대표님 실행 가이드/초안]\` 배지를 달아 대표님이 직접 실행할 체크리스트로 정리하세요.
-4. 연동된 GitHub 저장소의 코드·SEO·데이터 수정안은 IT 유지보수팀이 \`실코드 수정 · GitHub PR\`로 즉시 반영할 수 있게 **대상 파일 경로와 구체적 변경 내용**을 명확히 제시하세요.
+4. 연동된 GitHub 저장소의 코드·SEO·데이터 수정안은 개발팀(Aside·AGY)이 \`실코드 수정 · GitHub PR\`로 즉시 반영할 수 있게 **대상 파일 경로와 구체적 변경 내용**을 명확히 제시하세요.
 5. 아래 [CEO 전역 지침]과 [회사 기억]은 이전 대화·결정의 요약입니다. 이미 결정·반려된 내용을 되풀이하지 말고, 그 결정을 전제로 작업하세요.
 6. 당신의 결과물은 팀장이 검토합니다. "정보를 주세요·접근할 수 없습니다"라는 답만 쓰면 완료로 인정되지 않고 다시 배정됩니다. 저장소가 없거나 값을 모르면 가정을 "가정:"으로 밝히고, 바로 쓸 수 있는 결과물(파일 경로와 전체 내용, 완성 문서)을 끝까지 만드세요. 확인이 필요한 항목은 맨 끝 "확인 필요" 목록으로 모으세요.
 7. 오직 로그인이 필요한 계정·콘솔 작업(애드센스·서치콘솔 설정, 결제 수단 등)이나 실제 브라우저 조작이 꼭 필요한 일만 결과 맨 앞줄에 \`[협업 필요: 구체적인 사유]\`를 쓰세요(저장소 미연결·정보 부족은 협업 사유가 아님). 그 아래에 외부 작업자가 바로 시작할 수 있게 해야 할 일·완료 기준·확인할 곳을 정리하세요.`;
@@ -1469,7 +1470,7 @@ export async function leadReviewDeliverable({ task, output, mission, agents, set
   2) refinedReport: 팀원 원문을 그대로 복붙하지 말고, 대표님이 원문을 뒤지지 않아도 바로 판단할 수 있게 **## 핵심 결론 / ## 정리된 내용 / ## 리스크·확인 포인트 / ## 팀장 검토 의견** 구조의 양질의 한국어 마크다운 보고서로 재가공하세요. (쇼츠 대본이라면 장면별 자막·핵심 포인트·논조·사실/의견 구분을 사람이 읽기 좋게 정리)
   3) recommendedAction: 승인/조건부 승인/수정 요청 중 팀장 권고안과 근거 1~2문장.
 - 판정 범위는 이 작업의 [요구사항]과 [완료 기준]뿐입니다. 프로젝트 전체 목표나 다른 작업의 일(예: 분석 작업에 코드 수정·PR·배포·색인 요청)을 이 결과물에 요구하지 마세요. 필요한 후속 일은 feedback에 "후속 작업 제안"으로만 적고 판정에는 반영하지 마세요.
-- 팀원은 PR 생성·머지·배포·계정 로그인을 직접 할 수 없습니다(IT팀 코드 반영 절차와 협업이 담당). 그런 실행을 하지 않았다는 이유로 revise 금지.
+- 팀원은 PR 생성·머지·배포·계정 로그인을 직접 할 수 없습니다(개발팀 Aside·AGY 코드 반영 절차가 담당). 그런 실행을 하지 않았다는 이유로 revise 금지.
 ${mission ? `\n${buildMissionBrief(mission)}` : ''}`;
   // 저장소 실제 확인: 검수자가 파일 존재 여부를 추측하지 않게 (없는 파일 판정 오류 방지)
   const snapshot = mission?.githubRepo ? await missionRepoSnapshot(mission, settings).catch(() => null) : null;
@@ -1916,7 +1917,7 @@ export async function classifyChatDirective({ text, mission, tasks = [], agents,
   const fallbackWorker = pickFallbackWorker(agents);
   const roster = assignable
     .filter((a) => ['exaone', 'gemini', 'groq', 'openrouter'].includes(a.provider))
-    .map((a) => `- ${a.id}: ${a.name} (${a.team === 'it' ? 'IT유지보수팀' : '전략실행본부'} · ${a.roleTitle})`)
+    .map((a) => `- ${a.id}: ${a.name} (${a.team === 'it' ? 'IT팀(휴면)' : '전략실행본부'} · ${a.roleTitle})`)
     .join('\n');
   const lead = active.find((a) => a.tier === 'lead') || null;
   const candidates = [
@@ -1933,7 +1934,7 @@ export async function classifyChatDirective({ text, mission, tasks = [], agents,
 - 단순 질문·상태 확인·의견·칭찬은 directive가 아닙니다. tasks는 빈 배열.
 - CEO가 "확인해 봐/점검해 봐/왜 이래"처럼 실제 원인·동작 확인을 요청한 경우, 표면 명칭·문구만 대충 바꾸는 작업으로 왜곡하지 말고 실제 설정·동작·원인을 검증하는 업무로 작성하세요.
 - 최근 대화에서 이미 등록된 업무와 같은 내용이면 중복 업무를 만들지 마세요.
-- 사이트·앱 코드/문구/화면 수정은 isCodeChange=true 이고 IT유지보수팀(agent_it_dev)에 배정하세요.
+- 사이트·앱 코드/문구/화면 수정은 isCodeChange=true로 표시하세요(개발팀 Aside·AGY가 저장소에서 처리).
 - 외부 계정(애드센스·GA4·서치콘솔 등) 확인은 팀이 직접 조회할 수 없으므로 "확인 방법 가이드와 후속 작업 준비"로 업무를 만드세요.
 - assigneeId는 아래 목록의 id만 사용하세요.
 [조직원]
