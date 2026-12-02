@@ -3261,6 +3261,66 @@ async function runTests() {
       assert.equal(cleanDb.outsourcing.length, 0, 'no outsourcing request should be created when healthy');
     }
 
+    // 42. 홈 화면 정리: 대표님 To Do 최상단 고정 · 프로젝트 정기 보고 접기 · Aside 이견 1줄 사유 저장 및 직접 노출
+    {
+      const indexHtml = await (await fetch(`${BASE}/`)).text();
+      const inboxIdx = indexHtml.indexOf('id="home-ceo-inbox"');
+      const reportsIdx = indexHtml.indexOf('id="home-project-reports"');
+      assert.ok(inboxIdx > 0 && reportsIdx > 0 && inboxIdx < reportsIdx, 'Home must place #home-ceo-inbox ABOVE #home-project-reports');
+
+      const appJs = await (await fetch(`${BASE}/app.js`)).text();
+      assert.ok(appJs.includes('data-home-reports-wrap="1"'), 'Project reports must be wrapped in a collapsible card');
+      assert.ok(appJs.includes('extractReportDisagreeNote') && appJs.includes('Aside 이견:'), 'app.js must surface Aside disagree note directly');
+
+      const { deliverProjectReport } = await import('../src/hub/project-report.js');
+      const mockDb = {
+        agents: [],
+        missions: [{ id: 'm_rep', title: '테스트 프로젝트', mode: 'project' }],
+        messages: [],
+        logs: [],
+        settings: {},
+        leadState: {
+          missions: {
+            m_rep: {
+              projectReport: { slot: '2026-12-02:19', text: '**테스트 프로젝트**\n오늘 요약 본문', status: 'pending' }
+            }
+          }
+        }
+      };
+      const delivered = deliverProjectReport(mockDb, mockDb.missions[0], {
+        consult: { summary: '판정: 이견 — 자연 유입은 1건이 아니라 0건입니다.' }
+      });
+      assert.equal(delivered, true);
+      const last = mockDb.leadState.missions.m_rep.lastReport;
+      assert.equal(last.verdict, 'disagree');
+      assert.ok(last.consultNote.includes('자연 유입은 1건이 아니라 0건'), 'normal disagree delivery must store consultNote on lastReport');
+
+      // 30분 타임아웃 선발송 후 늦게 도착한 Aside 이견도 consultNote·text 상단에 반영
+      const lateDb = {
+        agents: [],
+        missions: [{ id: 'm_late', title: '지연 검증 프로젝트', mode: 'project' }],
+        messages: [],
+        logs: [],
+        settings: {},
+        leadState: {
+          missions: {
+            m_late: {
+              projectReport: { slot: '2026-12-02:19', text: '**지연 프로젝트**\n선발송 본문', status: 'pending' }
+            }
+          }
+        }
+      };
+      deliverProjectReport(lateDb, lateDb.missions[0], { timedOut: true });
+      assert.equal(lateDb.leadState.missions.m_late.lastReport.verdict, 'pending');
+      deliverProjectReport(lateDb, lateDb.missions[0], {
+        consult: { summary: '판정: 이견 — 후보 9곳 중 조건 충족은 2곳뿐입니다.' }
+      });
+      const lateLast = lateDb.leadState.missions.m_late.lastReport;
+      assert.equal(lateLast.verdict, 'disagree');
+      assert.ok(lateLast.consultNote.includes('후보 9곳 중 조건 충족은 2곳'), 'late disagree must populate consultNote on lastReport');
+      assert.ok(lateLast.text.startsWith('⚠️ Aside 검증 이견:'), 'late disagree must prepend warning line to lastReport.text');
+    }
+
     // Clean reset after tests
     await fetch(`${BASE}/api/reset`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: 'RESET-ALL-DATA' }) });
     console.log('✅ All AI CEO Hub E2E tests (REST + Continuous Project Loop + Team Lead Chat + Official MCP SDK + Async Pickle HTTPS Inbox + Heartbeat + Cascade Delete + Web Push + Telegram) passed!');
