@@ -11,6 +11,9 @@ import { sanitizeNotifyPrefs } from '../hub/notify.js';
 import { updateOutsourceRouting } from '../hub/outsourcing-bridge.js';
 
 
+// 설정 화면에서 켜고 끌 수 있는 총괄 팀장 엔진 항목 (v3: 정기 보고 검증·서식 완료 보고·성과품 확인 카드 포함)
+export const LEAD_ENGINE_BOOL_KEYS = ['enabled', 'telegramReports', 'autoFollowUp', 'projectReportVerify', 'templateCompletionReport', 'deliverableReviewCards'];
+
 export function registerSettingsRoutes(app) {
   // Agents CRUD
   app.post('/api/agents', async (c) => {
@@ -100,6 +103,12 @@ export function registerSettingsRoutes(app) {
     }
     if (typeof body.webhookUrl === 'string') s.webhookUrl = body.webhookUrl.trim();
     if (typeof body.globalDirectives === 'string') s.globalDirectives = body.globalDirectives.slice(0, 4000);
+    if (body.leadDesk && typeof body.leadDesk === 'object' && typeof body.leadDesk.geminiAppFallback === 'boolean') {
+      s.leadDesk = { ...(s.leadDesk || {}), geminiAppFallback: body.leadDesk.geminiAppFallback };
+    }
+    if (body.itTeam && typeof body.itTeam === 'object' && typeof body.itTeam.enabled === 'boolean') {
+      s.itTeam = { ...(s.itTeam || {}), enabled: body.itTeam.enabled };
+    }
     if (body.devPolicy && typeof body.devPolicy === 'object') s.devPolicy = normalizeDevPolicy(body.devPolicy, s.devPolicy);
     if (body.outsourcing && typeof body.outsourcing === 'object') {
       const os = { ...getOutsourcingSettings(s) };
@@ -112,7 +121,8 @@ export function registerSettingsRoutes(app) {
     }
     if (body.leadEngine && typeof body.leadEngine === 'object') {
       const le = getLeadSettings(s);
-      for (const k of ['enabled', 'telegramReports', 'autoFollowUp']) {
+      // v3: 정기 보고 검증·서식 완료 보고·성과품 확인 카드 켜기/끄기도 설정 화면에서 저장
+      for (const k of LEAD_ENGINE_BOOL_KEYS) {
         if (typeof body.leadEngine[k] === 'boolean') le[k] = body.leadEngine[k];
       }
       const clampNum = (v, lo, hi, def) => (Number.isFinite(Number(v)) ? Math.min(hi, Math.max(lo, Math.round(Number(v)))) : def);
