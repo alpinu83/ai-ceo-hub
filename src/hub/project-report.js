@@ -20,6 +20,36 @@ const FACTS_REFRESH_MS = 6 * 3600 * 1000;
 
 const oneLine = (s, n = 200) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, n);
 
+// 보고 항목 길이 제한 (대표님께 보이는 글은 문장 중간에서 자르지 않음)
+export const REPORT_LIMITS = { headline: 140, item: 120, numbers: 6, list: 3, ceoDecisions: 2 };
+
+/**
+ * 한 줄로 정리하고 max 글자 이내로. 넘치면 max 앞의 마지막 문장·구절 경계(。 . · , ;)에서 자르고 '…'.
+ * 경계가 너무 앞(40% 미만)에만 있으면 마지막 띄어쓰기에서 자름. (pure)
+ */
+export function clampSentence(s, max = REPORT_LIMITS.item) {
+  const t = String(s ?? '').replace(/\s+/g, ' ').trim();
+  if (t.length <= max) return t;
+  const room = t.slice(0, Math.max(1, max - 1));
+  let cut = -1;
+  // [경계 문자열, 남길 길이(경계 문자 포함 여부)]
+  for (const [mark, keep] of [['。', 1], ['. ', 1], ['.', 1], ['! ', 1], ['? ', 1], ['; ', 0], [' · ', 0], ['·', 0], [', ', 0], [' — ', 0], [' / ', 0]]) {
+    const i = room.lastIndexOf(mark);
+    if (i < 0) continue;
+    // '3.25' 같은 숫자 안의 마침표는 경계가 아님
+    if (mark === '.' && /\d/.test(room[i - 1] || '') && /\d/.test(t[i + 1] || '')) continue;
+    const end = i + keep;
+    if (end > cut) cut = end;
+  }
+  if (cut < max * 0.4) {
+    const sp = room.lastIndexOf(' ');
+    cut = sp >= max * 0.4 ? sp : room.length;
+  }
+  return `${room.slice(0, cut).replace(/[\s,·;—/(]+$/, '')}…`;
+}
+
+const normItem = (s) => String(s || '').replace(/\s+/g, '').replace(/[.,·…]/g, '').slice(0, 60);
+
 export function normalizeReportTimes(times) {
   const list = (Array.isArray(times) ? times : String(times || '').split(','))
     .map((t) => String(t).trim())
@@ -90,17 +120,35 @@ function directivesText(db, mission) {
 }
 
 export function formatProjectReport(mission, o = {}, slotKey = '') {
-  const list = (title, arr) => (Array.isArray(arr) && arr.length ? [`**${title}**`, ...arr.slice(0, 6).map((x) => `- ${oneLine(x, 240)}`)] : []);
-  const nums = Array.isArray(o.numbers) && o.numbers.length ? ['**숫자**', ...o.numbers.slice(0, 6).map((n) => `- ${oneLine(n.label, 40)}: ${oneLine(n.value, 60)}${n.asOf ? ` (${oneLine(n.asOf, 30)})` : ''}`)] : [];
+  const L = REPORT_LIMITS;
+  const seen = new Set();
+  // 한 일·문제·다음 할 일 사이에 같은 내용이 반복되지 않게 (먼저 나온 칸에만)
+  const items = (arr, n) =>
+    (Array.isArray(arr) ? arr : [])
+      .map((x) => clampSentence(x, L.item))
+      .filter((x) => {
+        const k = normItem(x);
+        if (!k || seen.has(k)) return false;
+        seen.add(k);
+        return true;
+      })
+      .slice(0, n);
+  const list = (title, arr, n = L.list) => {
+    const xs = items(arr, n);
+    return xs.length ? [`**${title}**`, ...xs.map((x) => `- ${x}`)] : [];
+  };
+  const nums = (Array.isArray(o.numbers) ? o.numbers : [])
+    .slice(0, L.numbers)
+    .map((n) => `· ${clampSentence(n?.label, 30)} **${clampSentence(n?.value, 50)}**${n?.asOf ? ` (${clampSentence(n.asOf, 30)})` : ''}`);
   return [
     `**[${mission.title}] ${slotLabel(slotKey)} 보고**`,
-    oneLine(o.headline, 300),
+    clampSentence(o.headline, L.headline),
+    ...(nums.length ? ['', ...nums] : []),
     '',
-    ...nums,
     ...list('한 일', o.done),
     ...list('문제·위험', o.issues),
     ...list('다음 할 일', o.next),
-    ...list('대표님 결정 필요', o.ceoDecisions)
+    ...list('대표님 결정 필요', o.ceoDecisions, L.ceoDecisions)
   ]
     .join('\n')
     .replace(/\n{3,}/g, '\n\n')
@@ -121,7 +169,7 @@ function stripVerdict(summary = '') {
 
 function sendOut(db, mission, pr, text) {
   sendTelegramReport(db.settings, `${mission.title} · ${slotLabel(pr.slot)} 보고`, text, `projreport:${mission.id}:${pr.slot}`).catch(() => {});
-  sendWebPushNotification({ title: `${mission.title} · ${slotLabel(pr.slot)} 보고`, body: oneLine(pr.report?.headline || text, 140), view: 'command', tag: `projreport-${mission.id}` }).catch(() => {});
+  sendWebPushNotification({ title: `${mission.title} · ${slotLabel(pr.slot)} 보고`, body: clampSentence(pr.report?.headline || text, 140), view: 'command', tag: `projreport-${mission.id}` }).catch(() => {});
 }
 
 /** 보고 발송 (검증 결과 또는 시간 초과). 이미 보냈으면, 이견일 때만 짧은 정정 메시지 */
@@ -132,7 +180,7 @@ export function deliverProjectReport(db, mission, { consult = null, timedOut = f
   if (pr.status === 'sent') {
     if (consult && consultVerdict(consult.summary) === 'disagree' && !pr.lateObjection) {
       pr.lateObjection = true;
-      const msg = `⚠️ ${slotLabel(pr.slot)} 보고에 대한 Aside 검증 이견: ${oneLine(stripVerdict(consult.summary), 240)}`;
+      const msg = `⚠️ ${slotLabel(pr.slot)} 보고에 대한 Aside 검증 이견: ${clampSentence(stripVerdict(consult.summary), 200)}`;
       leadSay(db, mission, '보고 검증 결과', msg);
       sendTelegramReport(db.settings, `${mission.title} 보고 검증 이견`, msg, `projreport-late:${mission.id}:${pr.slot}`).catch(() => {});
     }
@@ -142,7 +190,7 @@ export function deliverProjectReport(db, mission, { consult = null, timedOut = f
   if (consult) {
     const v = consultVerdict(consult.summary);
     pr.verdict = v;
-    top = v === 'disagree' ? `⚠️ Aside 검증 이견: ${oneLine(stripVerdict(consult.summary), 240)}` : '✅ Aside 검증: 사실 확인됨';
+    top = v === 'disagree' ? `⚠️ Aside 검증 이견: ${clampSentence(stripVerdict(consult.summary), 200)}` : '✅ Aside 검증: 사실 확인됨';
   } else if (timedOut) {
     pr.verdict = 'pending';
     top = '⏳ 검증 대기 중 (Aside 검증이 30분 안에 오지 않아 먼저 보냅니다)';
