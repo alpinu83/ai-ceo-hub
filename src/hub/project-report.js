@@ -184,8 +184,10 @@ export function deliverProjectReport(db, mission, { consult = null, timedOut = f
       if (st.lastReport && st.lastReport.slot === pr.slot) {
         st.lastReport.verdict = 'disagree';
         st.lastReport.consultNote = note;
-        if (!/^⚠️/.test(String(st.lastReport.text || ''))) {
-          st.lastReport.text = `⚠️ Aside 검증 이견: ${note}\n\n${st.lastReport.text || ''}`.slice(0, 6000);
+        const prevText = String(st.lastReport.text || '');
+        if (!/^⚠️/.test(prevText)) {
+          // 선발송 때 붙은 "⏳ 검증 대기 중" 줄은 이견 줄로 바꿔 대기·이견이 함께 보이지 않게 함
+          st.lastReport.text = `⚠️ Aside 검증 이견: ${note}\n\n${prevText.replace(/^⏳[^\n]*\n+/, '')}`.slice(0, 6000);
         }
       }
       const msg = `⚠️ ${slotLabel(pr.slot)} 보고에 대한 Aside 검증 이견: ${note}`;
