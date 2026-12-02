@@ -398,7 +398,9 @@ export function currentMilestone(plan) {
  * "2/2건" 같은 분수는 날짜로 보지 않음 (뒤에 까지·이후·부터·일 등이 붙은 경우만).
  */
 export function milestoneDueAt(ms, now = new Date()) {
-  const text = `${ms?.doneWhen || ''} ${ms?.title || ''}`;
+  // 괄호 속 제안·예시 날짜(예: "(제안: 구독자 14명→12/15까지 40명)")는 이 마일스톤의 완료 기준 날짜가 아님.
+  // 12/2 사고: 목표 확정·주제 선택 관문이 제안 목표의 기한(12/15)을 완료 기준으로 읽어 12/16까지 기한 대기로 멈춤.
+  const text = `${ms?.doneWhen || ''} ${ms?.title || ''}`.replace(/\([^()]*\)/g, (s) => (/제안|예시|예:|참고|목표안/.test(s) ? ' ' : s));
   const kst = new Date(now.getTime() + 9 * 3600e3);
   const curY = kst.getUTCFullYear();
   const curM = kst.getUTCMonth() + 1;

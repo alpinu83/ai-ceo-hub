@@ -2393,7 +2393,6 @@ function shortsPanelHtml(mission) {
   const inFlight =
     (state.tasks || []).some((t) => t.missionId === mission.id && t.shorts && ['queued', 'running', 'awaiting_bridge', 'review_pending', 'awaiting_approval', 'outsourced'].includes(t.status)) ||
     jobs.some((j) => ['queued', 'rendering'].includes(j.status));
-  const stage1Done = Boolean((mission.plan?.milestones || [])[0]?.status === 'done');
   const views = (v) => (v ? (v >= 10000 ? `${(v / 10000).toFixed(1)}만회` : `${v}회`) : '');
   const candRows = cands
     .map((c) => `<li style="margin:6px 0;display:flex;gap:8px;align-items:flex-start;"><button type="button" class="btn btn-primary btn-sm" data-shorts-pick="${esc(c.id)}">선택</button><div><strong>${esc(c.title)}</strong><div class="routine-sub">${esc(c.source || '')}${c.url ? ` · <a href="${esc(c.url)}" target="_blank" rel="noreferrer">기사 원문</a>` : ''}${c.publishedAt ? ` · ${esc(formatTime(c.publishedAt))}` : ''}${c.coverage ? ` · 보도 ${c.coverage}곳` : ''}${c.trends?.volume ? ` · 검색 관심 ${views(c.trends.volume).replace('회', '')}+` : ''}${c.signal?.youtubeViews ? ` · 화제 👁 ${views(c.signal.youtubeViews)}(관련 유튜브, 영상은 안 씀)` : ''}</div></div></li>`)
@@ -2417,7 +2416,7 @@ function shortsPanelHtml(mission) {
     })
     .join('');
   const candSection = candRows
-    ? inFlight || stage1Done
+    ? inFlight
       ? `<details style="margin-top:8px;"><summary style="cursor:pointer;font-size:13px;"><strong>남은 후보 기사 (${cands.length}건)</strong> <span class="routine-sub">· 대본/제작 진행 중이라 접어두었습니다</span> <button type="button" class="btn-inline-edit" data-shorts-dismiss="1">후보 닫기</button></summary><ul style="list-style:none;padding:0;margin:6px 0 0;">${candRows}</ul></details>`
       : `<div style="margin-top:8px;"><div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;"><strong>후보 기사</strong> <span class="routine-sub">(최근 1~2일 국내 정치 · 보도량·검색 관심·화제도 순)</span> <button type="button" class="btn-inline-edit" data-shorts-dismiss="1">후보 닫기 (그만 고르기)</button></div><ul style="list-style:none;padding:0;margin:4px 0 0;">${candRows}</ul></div>`
     : '<div class="routine-sub" style="margin-top:6px;">현재 대기 중인 뉴스 후보가 없습니다. (다음 정기 수집: 매일 오전 7시·오후 6시)</div>';

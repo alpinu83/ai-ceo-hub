@@ -2297,6 +2297,8 @@ async function runTests() {
       assert.equal(milestoneDueAt({ doneWhen: '12/14까지의 일별 DAU 및 광고 수익 데이터 시트 완성' }, now).toISOString(), '2026-12-15T01:00:00.000Z', 'deadline = next day 10:00 KST');
       assert.equal(milestoneDueAt({ doneWhen: '실제 URL에서 확인 완료(2/2건)' }, now), null, 'a fraction is not a date');
       assert.equal(milestoneDueAt({ doneWhen: '1/5까지 정리' }, now).toISOString(), '2027-01-06T01:00:00.000Z', 'January in December = next year');
+      assert.equal(milestoneDueAt({ title: '숫자 목표 확정 및 12/01 신규 쇼츠 주제 선정', doneWhen: '구국열사 숫자 목표(제안: 구독자 14명→12/15까지 40명) 확정 및 신규 제작 주제 1~2건 대표님 선택 완료' }, now), null, 'a proposed goal date in parentheses is not the milestone deadline');
+      assert.equal(milestoneDueAt({ doneWhen: '7일 측정(12/14까지 데이터)' }, now).toISOString(), '2026-12-15T01:00:00.000Z', 'a plain date in parentheses still counts');
     }
 
     // 32. 대역폭: 3일 지난 끝난 항목은 화면용 상태에서 본문을 줄이고(_slim), 진행 중·최근 항목은 그대로
