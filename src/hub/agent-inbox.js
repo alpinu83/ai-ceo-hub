@@ -176,7 +176,10 @@ export async function handleAgentInboxReply(c) {
     task.executionModeUsed = 'external_agent_https';
     task.updatedAt = now;
     if (estimatedCostKRW > 0) task.estimatedCostKRW = estimatedCostKRW;
-    if (requestApproval) task.requiresApproval = true;
+    if (requestApproval) {
+      task.requiresApproval = true;
+      task.ceoApprovalRequested = true; // 봇이 명시적으로 대표님 결재를 요청(예약·결제 등 실제 앱 실행 확인)
+    }
     if (body.approvalTitle) task.pendingApprovalTitle = String(body.approvalTitle).trim();
     if (message) task.pendingApprovalReason = message.slice(0, 320);
     if (hasBotReport) {

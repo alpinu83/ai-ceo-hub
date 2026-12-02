@@ -71,8 +71,28 @@ export function scheduleLeadAdvanceCheck(missionId, delayMs = 30 * 1000) {
   );
 }
 
+// 관문 결재 메모 해석: 뒤에 부정어가 붙은 "완료/제외"는 무시
+const GATE_NEG_AFTER_RE = /^\s*(?:처리\s*)?(?:로\s*)?(?:하지\s*(?:말|마|않)|안\s*(?:해|함|하)|말고|금지|불가|아니|ㄴㄴ|X\b)/;
+export function parseGateMemo(memo = '') {
+  const m = String(memo || '');
+  const hit = (re) => {
+    for (const x of m.matchAll(re)) {
+      const after = m.slice(x.index + x[0].length, x.index + x[0].length + 16);
+      const before = m.slice(Math.max(0, x.index - 3), x.index);
+      if (GATE_NEG_AFTER_RE.test(after) || /(안|못)\s*$/.test(before)) continue;
+      return true;
+    }
+    return false;
+  };
+  const wantsDrop = hit(/범위\s*제외|제외(?=해|하고|시켜|로|\s*처리)|빼(?=줘|고|자|라|\s*줘)/g);
+  const wantsDone = !wantsDrop && hit(/완료|종료|끝내/g);
+  return { wantsDone, wantsDrop };
+}
+
 function attachReviewDeliverablesToApproval(db, mission, reviewTasks = [], checklistItems = [], reportKey = '') {
   if (!reviewTasks.length) return { approval: null, created: false };
+  // v3: 성과품 확인 결재 카드는 기본으로 만들지 않음 (결재는 4종만, 성과품은 정기 보고로)
+  if (!getLeadSettings(db.settings).deliverableReviewCards) return { approval: null, created: false };
   const reviewIds = reviewTasks.map((t) => t.id);
 
   // 1) 이미 이 업무에 대기 중인 결재가 있으면 그 결재에 성과품·시안·체크리스트를 바로 첨부
@@ -449,8 +469,8 @@ export async function handleStageGateDecision(apr, decision, note = '') {
   const memo = String(note || '').trim();
   if (decision === 'approved') {
     const outcome = apr.gateOutcome || (/못 미쳤습니다/.test(String(apr.summary || '')) ? 'stuck' : 'pass');
-    const wantsDone = /완료|종료|끝내/.test(memo) && !/범위\s*제외/.test(memo);
-    const wantsDrop = /범위\s*제외|빼|제외/.test(memo);
+    // v3: 부정어("완료하지 말고", "제외하지 말고")를 완료·제외로 읽지 않음
+    const { wantsDone, wantsDrop } = parseGateMemo(memo);
     const notDue = milestoneNotDueYet(ms);
     if ((outcome === 'cancel' && !wantsDone) || (outcome === 'stuck' && wantsDrop)) {
       ms.status = 'cancelled';

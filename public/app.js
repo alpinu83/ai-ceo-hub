@@ -3266,6 +3266,7 @@ function renderLeadEngineSettings() {
   renderSkillsSettings();
   setVal('set-lead-maxrounds', le.maxAutoRounds ?? 2);
   setVal('set-lead-interval', le.followUpMinutes ?? 30);
+  setVal('set-report-times', (Array.isArray(state.settings?.reportTimes) ? state.settings.reportTimes : ['08:30', '19:30']).join(', '));
 
   const list = document.getElementById('memory-list');
   if (!list) return;
@@ -5404,7 +5405,8 @@ function bindEvents() {
               autoFollowUp: document.getElementById('set-lead-autofollow').checked,
                     maxAutoRounds: Number(document.getElementById('set-lead-maxrounds').value),
               followUpMinutes: Number(document.getElementById('set-lead-interval').value)
-            }
+            },
+            ...(document.getElementById('set-report-times') ? { reportTimes: document.getElementById('set-report-times').value } : {})
           }
         : {}),
       telegram: {

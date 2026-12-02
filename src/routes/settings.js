@@ -92,6 +92,12 @@ export function registerSettingsRoutes(app) {
     }
     if (typeof body.monthlyBudgetKRW === 'number') s.monthlyBudgetKRW = Math.max(0, body.monthlyBudgetKRW);
     if (typeof body.approvalThresholdKRW === 'number') s.approvalThresholdKRW = Math.max(0, body.approvalThresholdKRW);
+    if (body.reportTimes !== undefined) {
+      // 프로젝트 정기 보고 시각: "08:30, 19:30" 또는 ['08:30','19:30'] → HH:MM 목록 (최대 4개)
+      const raw = Array.isArray(body.reportTimes) ? body.reportTimes : String(body.reportTimes || '').split(/[,\s]+/);
+      const times = [...new Set(raw.map((x) => String(x).trim()).filter((x) => /^([01]?\d|2[0-3]):[0-5]\d$/.test(x)).map((x) => x.padStart(5, '0')))].sort().slice(0, 4);
+      if (times.length) s.reportTimes = times;
+    }
     if (typeof body.webhookUrl === 'string') s.webhookUrl = body.webhookUrl.trim();
     if (typeof body.globalDirectives === 'string') s.globalDirectives = body.globalDirectives.slice(0, 4000);
     if (body.devPolicy && typeof body.devPolicy === 'object') s.devPolicy = normalizeDevPolicy(body.devPolicy, s.devPolicy);

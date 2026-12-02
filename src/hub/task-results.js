@@ -3,8 +3,8 @@ import { OUTSOURCE_KIND_LABELS, OUTSOURCE_WORKER_LABELS, createOutsourcingReques
 import { appendLog, appendMessage } from '../store.js';
 import { buildDispatchPrompt, createApprovalForTask, leadReviewDeliverable } from '../orchestrator.js';
 import { pickBotOrDevMember, buildMissionSharedContext, classifyBlocker, deriveAcceptance, detectHandoffAgentId, detectNonResult, findOutputViolations, getLeadSettings, isNaverBlogPublishTask, pickAlternateMember, rebalanceAssignments, triageGuidance, addLeadNote, addReviewLesson } from '../lead-engine.js';
-import { saysNothingToDo } from '../grounding.js';
 import { sendTelegramReport } from '../telegram.js';
+import { isPublishTask, shouldRaiseCeoApproval } from './approval-policy.js';
 import { getMissionRepoCfg, isCodeTask, maybeScheduleCodeBundle } from './code-pipeline.js';
 import { leadSay } from './missions.js';
 import { notifyAllApprovalChannels, notifyTaskCompleted } from './notify.js';
@@ -196,6 +196,48 @@ export function escalateTask(db, task, agent, mission, reason, { botReply = '' }
   return { handled: true };
 }
 
+/** 게시 업무 → Meta Muse 직행. 이미 Muse가 맡았던 일이면 협업 큐 대신 'Muse 확인 필요'로 보류 */
+export function routePublishTaskToMuse(db, task, mission, reason = '') {
+  const muse = (db.agents || []).find((a) => a.id === 'agent_muse' && a.active && !a.retired);
+  if (!muse) return null;
+  const nowIso = new Date().toISOString();
+  if (task.assigneeId === 'agent_muse') {
+    task.status = 'blocked';
+    task.blockedReason = `Meta Muse 게시가 진행되지 않음 — Muse 앱 로그인·연결 확인 필요: ${String(reason).slice(0, 160)}`;
+    task.updatedAt = nowIso;
+    appendLog(db, '총괄 팀장', `"${task.title}" Muse 게시 미완료 → 협업 큐로 넘기지 않고 Muse 확인 대기`, 'warning');
+    return { id: '', routedToMuse: false, blocked: true };
+  }
+  task.assigneeId = muse.id;
+  task.status = 'awaiting_bridge';
+  task.updatedAt = nowIso;
+  delete task.outsourceId;
+  addLeadNote(task, 'escalate', `게시 업무는 Meta Muse 전담으로 바로 배정 (${String(reason).slice(0, 200)})`);
+  task.dispatchPrompt = buildDispatchPrompt(muse, task, mission, db);
+  appendLog(db, '총괄 팀장', `"${task.title}" 게시 업무 → Meta Muse에게 바로 배정 (협업 큐 거치지 않음)`, 'info');
+  return { id: '', routedToMuse: true };
+}
+
+export const REVIEW_RETRY_MAX = 6;
+/** 팀장 검수가 실패·불가할 때: 완료로 넘기지 않고 검수 대기로 두고 점점 늦게 다시 시도 (5→10→20→40→60분), 계속 실패하면 보류 */
+export function holdForReviewRetry(db, task, mission, reason = '') {
+  const n = Number(task.review?.retryCount || 0) + 1;
+  const nowIso = new Date().toISOString();
+  if (n > REVIEW_RETRY_MAX) {
+    task.status = 'blocked';
+    task.blockedReason = `팀장 검수를 ${REVIEW_RETRY_MAX}번 시도했지만 AI 엔진이 응답하지 않아 보류 (검수 없이 완료하지 않음)`;
+    task.review = { ...(task.review || {}), verdict: 'pending', retry: true, retryCount: n, reason: String(reason).slice(0, 200), at: nowIso };
+    task.updatedAt = nowIso;
+    if (db) appendLog(db, '총괄 팀장', `"${task.title}" 검수 AI 연속 실패 → 보류 (완료 처리 안 함)`, 'warning');
+    return { handled: true, blocked: true };
+  }
+  const waitMin = Math.min(60, 5 * 2 ** (n - 1));
+  task.status = 'review_pending';
+  task.review = { verdict: 'pending', jobId: '', retry: true, retryCount: n, retryAfter: new Date(Date.now() + waitMin * 60000).toISOString(), reason: String(reason).slice(0, 200), at: nowIso };
+  task.updatedAt = nowIso;
+  return { handled: true, pending: true, retry: true };
+}
+
 /**
  * 결과 처리 단일 경로. res: { output, executionModeUsed, quality }
  * opts.skipReview: 협업 결과(상위 AI)처럼 검수가 필요 없는 경우 / opts.message=false: 회의실 보고 생략
@@ -220,7 +262,9 @@ export async function processTaskResult(db, task, agent, mission, res, { skipRev
 
   // 2) 팀장 검수 (완료 기준 + 양질의 보고서 재가공)
   if (!skipReview && mission && leadReviewOn(db.settings)) {
-    const rv = await leadReviewDeliverable({ task, output: task.output, mission, agents: db.agents, settings: db.settings }).catch(() => ({ verdict: 'accept', skipped: true }));
+    const rv = await leadReviewDeliverable({ task, output: task.output, mission, agents: db.agents, settings: db.settings }).catch((err) => ({ verdict: 'retry', skipped: true, reason: String(err?.message || err).slice(0, 200) }));
+    // v3: 검수 실패·엔진 없음은 통과가 아니라 보류 (검수 안 된 결과를 완료·결재로 올리지 않음)
+    if (rv.verdict === 'retry') return holdForReviewRetry(db, task, mission, rv.reason);
     if (rv.verdict === 'pending') {
       // 팀장 업무함에 검수를 올림 → 팀장이 답하면 lead-desk-bridge가 이어서 처리
       task.status = 'review_pending';
@@ -320,13 +364,14 @@ export async function processTaskResult(db, task, agent, mission, res, { skipRev
     }
   }
 
-  // 3) 결재 판단
-  if (task.requiresApproval && saysNothingToDo(task.output)) {
-    task.requiresApproval = false;
-    task.output = `> 팀장 판단: 실행할 변경이 없어 결재 없이 종료합니다.\n\n${task.output}`;
-  }
+  // 3) 결재 판단 — v3 결재 정책(돈·대외 게시/발송·방향 변경·코드 병합 4종만). 결과 문구로 결재를 건너뛰던 규칙은 제거(결재 우회 방지)
   const overThreshold = (Number(task.estimatedCostKRW) || 0) > 0 && (Number(task.estimatedCostKRW) || 0) >= (db.settings.approvalThresholdKRW || 30000);
-  if (task.requiresApproval || overThreshold) {
+  const ceoPolicy = shouldRaiseCeoApproval({ task, mission });
+  if ((task.requiresApproval || overThreshold) && !ceoPolicy.raise) {
+    task.requiresApproval = false;
+    task.approvalSkippedReason = ceoPolicy.reason === 'publish_preapproved' ? '프로젝트에서 게시가 이미 승인됨' : '결재 4종(돈·대외 게시/발송·방향 변경·코드 병합)에 해당하지 않아 정기 보고로 대체';
+  }
+  if ((task.requiresApproval || overThreshold) && ceoPolicy.raise) {
     task.status = 'awaiting_approval';
     let approvalId = null;
     const existing = db.approvals.find((a) => a.taskId === task.id && a.status === 'pending');
@@ -436,23 +481,11 @@ export function leadTriageResult(db, task, agent, mission, output, osFlag = '', 
   const nowIso = new Date().toISOString();
 
   // 지시 상충·중단 확인 보고: "가정 세워 끝까지" 자동 반려 금지 → 재지시 없이 팀장·대표님 확인 대기(보류)로 올림
+  // v3: "지시 상충·중단" 언급은 문구 감지만으로 작업을 멈추거나 대표님을 부르지 않음 → 팀장 메모로 남기고 정상 검수로 판단
   if (blocker === 'conflict') {
-    recordLeadReplyToBot(db, task, agent, mission, {
-      verdict: 'blocked',
-      botReply: triageGuidance('conflict'),
-      feedback: nr.reason,
-      postToRoom: false
-    });
-    task.status = 'blocked';
-    task.blockedReason = String(nr.reason).slice(0, 200);
-    task.output = String(output || '');
-    task.updatedAt = nowIso;
-    const latestCeo = task.ceoFeedback ? ` 최신 대표님 지시: "${String(task.ceoFeedback).slice(0, 160)}".` : '';
-    const ask = `"${task.title}" 담당 ${agent?.name || '팀원'}이(가) 지시 상충·중단 여부 확인을 요청해 보류했습니다(가정으로 진행시키지 않음): ${String(nr.reason).slice(0, 160)}.${latestCeo} "피드백 주고 다시 맡김"(확정 지시 입력) 또는 "작업 접음" 중 하나로 정해 주세요.`;
-    leadSay(db, mission, '대표님 확인 필요', ask);
-    sendTelegramReport(db.settings, `대표님 확인 필요 · ${mission.title}`, ask, `conflict:${task.id}`).catch(() => {});
-    appendLog(db, '총괄 팀장', `"${task.title}" 지시 상충·중단 확인 요청 → 재지시 없이 대표님 확인 대기`, 'info');
-    return { handled: true, blocked: true, conflict: true };
+    addLeadNote(task, 'conflict', `팀원이 지시 상충·중단 여부를 언급함(팀장 검수에서 최신 대표님 지시 기준으로 판단): ${String(nr.reason).slice(0, 300)}`);
+    appendLog(db, '총괄 팀장', `"${task.title}" 결과에 지시 상충 언급 → 팀장 검수로 판단 (작업 보류·대표님 호출 없음)`, 'info');
+    return { handled: false, conflictNoted: true };
   }
 
   if (blocker === 'login' && osOn) {
@@ -534,6 +567,11 @@ export function leadTriageResult(db, task, agent, mission, output, osFlag = '', 
 
 export function outsourceTask(db, task, { kind = 'task', worker = 'any', reason = '', createdBy = 'system' } = {}) {
   const mission = db.missions.find((m) => m.id === task.missionId);
+  // v3: 게시(발행) 업무는 협업 큐(개발팀)로 보내지 않고 게시 담당 Meta Muse에게 바로 (대표님이 중계하지 않게)
+  if (kind !== 'code' && isPublishTask(task)) {
+    const routed = routePublishTaskToMuse(db, task, mission, reason);
+    if (routed) return routed;
+  }
   const repoCfg = mission ? getMissionRepoCfg(db.settings, mission) : null;
   const { request, created } = createOutsourcingRequest(db, {
     kind,

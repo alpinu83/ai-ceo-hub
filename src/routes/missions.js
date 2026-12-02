@@ -207,18 +207,7 @@ export function registerMissionsRoutes(app) {
         appendLog(db, item.agent.name, `"${item.task.title}" 실행 오류: ${item.error}`, 'warning');
         continue;
       }
-      if (EXTERNAL_PROVIDERS.has(item.agent.provider)) {
-        // 봇 팀원 실행 전 사전 승인 (예약·결제 등)
-        item.task.output = item.res.output;
-        item.task.executionModeUsed = item.res.executionModeUsed;
-        item.task.status = 'awaiting_approval';
-        if (!db.approvals.find((a) => a.taskId === item.task.id && a.status === 'pending')) {
-          const apr = createApprovalForTask(item.task, item.agent, mission);
-          db.approvals.unshift(apr);
-          notifyAllApprovalChannels(db.settings, apr, '총괄 팀장');
-        }
-        continue;
-      }
+      // v3: 봇 팀원 결과도 팀장 검수·결재 정책(4종만)을 거침 (검수 없이 바로 결재로 올리지 않음)
       const out = await processTaskResult(db, item.task, item.agent, mission, item.res);
       if (out.requeued) runAllRequeued = true;
     }
@@ -665,7 +654,8 @@ export function registerMissionsRoutes(app) {
       appendLog(db, `${agent.name} (브릿지)`, `"${task.title}" 결과를 등록하고 CEO 결재를 요청했습니다.`, 'approval');
     } else {
       // 대표님이 붙여넣은 외부 앱 결과도 같은 처리 경로 (지침 위반 검사·결과물 등록)
-      await processTaskResult(db, task, agent, mission, { output: reportText, executionModeUsed: 'bridge_manual' }, { skipReview: true });
+      // v3: 붙여넣은 봇 결과도 팀장 검수 경유 (쇼츠 대본은 자체 점검·결재 흐름이 있어 검수 생략)
+      await processTaskResult(db, task, agent, mission, { output: reportText, executionModeUsed: 'bridge_manual' }, { skipReview: Boolean(task.shorts) });
       appendLog(db, `${agent.name} (브릿지)`, `"${task.title}" 결과를 브릿지로 보고했습니다.`, 'info');
     }
 

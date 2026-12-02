@@ -239,6 +239,7 @@ export function createCeoMcpServer() {
 
       if (shouldPause) {
         task.requiresApproval = true;
+        if (requires_ceo_approval) task.ceoApprovalRequested = true; // 봇이 명시적으로 대표님 결재 요청
         if (approval_reason) task.pendingApprovalReason = String(approval_reason).trim().slice(0, 320);
       }
 
