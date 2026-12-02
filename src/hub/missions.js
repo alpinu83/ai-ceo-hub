@@ -9,7 +9,7 @@ import { buildDispatchPrompt, decomposeDirective, executeAgentTask, synthesizeMi
 import { describeGoogleDataStatus } from '../google-data.js';
 import { cancelStaleConsults } from './outsourcing-bridge.js';
 import { getMissionRepoCfg, runCodeBundle } from './code-pipeline.js';
-import { isOpsMission, leadReportAfterRun, opsCycle, scheduleLeadAdvanceCheck } from './lead-ops.js';
+import { isOpsMission, leadReportAfterRun, requestOpsCycle, scheduleLeadAdvanceCheck } from './lead-ops.js';
 import { notifyTelegramAnomaly } from './notify.js';
 import { outsourceTask, processTaskResult } from './task-results.js';
 
@@ -129,6 +129,9 @@ export async function createMissionInDb({
       status: ag.connectionMode === 'bridge' ? 'awaiting_bridge' : 'queued',
       requiresApproval: Boolean(t.requiresApproval),
       estimatedCostKRW: Number(t.estimatedCostKRW) || 0,
+      ...(t.category ? { category: t.category } : {}),
+      ...(t.needsCeo ? { needsCeo: t.needsCeo } : {}),
+      ...(typeof t.publish === 'boolean' ? { publish: t.publish } : {}),
       dispatchPrompt: '',
       output: '',
       executionModeUsed: '',
@@ -371,7 +374,7 @@ export async function autoStartLiveMissionTasks(missionId, { priorRunTaskIds = [
     const mNow = loadDb().missions.find((x) => x.id === missionId);
     if (isOpsMission(mNow)) {
       // 운영 사이클: 작업이 끝나면 팀장이 마일스톤을 판정하고 다음 작업을 바로 배정 (결재 대기 없음)
-      setTimeout(() => opsCycle(missionId).catch((err) => console.warn('ops cycle failed:', err.message)), 20 * 1000);
+      requestOpsCycle(missionId, '작업 실행 후');
     } else {
       // 단건 업무: 끝나면 팀장이 스스로 검토해 후속 작업을 배정하거나 마무리
       scheduleLeadAdvanceCheck(missionId);

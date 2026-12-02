@@ -119,6 +119,9 @@ export async function handleAgentInboxReply(c) {
     }
     if (task.assigneeId !== agent.id) {
       saveDb(db);
+      if ((task.supersededAssignees || []).includes(agent.id)) {
+        return c.json({ error: `이 업무(${requestedTaskId})는 다른 팀원에게 넘어가 결과를 받지 않습니다. 다음 업무를 확인해 주세요.`, superseded: true }, 409);
+      }
       return c.json({ error: `해당 업무(${requestedTaskId})는 ${agent.name}에게 배정된 업무가 아닙니다.` }, 403);
     }
     if (requestedMissionId && task.missionId && requestedMissionId !== task.missionId) {
@@ -204,7 +207,7 @@ export async function handleAgentInboxReply(c) {
       agent,
       missionX,
       { output: deliverable, executionModeUsed: 'external_agent_https' },
-      { message: false, hasLimitations: hasBotReport }
+      { message: false, hasLimitations: hasBotReport, submittedBy: agent.id }
     );
     approvalId = outX?.approvalId || db.approvals.find((a) => a.taskId === task.id && a.status === 'pending')?.id || null;
     if (outX?.needsRevision || (task.status === 'awaiting_bridge' && task.review?.verdict === 'revise')) {

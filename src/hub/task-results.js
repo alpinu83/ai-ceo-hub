@@ -120,6 +120,20 @@ function recordLeadReplyToBot(db, task, agent, mission, { verdict = '', accepted
 }
 
 /** 상위 처리: 팀장 명시 이관 대상·네이버 블로그(Muse) → 다른(더 맞는) 팀원 → 협업 → 대표님 확인 순 */
+/** v3 2단계: 담당을 바꿀 때 이전 담당을 기록 → 이전 담당이 늦게 보낸 결과는 받지 않음 (같은 일이 두 번 처리되는 것 방지) */
+export function supersedeAssignment(task, oldAgentId, reason = '') {
+  if (!task || !oldAgentId || oldAgentId === task.assigneeId) return false;
+  task.supersededAssignees = [...new Set([...(task.supersededAssignees || []), oldAgentId])].slice(-6);
+  task.supersededAt = new Date().toISOString();
+  if (reason) task.supersedeReason = String(reason).slice(0, 200);
+  return true;
+}
+
+/** 지금 담당이 아닌(넘겨진) 팀원이 보낸 결과인지 */
+export function isSupersededSubmission(task, submittedBy) {
+  return Boolean(task && submittedBy && submittedBy !== task.assigneeId);
+}
+
 export function escalateTask(db, task, agent, mission, reason, { botReply = '' } = {}) {
   task.triage = task.triage || { retries: 0, tried: [] };
   if (agent?.id && !task.triage.tried.includes(agent.id)) task.triage.tried.push(agent.id);
@@ -154,7 +168,7 @@ export function escalateTask(db, task, agent, mission, reason, { botReply = '' }
       postToRoom: false
     });
     task.triage.escalated = true;
-    task.assigneeId = next.id;
+    supersedeAssignment(Object.assign(task, { assigneeId: next.id }), agent?.id, '팀장 검수 → 담당 변경');
     task.status = next.connectionMode === 'bridge' || next.connectionMode === 'mcp' || ['manus', 'muse', 'pickle', 'instinct', 'vooy'].includes(next.provider) ? 'awaiting_bridge' : 'queued';
     task.description = `${task.description || ''}\n\n[팀장 검수 → 담당 변경] ${String(reason).slice(0, 600)}`.slice(0, 6000);
     addLeadNote(task, 'escalate', `담당 변경(${agent?.name || '이전 담당'} → ${next.name}): ${String(reason).slice(0, 600)}`);
@@ -242,8 +256,18 @@ export function holdForReviewRetry(db, task, mission, reason = '') {
  * 결과 처리 단일 경로. res: { output, executionModeUsed, quality }
  * opts.skipReview: 협업 결과(상위 AI)처럼 검수가 필요 없는 경우 / opts.message=false: 회의실 보고 생략
  */
-export async function processTaskResult(db, task, agent, mission, res, { skipReview = false, message = true, source = 'auto', hasLimitations = false } = {}) {
+export async function processTaskResult(db, task, agent, mission, res, { skipReview = false, message = true, source = 'auto', hasLimitations = false, submittedBy = '' } = {}) {
   const nowIso = new Date().toISOString();
+  // 다른 팀원에게 넘어간 업무에 이전 담당이 늦게 보낸 결과는 버림 (로그만)
+  if (isSupersededSubmission(task, submittedBy)) {
+    appendLog(db, '총괄 팀장', `"${task.title}" 늦게 도착한 결과 무시: 이미 다른 팀원에게 넘긴 업무 (보낸 쪽 ${submittedBy})`.slice(0, 300), 'info');
+    return { handled: true, dropped: true };
+  }
+  // 의견 패널 답변: 검수·결재 없이 바로 저장 (팀장이 마감 후 관점별로 취합)
+  if (task.category === 'opinion') {
+    skipReview = true;
+    task.requiresApproval = false;
+  }
   task.output = String(res?.output || '');
   if (res?.executionModeUsed) task.executionModeUsed = res.executionModeUsed;
   if (res?.quality) task.quality = res.quality;
@@ -257,7 +281,7 @@ export async function processTaskResult(db, task, agent, mission, res, { skipRev
 
   // 1) 지침 위반·비결과물
   const osFlag = extractOutsourceFlag(task.output);
-  const triage = mission ? leadTriageResult(db, task, agent, mission, task.output, osFlag, { hasLimitations: reportedLimitations }) : { handled: false };
+  const triage = mission && task.category !== 'opinion' ? leadTriageResult(db, task, agent, mission, task.output, osFlag, { hasLimitations: reportedLimitations }) : { handled: false };
   if (triage.handled) return triage;
 
   // 2) 팀장 검수 (완료 기준 + 양질의 보고서 재가공)
@@ -508,7 +532,7 @@ export function leadTriageResult(db, task, agent, mission, output, osFlag = '', 
     const alt = blocker === 'capability' ? pickAlternateMember(db, task, task.triage.tried) : null;
     const next = alt || agent;
     task.triage.retries += 1;
-    task.assigneeId = next.id;
+    supersedeAssignment(Object.assign(task, { assigneeId: next.id }), agent?.id, '역량 한계로 이관');
     const triageMsg = `이전 결과("${String(nr.reason).slice(0, 120)}")는 실제 결과물이 아니라 완료로 인정하지 않았습니다. ${triageGuidance(blocker, { repoLinked })}`;
     recordLeadReplyToBot(db, task, agent, mission, {
       verdict: next.id === agent.id ? 'revise' : 'escalate',

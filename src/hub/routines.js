@@ -14,8 +14,9 @@ import { autoStartLiveMissionTasks, isCeoStopNote, leadSay, updateMissionStatus 
 import { flushTelegramQueue, notifyTelegramAnomaly } from './notify.js';
 import { DEV_TEAM, dispatchDevTeamTask } from './dev-policy.js';
 import { getMissionRepoCfg, isCodeTask } from './code-pipeline.js';
-import { isOpsMission, opsCycle, runLeadFollowUp } from './lead-ops.js';
-import { outsourceTask } from './task-results.js';
+import { isOpsMission, opsCycle, requestOpsCycle, runLeadFollowUp, runPendingOpsCycles } from './lead-ops.js';
+import { runOpinionPanels } from './opinion-panel.js';
+import { outsourceTask, supersedeAssignment } from './task-results.js';
 import { outsourcingWatch } from './outsourcing-bridge.js';
 import { runSystemAudit } from './system-audit.js';
 import { shortsLeadTick } from './shorts-lead.js';
@@ -301,6 +302,7 @@ export async function runWatchdog() {
     db.agents.find((a) => a.active && INTERNAL_AI_PROVIDERS.has(a.provider) && a.tier !== 'lead' && a.provider !== 'exaone');
   for (const t of db.tasks) {
     if (t.status !== 'awaiting_bridge') continue;
+    if (t.category === 'opinion') continue; // 의견 패널 답은 마감까지 기다릴 뿐 다른 AI로 대신하지 않음
     const ag = agentMap[t.assigneeId];
     if (!ag || !EXTERNAL_BOTS.has(ag.provider) || ageMin(t.updatedAt) < 90) continue;
     const mission = db.missions.find((m) => m.id === t.missionId);
@@ -315,7 +317,7 @@ export async function runWatchdog() {
     }
     if (/전화|예약\s*확정|결제|송금|대외\s*발송|방문/.test(text) || !fallbackAgent || !mission) continue;
     t.description = `${t.description || ''}\n[자동 재배정] ${ag.name} 앱이 90분 동안 가져가지 않아 내부 AI가 대신 처리합니다. 외부 앱에서만 할 수 있는 일은 대표님 실행 가이드로 정리하세요.`;
-    t.assigneeId = fallbackAgent.id;
+    supersedeAssignment(Object.assign(t, { assigneeId: fallbackAgent.id }), ag?.id, '봇 무응답 90분');
     t.status = 'queued';
     t.updatedAt = nowIso;
     t.dispatchPrompt = buildDispatchPrompt(fallbackAgent, t, mission, db);
@@ -406,7 +408,7 @@ export async function runWatchdog() {
   if (actions.length) flushCloudBackup(db).catch(() => {});
   for (const missionId of relaunch) autoStartLiveMissionTasks(missionId).catch(() => {});
   if (!allAiCooling) {
-  for (const m of duePlan) opsCycle(m.id).catch((err) => console.warn('plan retry failed:', err.message));
+  for (const m of duePlan) requestOpsCycle(m.id, '계획 재시도');
   }
   try {
     await outsourcingWatch();
@@ -459,6 +461,9 @@ export async function opsTick() {
     if (leadCfg.enabled && Date.now() - lastLeadFollowUpAt > followEveryMs) {
       lastLeadFollowUpAt = Date.now();
       await runLeadFollowUp();
+    // v3 2단계: 모아 둔 팀장 판단 요청 실행 + 의견 패널 취합
+    await runPendingOpsCycles().catch((err) => console.warn('ops cycles failed:', err.message));
+    await runOpinionPanels().catch((err) => console.warn('opinion panels failed:', err.message));
     }
   } catch (err) {
     console.warn('ops tick error:', err.message);

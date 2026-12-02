@@ -1,5 +1,7 @@
 // hub/lead-ops.js: server.js에서 분리 (공유 로직)
 import { registerDeliverable } from './task-results.js';
+import { askOpinionPanel, hasOpenPanel } from './opinion-panel.js';
+import { isPublishTask } from './approval-policy.js';
 import { ensureShorts, findShortsMission, isShortsAutopilotMission } from './shorts.js';
 import { EXTERNAL_ACTION_RE, pickTwinBot, ASSIGNMENT_RULES, buildCompletionReport, buildMissionDigest, buildPlanningRoster, collectFollowUps, ensureLeadDefaults, findScopeViolations, getLeadSettings, getMissionGoal, isForbiddenCodeTask, markCeoActivity, missionLeadState, rebalanceAssignments, rememberFact } from '../lead-engine.js';
 import { appendLog, appendMessage, flushCloudBackup, loadDb, saveDb, uid } from '../store.js';
@@ -237,6 +239,44 @@ export async function leadReportAfterRun(missionId, taskIds = [], { codeResult =
   return report;
 }
 
+// v3 2단계: 같은 일 중복 배정 차단 — 제목 일치가 아니라 '마일스톤 + 목적' 키로 비교
+// (날짜·차수·N건 같은 표기와 [팀장 취합] 같은 머리표, 문장부호를 지우고 비교. '글 1' / '글 2' 같은 번호는 남겨 서로 다른 일로 봄)
+// keepDates=true: 날짜는 남김 (매일 하는 일은 날짜가 다르면 다른 일 — 끝난 업무와 비교할 때 사용)
+export function taskIntentKey(milestoneId, title, { keepDates = false } = {}) {
+  let s = String(title || '')
+    .toLowerCase()
+    .replace(/\[[^\]]{0,20}\]/g, ' ')
+    .replace(/\(\s*\d+\s*차\s*\)|\d+\s*차(?=\s|$|\))/g, ' ');
+  if (!keepDates) {
+    s = s
+      .replace(/20\d{2}\s*[.\/-]\s*\d{1,2}\s*[.\/-]\s*\d{1,2}/g, ' ')
+      .replace(/\d{1,2}\s*\/\s*\d{1,2}/g, ' ')
+      .replace(/\d+\s*(월|일|년|시|분)(?![가-힣])/g, ' ')
+      .replace(/\d+\s*(월|일)\s*/g, ' ');
+  }
+  const norm = s
+    .replace(/\d+\s*(건|개|회|차례)/g, ' ')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return `${milestoneId || '-'}|${norm}`;
+}
+const INTENT_OPEN = new Set(['queued', 'running', 'awaiting_bridge', 'review_pending', 'outsourced', 'awaiting_approval']);
+/** 이미 열려 있거나 24시간 안에 끝난 같은 목적의 업무가 있는지 */
+export function findDuplicateIntent(tasks = [], missionId, milestoneId, title, now = Date.now()) {
+  const key = taskIntentKey(milestoneId, title);
+  return (
+    tasks.find((t) => {
+      if (t.missionId !== missionId || t.category === 'opinion' || t.source === 'lead_synthesis') return false;
+      if (taskIntentKey(t.milestoneId, t.title) !== key) return false;
+      if (INTENT_OPEN.has(t.status)) return true;
+      // 끝난 업무는 날짜까지 같을 때만 (12/2 글 발행이 끝났다고 12/3 글 발행을 막지 않음)
+      if (taskIntentKey(t.milestoneId, t.title, { keepDates: true }) !== taskIntentKey(milestoneId, title, { keepDates: true })) return false;
+      return t.status === 'completed' && now - Date.parse(t.updatedAt || t.createdAt || 0) < 24 * 3600 * 1000;
+    }) || null
+  );
+}
+
 export function createLeadTasks(db, mission, specs = [], source = 'lead_followup') {
   const agentMap = Object.fromEntries(db.agents.map((a) => [a.id, a]));
   {
@@ -249,12 +289,28 @@ export function createLeadTasks(db, mission, specs = [], source = 'lead_followup
   const phase = Number(mission.phase) || 1;
   const existing = new Set(db.tasks.filter((t) => t.missionId === mission.id).map((t) => t.title));
   const created = [];
+  let panelAsked = false;
   for (const spec of specs) {
     if (!spec?.title || existing.has(spec.title)) continue;
+    // 의견 패널: 여러 봇에 같은 질문을 동시에 (마일스톤 라운드당 1개)
+    if (spec.category === 'opinion') {
+      if (!panelAsked && !hasOpenPanel(db, mission.id, spec.milestoneId || '')) {
+        const panel = askOpinionPanel(db, mission, `${spec.title}\n${spec.description || ''}`.trim(), { milestoneId: spec.milestoneId || '', source });
+        if (panel) panelAsked = true;
+      }
+      continue;
+    }
+    const dup = findDuplicateIntent(db.tasks, mission.id, spec.milestoneId, spec.title);
+    if (dup) {
+      appendLog(db, '총괄 팀장', `"${spec.title}" 배정 생략: 같은 목적의 업무가 이미 있음 ("${dup.title}", ${dup.status})`.slice(0, 300), 'info');
+      continue;
+    }
     if (findScopeViolations(mission, `${spec.title} ${spec.description || ''}`).length) continue; // 업무 범위 밖
     if (isForbiddenCodeTask(mission, spec)) continue; // 코드 금지 단계
     let assigneeId = spec.assigneeId;
     if (spec.isCodeChange && repoLinked && agentMap.agent_it_dev?.active) assigneeId = 'agent_it_dev';
+    // 외부 공개 게시는 게시 담당 Meta Muse에게 바로 (협업 큐·다른 봇 경유 안 함)
+    if (!spec.isCodeChange && agentMap.agent_muse?.active && isPublishTask({ title: spec.title, category: spec.category, publish: spec.publish })) assigneeId = 'agent_muse';
     const ag = agentMap[assigneeId] || agentMap[mission.leadAgentId] || db.agents[0];
     const task = {
       id: uid('tsk'),
@@ -265,7 +321,11 @@ export function createLeadTasks(db, mission, specs = [], source = 'lead_followup
       assigneeId: ag.id,
       domain: spec.isCodeChange ? 'it_ops' : mission.domain,
       status: ag.connectionMode === 'bridge' ? 'awaiting_bridge' : 'queued',
-      requiresApproval: MAJOR_DECISION_RE.test(`${spec.title} ${spec.description}`),
+      // 팀장이 정한 결재 필드(needsCeo)가 있으면 그대로, 없을 때만 키워드로 추정
+      requiresApproval: spec.needsCeo ? spec.needsCeo !== 'none' : MAJOR_DECISION_RE.test(`${spec.title} ${spec.description}`),
+      ...(spec.category ? { category: spec.category } : {}),
+      ...(spec.needsCeo ? { needsCeo: spec.needsCeo } : {}),
+      ...(typeof spec.publish === 'boolean' ? { publish: spec.publish } : {}),
       estimatedCostKRW: 0,
       dispatchPrompt: '',
       output: '',
@@ -368,7 +428,6 @@ function kstLabel(d) {
 }
 
 // 팀장 보고가 "다른 프로젝트로 옮김/범위에서 뺌"이면 완료가 아니라 범위 제외
-export const SCOPE_DROP_RE = /\[범위 제외\]|이관(하여|했|함|합니다|완료)|범위에서\s*(완전히\s*)?제외|범위\s*제외|별도\s*프로젝트(\([^)]*\))?로|다른\s*프로젝트로\s*(옮|이관)/;
 
 export function deliverablesTextFor(mission, limit = 10) {
   const cancelledIds = new Set((mission?.plan?.milestones || []).filter((x) => x.status === 'cancelled').map((x) => x.id));
@@ -512,7 +571,7 @@ export async function handleStageGateDecision(apr, decision, note = '') {
   markCeoActivity(db, m.id);
   saveDb(db);
   await flushCloudBackup(db);
-  setTimeout(() => opsCycle(m.id).catch((err) => console.warn('ops cycle after gate failed:', err.message)), 1500);
+  requestOpsCycle(m.id, '관문 결정', { immediate: true });
   return { db };
 }
 
@@ -551,7 +610,7 @@ export async function handleDeliverableReviewDecision(apr, decision, note = '') 
   saveDb(db);
   await flushCloudBackup(db);
   if (decision === 'approved' && isOpsMission(m)) {
-    setTimeout(() => opsCycle(m.id).catch((err) => console.warn('ops cycle after deliverable review failed:', err.message)), 1500);
+    requestOpsCycle(m.id, '성과품 결정');
   }
   return { db };
 }
@@ -572,7 +631,7 @@ export async function replanMission(missionId, note = '') {
   appendLog(db, 'CEO', `"${m.title}" 작전 재계획 지시${memo ? `: ${memo.slice(0, 120)}` : ''} (대기 작업 ${dropped}건 정리)`, 'info');
   saveDb(db);
   await flushCloudBackup(db);
-  setTimeout(() => opsCycle(missionId).catch((err) => console.warn('replan failed:', err.message)), 1000);
+  requestOpsCycle(missionId, '재계획', { immediate: true });
   return { ok: true, dropped, db };
 }
 
@@ -863,6 +922,50 @@ const digestWithTools = async (db, m, precomputedLiveFacts = null) =>
     .join('\n\n');
 
 /** 운영 사이클 1회: 계획 수립(없으면) → 현재 마일스톤 처리 */
+// v3 2단계: 팀장 판단 루프 하나로 — 사건마다 opsCycle을 바로 부르지 않고 요청만 남기면 1분 운영 틱이 모아서 한 번 실행
+// (같은 프로젝트 요청은 20초 동안 묶고, 처음 요청 후 2분 안에는 반드시 실행). 대표님 결정처럼 바로 답해야 하는 건 immediate.
+export const OPS_CYCLE_DEBOUNCE_MS = 20 * 1000;
+export const OPS_CYCLE_MAX_WAIT_MS = 2 * 60 * 1000;
+const pendingCycles = new Map(); // missionId -> { firstAt, dueAt, reasons }
+/** 다음 실행 시각 계산 (순수 함수) */
+export function nextCycleDueAt(prev, now = Date.now()) {
+  const firstAt = prev?.firstAt || now;
+  return { firstAt, dueAt: Math.min(now + OPS_CYCLE_DEBOUNCE_MS, firstAt + OPS_CYCLE_MAX_WAIT_MS) };
+}
+export function requestOpsCycle(missionId, reason = '', { immediate = false } = {}) {
+  if (!missionId) return;
+  if (immediate) {
+    pendingCycles.delete(missionId);
+    setTimeout(() => opsCycle(missionId).catch((err) => console.warn(`ops cycle (${reason}) failed:`, err.message)), 1000);
+    return;
+  }
+  const prev = pendingCycles.get(missionId);
+  const next = nextCycleDueAt(prev);
+  pendingCycles.set(missionId, { ...next, reasons: [...new Set([...(prev?.reasons || []), reason].filter(Boolean))].slice(0, 6) });
+  try {
+    // 재시작 때 요청을 잃지 않게 상태에도 표시 (다음 저장 때 함께 기록)
+    const st = missionLeadState(loadDb(), missionId);
+    st.cycleRequestedAt = new Date().toISOString();
+  } catch {
+    // non-fatal
+  }
+}
+/** 운영 틱(1분)에서 호출: 때가 된 요청 + 재시작 전에 남은 요청 실행 */
+export async function runPendingOpsCycles(now = Date.now()) {
+  const db = loadDb();
+  for (const m of db.missions || []) {
+    const st = db.leadState?.missions?.[m.id];
+    if (st?.cycleRequestedAt && !pendingCycles.has(m.id) && Date.parse(st.cycleRequestedAt) > Date.parse(st.cycleRanAt || 0)) {
+      pendingCycles.set(m.id, { firstAt: now, dueAt: now, reasons: ['재시작 전 요청'] });
+    }
+  }
+  for (const [missionId, req] of [...pendingCycles.entries()]) {
+    if (req.dueAt > now) continue;
+    pendingCycles.delete(missionId);
+    await opsCycle(missionId).catch((err) => console.warn(`ops cycle (${(req.reasons || []).join(', ')}) failed:`, err.message));
+  }
+}
+
 export async function opsCycle(missionId, { depth = 0, fillIdle = null, fillSlot = null } = {}) {
   if (opsCycleRunning.has(missionId) || depth > 3) return null;
   opsCycleRunning.add(missionId);
@@ -872,6 +975,7 @@ export async function opsCycle(missionId, { depth = 0, fillIdle = null, fillSlot
     if (!isOpsMission(m)) return null;
     const st = missionLeadState(db, missionId);
     st.lastPlanAt = new Date().toISOString();
+    st.cycleRanAt = st.lastPlanAt;
 
     // 1) 작전 계획 (없거나 재계획 필요)
     if (!m.plan?.milestones?.length || m.plan.needsReplan) {
@@ -918,6 +1022,7 @@ export async function opsCycle(missionId, { depth = 0, fillIdle = null, fillSlot
         t.missionId === missionId &&
         t.milestoneId === ms.id &&
         t.source !== 'idle_fill' &&
+        t.source !== 'opinion_panel' &&
         !t.twinOf &&
         ['queued', 'running', 'awaiting_bridge', 'awaiting_approval', 'outsourced', 'review_pending'].includes(t.status)
     );
@@ -1096,7 +1201,6 @@ export async function leadAutoAdvance(missionId) {
   const st = missionLeadState(db, missionId);
   const lines = [`**[팀장 후속 추진] ${m.title}**`, plan.report || ''];
   let started = false;
-  let proposed = null;
   if (plan.goalStatus === 'continue' && plan.nextTasks.length) {
     const created = createLeadTasks(db, m, plan.nextTasks);
     if (created.length) {
@@ -1117,19 +1221,19 @@ export async function leadAutoAdvance(missionId) {
   }
   const text = lines.filter((l, i) => l || i > 1).join('\n');
   const st2 = missionLeadState(db, missionId);
-  rememberFact(db, { kind: 'result', missionId, text: `팀장 판단(${plan.goalStatus}): ${plan.report}${proposed ? ` → 제안서 결재 상신: ${proposed.title}` : ''}`, source: 'lead_followup' });
+  rememberFact(db, { kind: 'result', missionId, text: `팀장 판단(${plan.goalStatus}): ${plan.report}`, source: 'lead_followup' });
   leadMessage(
     db,
     missionId,
-    proposed ? '단계 마무리 · 제안서 상신' : started ? '후속 추진' : plan.ceoRequests.length ? '대표님 조치 요청' : '업무 마무리',
+    started ? '후속 추진' : plan.ceoRequests.length ? '대표님 조치 요청' : '업무 마무리',
     text,
-    proposed || plan.ceoRequests.length ? 'approval' : 'plan'
+    plan.ceoRequests.length ? 'approval' : 'plan'
   );
   st2.lastReportAt = new Date().toISOString();
-  appendLog(db, '총괄 팀장', `"${m.title}" 후속 추진 검토: ${plan.goalStatus}${proposed ? ' → 다음 단계 제안 결재 상신' : started ? ' → 후속 작업 배정' : ''}`, 'info');
+  appendLog(db, '총괄 팀장', `"${m.title}" 후속 추진 검토: ${plan.goalStatus}${started ? ' → 후속 작업 배정' : ''}`, 'info');
   saveDb(db);
   await flushCloudBackup(db);
-  leadTelegram(db, `${proposed ? '단계 마무리·제안 상신' : started ? '후속 추진' : '검토 결과'}: ${m.title}`, text.replace(/\*\*/g, ''), `plan:${missionId}:${st2.lastPlanAt}`);
+  leadTelegram(db, `${started ? '후속 추진' : '검토 결과'}: ${m.title}`, text.replace(/\*\*/g, ''), `plan:${missionId}:${st2.lastPlanAt}`);
   if (started) autoStartLiveMissionTasks(missionId).catch(() => {});
   return plan;
 }
