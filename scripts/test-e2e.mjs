@@ -3035,6 +3035,26 @@ async function runTests() {
       const unstuck = unstickStaleWaitingMilestone(mockDb, falseWaitMission, now);
       assert.ok(unstuck && falseWaitMission.plan.milestones[0].status === 'todo' && !falseWaitMission.plan.milestones[0].waitUntil, 'false parenthetical waiting milestone must auto-unstick to todo');
 
+      // 라이브 12/2 실제 문구: 괄호 밖에 이미 지난 날짜("2026-12-01 10:21 수집")가 있어도 미래 기한이 없으면 해제돼야 함
+      const liveFalseWait = {
+        id: 'm_live_false_wait',
+        title: '유튜브 쇼츠',
+        mode: 'project',
+        status: 'in_progress',
+        plan: {
+          milestones: [
+            {
+              id: 'ms_live',
+              title: '숫자 목표 확정 및 12/01 신규 쇼츠 주제 선정',
+              doneWhen: '구국열사(@구국열사) 숫자 목표(제안: 구독자 14명→12/15까지 40명) 확정 및 2026-12-01 10:21 수집 뉴스 후보 10건 중 기완료·중복 제외 신규 제작 주제 1~2건 대표님 선택 완료',
+              status: 'waiting',
+              waitUntil: '2026-12-16T01:00:00.000Z'
+            }
+          ]
+        }
+      };
+      assert.ok(unstickStaleWaitingMilestone(mockDb, liveFalseWait, now) && liveFalseWait.plan.milestones[0].status === 'todo', 'waiting with only past dates outside parentheses must auto-unstick');
+
       const realWaitMission = {
         id: 'm_real_wait',
         title: '대표님 돈벌어다주기',
