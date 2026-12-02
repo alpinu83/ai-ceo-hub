@@ -3520,6 +3520,18 @@ async function runTests() {
       assert.ok(apr.summary.includes('매도가 18.7억 실거래·호가 근거 미확인'), 'gate approval must surface unverified claims');
       assert.ok(apr.summary.includes('토지거래허가 12/31 만료'), 'gate approval must surface key risks');
       assert.ok(apr.proposedAction.startsWith('팀장 권고:'), 'gate approval proposedAction must include concrete Team Lead recommendation');
+
+      // Aside 보완: 팀장 대기 시각(waitUntilIso) 파싱 — 시간대 없는 시각은 KST, 과거·14일 초과는 무시, 연속 대기 횟수 상한
+      const { parseLeadWaitUntil, MAX_LEAD_WAITS } = await import('../src/hub/lead-ops.js');
+      const waitNow = Date.parse('2026-12-02T15:37:00Z'); // 2026-12-03 00:37 KST
+      assert.equal(parseLeadWaitUntil('2026-12-03T07:15:00', waitNow)?.toISOString(), '2026-12-02T22:15:00.000Z', 'offset-less waitUntilIso must be read as KST (not server UTC)');
+      assert.equal(parseLeadWaitUntil('2026-12-03 07:15', waitNow)?.toISOString(), '2026-12-02T22:15:00.000Z', 'space-separated KST time must parse');
+      assert.equal(parseLeadWaitUntil('2026-12-03T07:15:00+09:00', waitNow)?.toISOString(), '2026-12-02T22:15:00.000Z', 'explicit +09:00 must parse');
+      assert.equal(parseLeadWaitUntil('2026-12-03', waitNow)?.toISOString(), '2026-12-03T01:00:00.000Z', 'date-only waitUntilIso means 10:00 KST');
+      assert.equal(parseLeadWaitUntil('2026-12-02T10:00:00+09:00', waitNow), null, 'past waitUntilIso must be ignored');
+      assert.equal(parseLeadWaitUntil('2026-12-30T10:00:00+09:00', waitNow), null, 'waitUntilIso beyond 14 days must be ignored');
+      assert.equal(parseLeadWaitUntil('', waitNow), null, 'empty waitUntilIso must be ignored');
+      assert.ok(Number.isInteger(MAX_LEAD_WAITS) && MAX_LEAD_WAITS >= 1, 'lead self-wait must have a finite cap');
     }
 
     // Clean reset after tests
