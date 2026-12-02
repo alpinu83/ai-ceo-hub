@@ -191,6 +191,36 @@ export function buildCodeInstruction(mission, tasks, extraNote = '') {
   }`;
 }
 
+/** 결재 본문용 "무엇이 바뀌나": 코드 대신 쉬운 말 설명 (12/2 대표님: 코드는 GitHub에서 보면 되니 본문엔 설명만) */
+export function ceoChangeExplain(result = {}) {
+  const notes = (Array.isArray(result.changeNotes) ? result.changeNotes : [])
+    .map((s) => String(s || '').replace(/[`*_]/g, '').replace(/\s+/g, ' ').trim())
+    .filter((s) => s.length >= 4);
+  const uniq = [...new Set(notes)].slice(0, 6);
+  const files = Array.isArray(result.changedFiles) ? result.changedFiles : [];
+  const tests = files.filter((f) => /(^|\/)(test|tests|__tests__)\/|test-|\.test\.|\.spec\./i.test(f)).length;
+  const lines = uniq.map((n) => `- ${n.slice(0, 180)}`);
+  if (files.length) lines.push(`- 바뀌는 범위: 파일 ${files.length}개${tests ? ` (그중 자동 테스트 ${tests}개)` : ''}${result.lineStats ? ` · ${result.lineStats}` : ''}. 코드는 GitHub PR에서 볼 수 있습니다.`);
+  return lines.join('\n');
+}
+
+/** PR 본문에서 코드가 아닌 설명 항목만 뽑음 ("대표님용 설명" 섹션이 있으면 그것만) */
+export function plainChangeNotes(body = '') {
+  const text = String(body || '').replace(/```[\s\S]*?```/g, '\n');
+  const sec = text.match(/#+\s*대표님(?:용)?\s*설명[^\n]*\n([\s\S]*?)(?=\n#+\s|$)/);
+  const src = sec ? sec[1] : text;
+  const out = [];
+  for (const raw of src.split('\n')) {
+    const m = raw.match(/^\s*(?:[-*•]|\d+[.)])\s+(.+)$/);
+    const line = (m ? m[1] : sec ? raw : '').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/[`*_]/g, '').trim();
+    if (line.length < 6) continue;
+    if (/[{};]|=>|\bconst\b|\bfunction\b|npm (test|run)|^\S+\.(js|mjs|ts|css|html|json|ps1|py)\b/.test(line)) continue;
+    out.push(line);
+    if (out.length >= 6) break;
+  }
+  return out;
+}
+
 export function setCodeStatus(apr, status, extra = {}) {
   const base = { ...(apr.codeChange || {}) };
   if (['ready', 'merging', 'merged', 'deployed'].includes(status)) delete base.error; // stale failure text
@@ -206,6 +236,8 @@ export function applyPrFieldsToApproval(apr, result, extra = {}) {
     branchName: result.branchName,
     changedFiles: result.changedFiles,
     diffSummary: result.diffSummary,
+    changeNotes: Array.isArray(result.changeNotes) ? result.changeNotes.slice(0, 6) : [],
+    lineStats: result.lineStats || '',
     codeInstruction: result.instruction || apr.codeInstruction || '',
     codeTeamContext: String(result.teamContext || apr.codeTeamContext || '').slice(0, 9000),
     codeAudit: result.audit || null,
@@ -269,7 +301,7 @@ export function createItPrApproval(db, mission, result, { taskIds = [], titlePre
     category: 'IT 코드 수정 · 실배포 승인',
     estimatedCostKRW: 0,
     depositKRW: 0,
-    summary: `${summaryLead ? `${summaryLead}\n\n` : ''}${result.prSummary}\n\n[대상 저장소] ${result.repo} (${result.branch})\n[수정 파일] ${result.changedFiles.join(', ')}\n[IT 보안 감사: ${result.audit?.passed ? 'PASS' : '주의'} · ${String(result.audit?.riskLevel || '').toUpperCase()}] ${result.audit?.notes || ''}\n[GitHub PR] ${result.prUrl}${result.diffSummary ? `\n\n[변경 내용 미리보기]\n${String(result.diffSummary).slice(0, 1200)}` : ''}`,
+    summary: `${summaryLead ? `${summaryLead}\n\n` : ''}${result.prSummary}\n\n[대상 저장소] ${result.repo} (${result.branch})\n[수정 파일] ${result.changedFiles.join(', ')}\n[IT 보안 감사: ${result.audit?.passed ? 'PASS' : '주의'} · ${String(result.audit?.riskLevel || '').toUpperCase()}] ${result.audit?.notes || ''}\n[GitHub PR] ${result.prUrl}${ceoChangeExplain(result) ? `\n\n[무엇이 바뀌나]\n${ceoChangeExplain(result)}` : ''}`,
     proposedAction: `승인 시 ${result.repo} PR #${result.prNumber}을 main에 자동 머지하고 ${deployLabelFor(result.repo)}까지 진행합니다. (CI 실패 시 머지 보류)`,
     status: 'pending',
     ceoNote: '',
@@ -462,7 +494,7 @@ export async function runCodeBundleInner(missionId, { retryEmpty = false } = {})
       for (const apr of targets) {
         applyPrFieldsToApproval(apr, result, { codeBundleId: bundleId, taskIds });
         apr.category = 'IT 코드 수정 · 실배포 승인';
-        apr.summary = `${apr.summary}\n\n[실코드 변경안] ${result.prSummary}\n[수정 파일] ${result.changedFiles.join(', ')}\n[IT 보안 감사: ${result.audit?.passed ? 'PASS' : '주의'} · ${String(result.audit?.riskLevel || '').toUpperCase()}] ${result.audit?.notes || ''}${result.diffSummary ? `\n\n[변경 내용 미리보기]\n${String(result.diffSummary).slice(0, 1200)}` : ''}`;
+        apr.summary = `${apr.summary}\n\n[실코드 변경안] ${result.prSummary}\n[수정 파일] ${result.changedFiles.join(', ')}\n[IT 보안 감사: ${result.audit?.passed ? 'PASS' : '주의'} · ${String(result.audit?.riskLevel || '').toUpperCase()}] ${result.audit?.notes || ''}${ceoChangeExplain(result) ? `\n\n[무엇이 바뀌나]\n${ceoChangeExplain(result)}` : ''}`;
         apr.proposedAction = `승인 시 ${result.repo} PR #${result.prNumber}을 main에 자동 머지하고 ${label}까지 진행합니다. (CI 실패 시 머지 보류)`;
         setCodeStatus(apr, 'ready');
       }

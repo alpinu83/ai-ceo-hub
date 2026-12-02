@@ -474,6 +474,7 @@ ${renderSkills(selectSkills({ task: { title: '보안 감사', description: instr
     prTitle: patchPlan.prTitle,
     prSummary: patchPlan.prSummary,
     changedFiles: changedFiles.map((f) => f.path),
+    changeNotes: [...new Set(changedFiles.flatMap((f) => (f.appliedEdits || []).map((e) => String(e.reason || '').trim())).filter(Boolean))].slice(0, 6),
     diffSummary,
     audit,
     qaChecklist: patchPlan.qaChecklist,

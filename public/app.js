@@ -2283,7 +2283,7 @@ function renderApprovalsView() {
 
     <div class="memo-section">
       <h4>상신 배경 및 요약</h4>
-      <p style="margin:0;font-size:14px;white-space:pre-line;line-height:1.6;">${esc(softBreaks(cleanInhouseCopy(apr.summary)))}</p>
+      <p style="margin:0;font-size:14px;white-space:pre-line;line-height:1.6;">${esc(softBreaks(cleanInhouseCopy(String(apr.summary || '').split('\n\n[변경 내용 미리보기]')[0])))}</p>
     </div>
 
     ${(() => {
@@ -2340,7 +2340,6 @@ function renderApprovalsView() {
               <a class="btn btn-primary btn-sm" href="${esc(apr.prUrl)}" target="_blank" rel="noreferrer">GitHub PR #${Number(apr.prNumber) || ''} 코드 확인 ↗</a>
               ${apr.branchName ? `<span class="mono" style="color:var(--ink-muted);">${esc(apr.branchName)} → main</span>` : ''}
             </div>
-            ${apr.diffSummary ? `<pre class="code-block tall">${esc(apr.diffSummary)}</pre>` : ''}
           </div>`
         : ''
     }
