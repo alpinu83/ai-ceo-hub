@@ -828,9 +828,11 @@ export async function runAsideSystemCheck({ auditKey = '', manual = false, windo
     '3. 실제 코드 버그가 확인되면 별도 [시스템 개선 제안] 결재 카드를 올리지 말고, 바로 alpinu83/ai-ceo-hub 수정 PR을 열어 npm test 통과 후 대표님 결재함에 올리세요.',
     '4. 대표님 권한·설정이 꼭 필요한 사안(예: GitHub 토큰 403, 계정 로그인)은 코드 수정 대신 request_ceo_action으로 대표님이 하실 1줄 조치만 안내하세요.',
     '',
-    '## 자동 집계 텔레메트리',
-    telemetry.summaryMarkdown
+    '※ 자동 집계 텔레메트리 전문은 아래 「맥락」 칸에 있습니다.'
   ].join('\n');
+  // 텔레메트리는 goal(3000자 제한)이 아니라 context(7000자 제한)로 보냄: goal에 붙이면 봇 한계 보고가 길 때
+  // 뒤쪽 섹션(대표님 반려·보류·배포 실패·미착수 협업·쇼츠 정체·무관 작업 혼입)이 잘려 Aside가 못 봄 [OUT-261202-UUA1]
+  const context = ['## 자동 집계 텔레메트리', telemetry.summaryMarkdown].join('\n');
 
   const { request, created } = createOutsourcingRequest(db, {
     kind: 'task',
@@ -842,6 +844,7 @@ export async function runAsideSystemCheck({ auditKey = '', manual = false, windo
     siteUrl: 'https://ai-ceo-hub.onrender.com',
     title: title.slice(0, 120),
     goal,
+    context,
     reason: `정기 시스템·업무 점검(${trigger}) 이상 ${telemetry.anomalyScore}건 → Aside 직접 실측·조치`,
     createdBy: 'system'
   });
