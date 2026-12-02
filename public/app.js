@@ -1409,10 +1409,20 @@ function workLineHtml(m) {
   return `<span class="home-work-line" title="${esc(full)}" style="display:flex;align-items:center;gap:6px;flex:1 1 240px;min-width:0;font-size:12.5px;color:var(--ink-secondary);"><span class="badge ${w.cls}" style="flex:none;">${esc(w.label)}</span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;">${esc(w.text)}</span></span>`;
 }
 
-// v3: 홈 맨 위 '프로젝트 보고' — 프로젝트별 마지막 정기 보고 (팀장 작성 · Aside 검증)
+function extractReportDisagreeNote(r) {
+  if (!r || r.verdict !== 'disagree') return '';
+  if (r.consultNote) return String(r.consultNote).trim();
+  const firstLine = String(r.text || '').split('\n').map((l) => l.trim()).find(Boolean) || '';
+  const m = firstLine.match(/^⚠️\s*(?:Aside\s*검증\s*이견\s*[:：]\s*)?(.+)/);
+  return m ? m[1].trim() : '';
+}
+
+// v3: 홈 '프로젝트 정기 보고' — 대표님 To Do 아래에 접어두고, Aside 이견 1줄 사유를 바로 노출
 function renderHomeProjectReports() {
   const wrap = document.getElementById('home-project-reports');
   if (!wrap) return;
+  const keepWrapOpen = Boolean(wrap.querySelector('details[data-home-reports-wrap]')?.open);
+  const keepItemOpen = new Set([...wrap.querySelectorAll('details[data-home-report-id]')].filter((d) => d.open).map((d) => d.dataset.homeReportId));
   const ls = state.leadState?.missions || {};
   const items = (state.missions || [])
     .filter((m) => m.mode === 'project' && !m.isRoutineHub && m.status !== 'archived')
@@ -1423,30 +1433,46 @@ function renderHomeProjectReports() {
     wrap.innerHTML = '';
     return;
   }
+  const disagreeCount = items.filter((x) => x.r.verdict === 'disagree').length;
+  const latest = items[0]?.r;
   const VERDICT = { agree: ['badge-green', 'Aside 검증 ✓'], disagree: ['badge-red', 'Aside 이견'], pending: ['badge-amber', '검증 대기'], none: ['badge-neutral', '검증 없음'] };
-  wrap.innerHTML = `<div class="home-section" style="margin-bottom:14px;">
-      <div class="queue-group-title" style="margin-bottom:6px;">프로젝트 보고</div>
-      ${items
-        .map(({ m, r }) => {
-          const [cls, label] = VERDICT[r.verdict] || VERDICT.none;
-          const body = String(r.text || '').replace(/^(✅|⚠️|⏳)[^\n]*\n+/, '');
-          const head = body.split('\n').map((l) => l.replace(/[*#]/g, '').trim()).filter(Boolean).slice(0, 2).join(' — ');
-          return `<details class="home-item" style="display:block;">
-            <summary style="cursor:pointer;list-style:none;">
-              <strong>${esc(m.title)}</strong> <span class="badge ${cls}">${esc(label)}</span>
-              <span class="routine-sub"> · ${esc(r.slotLabel || '')} ${esc(formatTime(r.at))}</span>
-              <div class="routine-sub" style="margin-top:4px;">${esc(head.slice(0, 220))}</div>
-            </summary>
-            <div class="markdown-body" style="margin-top:8px;">${renderMarkdown(r.text)}</div>
-          </details>`;
-        })
-        .join('')}
-    </div>`;
+  wrap.innerHTML = `<details class="card" data-home-reports-wrap="1" style="margin-bottom:14px;"${keepWrapOpen ? ' open' : ''}>
+      <summary style="cursor:pointer;list-style:none;display:flex;flex-direction:column;gap:4px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;">
+            <strong style="font-size:14.5px;">프로젝트 정기 보고</strong>
+            <span class="badge badge-neutral">${items.length}건</span>
+            ${disagreeCount ? `<span class="badge badge-red">Aside 이견 ${disagreeCount}</span>` : '<span class="badge badge-green">검증 이상 없음</span>'}
+          </div>
+          <span class="routine-sub" style="white-space:nowrap;">${esc(latest?.slotLabel || '')} ${esc(formatTime(latest?.at))} · 펼치기 ▾</span>
+        </div>
+        <div class="routine-sub">참고용 정기 보고 (별도 조치 불필요 · 탭하여 상세 보기)</div>
+      </summary>
+      <div class="clean-stack" style="margin-top:10px;">
+        ${items
+          .map(({ m, r }) => {
+            const [cls, label] = VERDICT[r.verdict] || VERDICT.none;
+            const disagreeNote = extractReportDisagreeNote(r);
+            const body = String(r.text || '').replace(/^(✅|⚠️|⏳)[^\n]*\n+/, '');
+            const head = body.split('\n').map((l) => l.replace(/[*#]/g, '').trim()).filter(Boolean).slice(0, 2).join(' — ');
+            return `<details class="home-item" data-home-report-id="${esc(m.id)}" style="display:block;"${keepItemOpen.has(m.id) ? ' open' : ''}>
+              <summary style="cursor:pointer;list-style:none;">
+                <strong>${esc(m.title)}</strong> <span class="badge ${cls}">${esc(label)}</span>
+                <span class="routine-sub"> · ${esc(r.slotLabel || '')} ${esc(formatTime(r.at))}</span>
+                ${disagreeNote ? `<div class="routine-sub" style="margin-top:5px;padding:6px 8px;border-radius:6px;background:rgba(220,38,38,0.08);border-left:3px solid var(--accent-red, #dc2626);color:var(--ink-primary);line-height:1.4;">⚠️ <strong>Aside 이견:</strong> ${esc(disagreeNote.slice(0, 220))}</div>` : ''}
+                <div class="routine-sub" style="margin-top:4px;">${esc(head.slice(0, 220))}</div>
+              </summary>
+              <div class="markdown-body" style="margin-top:8px;">${renderMarkdown(r.text)}</div>
+            </details>`;
+          })
+          .join('')}
+      </div>
+    </details>`;
 }
 
 function renderHomeView() {
-  renderHomeProjectReports();
   renderCeoInbox();
+  renderHomeProjectReports();
   renderQuickOrderTargets();
   const msnWrap = document.getElementById('home-missions-list');
   const chatTeaser = document.getElementById('home-chat-teaser');

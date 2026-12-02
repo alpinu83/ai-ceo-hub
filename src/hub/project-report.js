@@ -180,18 +180,29 @@ export function deliverProjectReport(db, mission, { consult = null, timedOut = f
   if (pr.status === 'sent') {
     if (consult && consultVerdict(consult.summary) === 'disagree' && !pr.lateObjection) {
       pr.lateObjection = true;
-      if (st.lastReport && st.lastReport.slot === pr.slot) st.lastReport.verdict = 'disagree';
-      const msg = `⚠️ ${slotLabel(pr.slot)} 보고에 대한 Aside 검증 이견: ${clampSentence(stripVerdict(consult.summary), 200)}`;
+      const note = clampSentence(stripVerdict(consult.summary), 200);
+      if (st.lastReport && st.lastReport.slot === pr.slot) {
+        st.lastReport.verdict = 'disagree';
+        st.lastReport.consultNote = note;
+        const prevText = String(st.lastReport.text || '');
+        if (!/^⚠️/.test(prevText)) {
+          // 선발송 때 붙은 "⏳ 검증 대기 중" 줄은 이견 줄로 바꿔 대기·이견이 함께 보이지 않게 함
+          st.lastReport.text = `⚠️ Aside 검증 이견: ${note}\n\n${prevText.replace(/^⏳[^\n]*\n+/, '')}`.slice(0, 6000);
+        }
+      }
+      const msg = `⚠️ ${slotLabel(pr.slot)} 보고에 대한 Aside 검증 이견: ${note}`;
       leadSay(db, mission, '보고 검증 결과', msg);
       sendTelegramReport(db.settings, `${mission.title} 보고 검증 이견`, msg, `projreport-late:${mission.id}:${pr.slot}`).catch(() => {});
     }
     return false;
   }
   let top = '';
+  let consultNote = '';
   if (consult) {
     const v = consultVerdict(consult.summary);
     pr.verdict = v;
-    top = v === 'disagree' ? `⚠️ Aside 검증 이견: ${clampSentence(stripVerdict(consult.summary), 200)}` : '✅ Aside 검증: 사실 확인됨';
+    consultNote = v === 'disagree' ? clampSentence(stripVerdict(consult.summary), 200) : '';
+    top = v === 'disagree' ? `⚠️ Aside 검증 이견: ${consultNote}` : '✅ Aside 검증: 사실 확인됨';
   } else if (timedOut) {
     pr.verdict = 'pending';
     top = '⏳ 검증 대기 중 (Aside 검증이 30분 안에 오지 않아 먼저 보냅니다)';
@@ -201,7 +212,14 @@ export function deliverProjectReport(db, mission, { consult = null, timedOut = f
   pr.status = 'sent';
   pr.sentAt = new Date().toISOString();
   // 홈 '프로젝트 보고' 카드용: 마지막으로 보낸 보고 (다음 보고를 쓰는 동안에도 유지)
-  st.lastReport = { at: pr.sentAt, slot: pr.slot, slotLabel: slotLabel(pr.slot), verdict: pr.verdict || (consult ? consultVerdict(consult.summary) : 'none'), text: text.slice(0, 6000) };
+  st.lastReport = {
+    at: pr.sentAt,
+    slot: pr.slot,
+    slotLabel: slotLabel(pr.slot),
+    verdict: pr.verdict || (consult ? consultVerdict(consult.summary) : 'none'),
+    consultNote,
+    text: text.slice(0, 6000)
+  };
   sendOut(db, mission, pr, text);
   return true;
 }
