@@ -682,7 +682,10 @@ const PlanSchema = z.object({
         assigneeId: z.string().describe('활성 조직원 id 중 하나'),
         domain: z.enum(['business', 'life', 'content', 'dev', 'it_ops']),
         requiresApproval: z.boolean().describe('결제/예약확정/외부발송/배포 포함 시 true'),
-        estimatedCostKRW: z.number().min(0).describe('예상 외부 비용(원), 없으면 0')
+        estimatedCostKRW: z.number().min(0).describe('예상 외부 비용(원), 없으면 0'),
+        category: z.enum(['research', 'analysis', 'content', 'publish', 'code', 'ops', 'external_send', 'payment', 'opinion']).optional().describe('업무 종류: research 조사 / analysis 분석 / content 원고·시안 작성 / publish 외부 공개 게시(블로그·SNS 업로드, Meta Muse 담당) / code 코드 / ops 운영·측정 / external_send 외부인에게 메일·메시지 발송·예약 확정 / payment 결제·구매 / opinion 여러 봇에게 관점 의견 묻기'),
+        needsCeo: z.enum(['none', 'money', 'external', 'direction', 'code']).optional().describe('대표님 결재가 필요한 종류. 돈(money)·대외 게시/발송(external)·방향 변경(direction)·코드 병합(code)만. 분석·보고서·체크리스트는 none'),
+        publish: z.boolean().optional().describe('외부에 공개 게시(발행·업로드)하는 업무면 true')
       })
     )
     .min(2)
@@ -1056,11 +1059,16 @@ ${skillBlock({ agent: leadAgent, mission: { directive, domain }, purpose: 'decom
           (Number(t.estimatedCostKRW) || 0) > 0 ||
           majorDecisionRe.test(textBlob);
         // Only major financial / irreversible external decisions go to CEO; Team Lead auto-approves all routine work
-        const needsApproval =
-          safeAssignee === 'agent_exaone' ? false : Boolean(t.requiresApproval && isMajorExternal);
+        // v3 2단계: 팀장이 정한 결재 필드(needsCeo)가 있으면 그대로 따름 (키워드 추정은 필드가 없을 때만)
+        const needsApproval = t.needsCeo
+          ? t.needsCeo !== 'none'
+          : safeAssignee === 'agent_exaone' ? false : Boolean(t.requiresApproval && isMajorExternal);
+        // 외부 공개 게시는 게시 담당 Meta Muse에게
+        const publish = t.publish === true || t.category === 'publish';
+        const assignee = publish && validIds.has('agent_muse') ? 'agent_muse' : safeAssignee;
         return {
           ...t,
-          assigneeId: safeAssignee,
+          assigneeId: assignee,
           requiresApproval: needsApproval
         };
       });
@@ -1681,12 +1689,38 @@ const MilestoneWorkSchema = z.object({
         assigneeId: z.string().describe('조직도의 id'),
         isCodeChange: z.boolean(),
         codeSize: z.enum(['small', 'large']).optional().describe('코드 작업일 때: small=파일 1~2개·할 일이 분명, large=여러 파일·테스트 필요'),
-        risky: z.boolean().optional().describe('코드 작업일 때: 구조 변경·데이터·보안·돈이 걸리면 true')
+        risky: z.boolean().optional().describe('코드 작업일 때: 구조 변경·데이터·보안·돈이 걸리면 true'),
+        category: z.enum(['research', 'analysis', 'content', 'publish', 'code', 'ops', 'external_send', 'payment', 'opinion']).optional().describe('업무 종류: research 조사 / analysis 분석 / content 원고·시안 작성 / publish 외부 공개 게시(블로그·SNS 업로드, Meta Muse 담당) / code 코드 / ops 운영·측정 / external_send 외부인에게 메일·메시지 발송·예약 확정 / payment 결제·구매 / opinion 여러 봇에게 관점 의견 묻기'),
+        needsCeo: z.enum(['none', 'money', 'external', 'direction', 'code']).optional().describe('대표님 결재가 필요한 종류. 돈(money)·대외 게시/발송(external)·방향 변경(direction)·코드 병합(code)만. 분석·보고서·체크리스트는 none'),
+        publish: z.boolean().optional().describe('외부에 공개 게시(발행·업로드)하는 업무면 true')
       })
     )
     .max(4)
     .describe('milestoneDone=false일 때 완료 기준까지 남은 차이를 메울 필수 핵심 작업 1~3개 (최대 4개). 곁가지·이미 한 일 반복 금지')
 });
+
+const PanelSynthesisSchema = z.object({
+  synthesis: z.string().describe('관점별 의견 정리(마크다운). 봇 이름과 핵심 근거를 유지하고, 확인된 사실과 추정을 구분'),
+  consensus: z.array(z.string()).max(4).describe('공통 의견'),
+  disagreements: z.array(z.string()).max(4).describe('갈리는 의견 (누가 어떤 근거로)'),
+  recommendation: z.string().describe('팀장 권고 1~2문장')
+});
+
+/** 의견 패널 취합: 여러 봇의 관점 의견을 팀장이 정리 (팀장 업무함 → AGY 우선) */
+export async function writePanelSynthesis({ mission, panel, answers, agents, settings }) {
+  const leadAgent = agents.find((a) => a.id === (mission?.leadAgentId || 'agent_gemini_neon')) || agents[0];
+  const chain = buildLeadModelChain(leadAgent, settings, agents);
+  if (!chain.length && !hasLeadDeskWorker()) throw new Error('사용 가능한 AI 엔진 없음');
+  const system = `당신은 총괄 팀장(${leadAgent.name})입니다. 여러 팀원이 같은 질문에 각자 관점으로 답했습니다. 관점이 다른 점을 살려 정리하되, 근거 없는 주장은 '근거 없음'으로 표시하고 숫자는 답변에 있는 것만 쓰세요. 답하지 않은 팀원은 '미응답'으로 적으세요.`;
+  const prompt = `[질문] ${panel.question}\n\n[답변]\n${answers.map((a) => `### ${a.name}\n${String(a.output || '(미응답)').slice(0, 2500)}`).join('\n\n')}`;
+  const { object, label } = await generateObjectChain(chain, {
+    schema: PanelSynthesisSchema,
+    system,
+    prompt,
+    leadDesk: { key: `panel:${panel.id}:${answers.filter((a) => a.output).length}`, purpose: 'panel', refs: { missionId: mission?.id || '', panelId: panel.id } }
+  });
+  return { ...object, planner: label };
+}
 
 /** 현재 마일스톤: 완료 판정 + 남은 차이를 메울 작업 계획 (팀원 역량에 맞게 배정) */
 export async function planMilestoneWork({ mission, milestone, digest, agents, settings, teamLoad = '', deliverablesText = '', extraNote = '', keySuffix = '', refsExtra = {} }) {
@@ -1701,6 +1735,10 @@ export async function planMilestoneWork({ mission, milestone, digest, agents, se
 4) 이미 진행 중인 측정·예약·작업이 기준을 채우는 중이면 같은 일을 다시 배정하지 말고 tasks를 비운 채, report에 그 사실과 다음 판정 가능 날짜를 쓰세요.
 5) 대표님 고정 지침·최근 결정(매일 게시 같은 지속 지시 포함)과 어긋나는 판정을 하지 마세요.
 - 위 규칙으로 미충족이면, 완료 기준 달성에 꼭 필요한 핵심 작업만 고르세요.
+[작업 분류: 모든 작업에 category·needsCeo·publish를 반드시 채우세요]
+- 외부 공개 게시(블로그·SNS 업로드)는 category=publish, publish=true (게시 담당 Meta Muse에게 자동 배정).
+- 대표님 결재(needsCeo)는 돈·대외 게시/발송·방향 변경·코드 병합만. 조사·분석·원고·보고서는 needsCeo=none.
+- 판단이 갈리는 질문은 category=opinion 작업 1개로 만들면 의견 패널(피클·Cue·부이·인스팅스)에 동시에 묻고 팀장이 관점별로 취합합니다 (라운드당 1개까지).
 - 아직이면, 완료 기준 달성에 **꼭 필요한 핵심 작업 1~3개만** 배정하세요(최대 4개). 놀고 있는 봇을 채우기 위해 곁가지 조사·요약표·안내문구를 억지로 만들지 마세요.
 - 앱/코드 구현·배포·자동화·콘솔 실측처럼 목표가 분명한 실행 작업은 느린 비동기 봇을 거치지 말고 개발팀(Aside·AGY)에 바로 직행시키세요.
 - 이미 끝난 일을 반복하지 마세요. 업무 브리핑의 "절대 하지 말 것"을 지키세요.
