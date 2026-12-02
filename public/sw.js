@@ -1,4 +1,4 @@
-// v2026-12-02 badge
+// v2026-12-02 notify-icon
 // Network-First PWA Service Worker + Native Web Push Notification Handler for CEO Office
 
 self.addEventListener('install', (event) => {
@@ -43,7 +43,8 @@ self.addEventListener('push', (event) => {
       data.body = event.data.text();
     }
   }
-  const iconUrl = new URL('./icons/icon-192.png', swBaseUrl()).href;
+  // 알림 본문 오른쪽 큰 아이콘: 앱 아이콘(검은 바탕)은 원형으로 잘려 작게 보이면 검은 점처럼 보임 → 밝은 청록 바탕 전용 이미지 (12/2: 까맣게만 보이던 문제)
+  const iconUrl = new URL('./icons/notify-192.png', swBaseUrl()).href;
   // 상단 상태바 아이콘(badge)은 안드로이드가 흰색 실루엣으로만 그림 → 투명 배경 흰색 모양 전용 이미지 (12/2: 흰 네모로만 보이던 문제)
   const badgeUrl = new URL('./icons/badge-96.png', swBaseUrl()).href;
 
