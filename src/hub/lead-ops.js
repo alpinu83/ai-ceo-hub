@@ -378,6 +378,25 @@ export function createLeadTasks(db, mission, specs = [], source = 'lead_followup
 // ======================================================================
 export const MAX_MILESTONE_ROUNDS = 2;
 
+/** 팀장이 스스로 정한 대기(waitUntilIso)를 같은 마일스톤에서 연속으로 쓸 수 있는 최대 횟수 (무한 미루기 방지 → 넘으면 평소대로 진행·결재) */
+export const MAX_LEAD_WAITS = 2;
+
+/**
+ * 팀장이 준 다음 판정 시각(waitUntilIso)을 Date로 변환.
+ * 날짜만 있으면 그날 10:00 KST, 시간대 없는 시각(예: 2026-12-03T07:15:00)은 서버(UTC) 기준으로 읽히면 9시간 밀리므로 KST로 간주.
+ * 지금부터 1분 뒤 ~ 14일 이내 미래가 아니면 null.
+ */
+export function parseLeadWaitUntil(iso, nowMs = Date.now()) {
+  const s = String(iso || '').trim();
+  if (!s) return null;
+  let raw = s;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) raw = `${s}T10:00:00+09:00`;
+  else if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(s)) raw = `${s.replace(' ', 'T')}+09:00`;
+  const t = Date.parse(raw);
+  if (!Number.isFinite(t) || t <= nowMs + 60 * 1000 || t > nowMs + 14 * 86400000) return null;
+  return new Date(t);
+}
+
 export const opsCycleRunning = new Set();
 
 /** 프로젝트는 모두 운영 사이클(작전 계획 + 관문 결재)로 진행 */
@@ -405,16 +424,27 @@ export function milestoneDueAt(ms, now = new Date()) {
   const curY = kst.getUTCFullYear();
   const curM = kst.getUTCMonth() + 1;
   let best = null;
-  const push = (y, mo, d) => {
+  const push = (y, mo, d, hr = null, min = 0) => {
     if (!(mo >= 1 && mo <= 12 && d >= 1 && d <= 31)) return;
     let yy = y || curY;
     if (!y && mo < curM - 6) yy += 1; // 12월에 "1/5까지" → 내년
-    const t = Date.UTC(yy, mo - 1, d + 1, 1, 0, 0); // 다음 날 10:00 KST
+    // 구체 시각("12/03 07시", "2026-12-03 07:00")은 해당 KST 시각 + 15분 버퍼, 날짜만 있으면 다음 날 10:00 KST
+    const t =
+      hr !== null && hr >= 0 && hr <= 23
+        ? Date.UTC(yy, mo - 1, d, hr - 9, min + 15, 0)
+        : Date.UTC(yy, mo - 1, d + 1, 1, 0, 0);
     if (best === null || t > best) best = t;
   };
-  for (const m of text.matchAll(/(20\d{2})[-.\/]\s*(\d{1,2})[-.\/]\s*(\d{1,2})/g)) push(+m[1], +m[2], +m[3]);
+  for (const m of text.matchAll(/(20\d{2})[-.\/]\s*(\d{1,2})[-.\/]\s*(\d{1,2})(?:\s+(\d{1,2})(?::(\d{2})|\s*시))?/g)) {
+    push(+m[1], +m[2], +m[3], m[4] !== undefined ? +m[4] : null, m[5] !== undefined ? +m[5] : 0);
+  }
+  for (const m of text.matchAll(/(?<![\d.\/-])(\d{1,2})\s*\/\s*(\d{1,2})\s+(\d{1,2})(?::(\d{2})|\s*시)/g)) {
+    push(0, +m[1], +m[2], +m[3], m[4] !== undefined ? +m[4] : 0);
+  }
   for (const m of text.matchAll(/(?<![\d.\/-])(\d{1,2})\s*\/\s*(\d{1,2})\s*(?=까지|이후|부터|일|\(|에\s|~)/g)) push(0, +m[1], +m[2]);
-  for (const m of text.matchAll(/(\d{1,2})\s*월\s*(\d{1,2})\s*일/g)) push(0, +m[1], +m[2]);
+  for (const m of text.matchAll(/(\d{1,2})\s*월\s*(\d{1,2})\s*일(?:\s+(\d{1,2})(?::(\d{2})|\s*시))?/g)) {
+    push(0, +m[1], +m[2], m[3] !== undefined ? +m[3] : null, m[4] !== undefined ? +m[4] : 0);
+  }
   return best === null ? null : new Date(best);
 }
 
@@ -449,18 +479,32 @@ export function deliverablesTextFor(mission, limit = 10) {
   return out.join('\n');
 }
 
-export function createStageGate(db, mission, ms, { reason = '', report = '', outcome = 'pass' } = {}) {
+export function createStageGate(db, mission, ms, { reason = '', report = '', outcome = 'pass', gateBrief = null, updatedDoneWhen = '' } = {}) {
   const pending = db.approvals.find((a) => a.missionId === mission.id && a.kind === 'stage_gate' && a.status === 'pending');
   if (pending) return pending;
+  // 대표님 최신 결정으로 완료 기준이 갱신됐다면 결재 상신 전에 먼저 정합화
+  if (updatedDoneWhen && String(updatedDoneWhen).trim()) {
+    ms.doneWhen = String(updatedDoneWhen).trim().slice(0, 300);
+  }
+  const gb = gateBrief && typeof gateBrief === 'object' ? gateBrief : null;
+  const freshDecisions = Array.isArray(gb?.newDecisionsOnly) ? gb.newDecisionsOnly.filter(Boolean) : [];
+  const alreadyDecided = Array.isArray(gb?.alreadyDecided) ? gb.alreadyDecided.filter(Boolean) : [];
+  const unverified = Array.isArray(gb?.unverifiedClaims) ? gb.unverifiedClaims.filter(Boolean) : [];
+  const keyRisks = Array.isArray(gb?.keyRisks) ? gb.keyRisks.filter(Boolean) : [];
+  const leadRec = String(gb?.recommendation || '').trim();
+  const decisionLine = freshDecisions.length ? freshDecisions.join(' / ') : ms.decision || '';
+  if (freshDecisions.length) ms.decision = decisionLine.slice(0, 240);
+
   // 승인했을 때 실제로 일어날 일을 결재 제목·권고에 그대로 적음 (12/1: '범위 제외'·'기준 미달'을 '통과'로 승인해 완료로 기록된 사고 대응)
   const gateOutcome = outcome === 'cancel' ? 'cancel' : outcome === 'stuck' ? 'stuck' : 'pass';
   const titlePrefix = gateOutcome === 'cancel' ? '[범위 제외 확인]' : gateOutcome === 'stuck' ? '[진행 방향 결정]' : '[관문 결재]';
-  const actionText =
+  const baseActionText =
     gateOutcome === 'cancel'
       ? "승인하면 이 마일스톤을 '범위 제외'(완료 아님)로 닫고 다음 단계로 넘어갑니다. 계속해야 할 일이면 반려하거나 메모로 알려 주세요."
       : gateOutcome === 'stuck'
         ? "승인하면 같은 마일스톤을 처음부터 다시 진행합니다(완료 처리 아님). 기준 미달인 채로 끝내려면 메모에 '완료'라고, 이 일을 빼려면 '범위 제외'라고 적어 주세요."
         : '승인하면 이 관문을 통과한 것으로 보고 팀장이 다음 마일스톤을 바로 진행합니다. 수정 지시를 주시면 메모대로 계획을 고쳐 다시 진행합니다.';
+  const actionText = leadRec ? `팀장 권고: ${leadRec}\n\n${baseActionText}` : baseActionText;
   const apr = {
     id: uid('apr'),
     missionId: mission.id,
@@ -471,14 +515,17 @@ export function createStageGate(db, mission, ms, { reason = '', report = '', out
     gateOutcome,
     title: `${titlePrefix} ${ms.title}`,
     category: '관문 결재',
-    riskLevel: 'low',
+    riskLevel: keyRisks.length ? 'medium' : 'low',
     estimatedCostKRW: 0,
     depositKRW: 0,
     summary: [
       reason ? `왜 결재가 필요한가: ${reason}` : '',
-      ms.decision ? `결정할 것: ${ms.decision}` : '',
+      decisionLine ? `결정할 것: ${decisionLine}` : '',
+      alreadyDecided.length ? `이미 확정된 기준 (재질문 제외):\n${alreadyDecided.map((x) => `- ${x}`).join('\n')}` : '',
       `완료 기준: ${ms.doneWhen}`,
       report ? `지금까지: ${report}` : '',
+      unverified.length ? `미확인 · 근거 확인 필요:\n${unverified.map((x) => `- ${x}`).join('\n')}` : '',
+      keyRisks.length ? `핵심 리스크 (팀장 사전 점검):\n${keyRisks.map((x) => `- ${x}`).join('\n')}` : '',
       deliverablesTextFor(mission, 6) ? `관련 결과물:\n${deliverablesTextFor(mission, 6)}` : ''
     ]
       .filter(Boolean)
@@ -496,7 +543,7 @@ export function createStageGate(db, mission, ms, { reason = '', report = '', out
   // 관문 결재에는 상위 AI 자문을 붙여 대표님 판단을 도움 (설정에서 끌 수 있음)
   const osCfgGate = getOutsourcingSettings(db.settings);
   if (osCfgGate.enabled && osCfgGate.consultMode !== 'off') requestConsultForApproval(db, apr);
-  leadSay(db, mission, '관문 결재 상신', `"${ms.title}"은 대표님 결정이 필요한 관문이라 결재함에 올렸습니다.${ms.decision ? ` 결정할 것: ${ms.decision}` : ''}`);
+  leadSay(db, mission, '관문 결재 상신', `"${ms.title}"은 대표님 결정이 필요한 관문이라 결재함에 올렸습니다.${decisionLine ? ` 결정할 것: ${decisionLine}` : ''}`);
   return apr;
 }
 
@@ -520,7 +567,10 @@ export function correctMilestone(db, missionId, milestoneId, { status, note = ''
   }
   if (status === 'done' || status === 'cancelled') ms.doneAt = new Date().toISOString();
   else delete ms.doneAt;
-  if (status === 'todo' || status === 'waiting') ms.rounds = 0;
+  if (status === 'todo' || status === 'waiting') {
+    ms.rounds = 0;
+    delete ms.leadWaits;
+  }
   if (note) ms.decisionNote = String(note).slice(0, 400);
   if (stage && m.plan) m.plan.stage = String(stage).slice(0, 120);
   appendLog(db, 'CEO', `[${m.title}] 마일스톤 정정: "${ms.title}" ${prev} → ${status}${note ? ` (${String(note).slice(0, 120)})` : ''}`, 'info');
@@ -575,6 +625,7 @@ export async function handleStageGateDecision(apr, decision, note = '') {
     } else if (outcome === 'stuck' && !wantsDone) {
       ms.status = 'todo';
       ms.rounds = 0;
+      delete ms.leadWaits;
       ms.decisionNote = memo || '대표님 승인 · 같은 마일스톤 다시 진행';
     } else {
       ms.status = 'done';
@@ -1131,13 +1182,23 @@ export async function opsCycle(missionId, { depth = 0, fillIdle = null, fillSlot
         registerDeliverable(db, m, synth, { name: '총괄 팀장 (취합)' });
       }
     }
+    // 팀장이 최신 대표님 결정에 맞춰 완료 기준을 갱신했다면 즉시 반영
+    if (work.updatedDoneWhen && String(work.updatedDoneWhen).trim()) {
+      const nextDoneWhen = String(work.updatedDoneWhen).trim().slice(0, 300);
+      if (nextDoneWhen !== msNow.doneWhen) {
+        // 완료 기준이 조용히 바뀌지 않도록 이전·새 기준을 활동 기록에 남김 (대표님 확인용)
+        appendLog(db, '총괄 팀장', `[${m.title}] 완료 기준 갱신: "${msNow.title}" — 이전: ${String(msNow.doneWhen || '').slice(0, 160)} → 새 기준: ${nextDoneWhen.slice(0, 160)}`, 'info');
+        msNow.doneWhen = nextDoneWhen;
+      }
+    }
     // 판정 안전장치 (12/1 사고: 날짜가 남은 측정을 완료로, 다른 프로젝트로 옮긴 일을 완료로 관문 통과)
     // 팀장이 report 첫머리에 [범위 제외]라고 명시했을 때만 (다른 마일스톤 이야기 속 '이관' 언급으로 잘못 닫지 않게)
     const dropped = /^\s*\[범위 제외\]/.test(String(work.report || ''));
     const notDue = milestoneNotDueYet(msNow);
+    const gateOpts = { gateBrief: work.gateBrief, updatedDoneWhen: work.updatedDoneWhen };
     if (dropped) {
       if (msNow.gate) {
-        createStageGate(db, m, msNow, { reason: '이 마일스톤은 다른 프로젝트로 옮겼거나 범위에서 뺀 일입니다. 완료가 아니라 범위 제외로 닫을지 정해 주세요.', report: work.report, outcome: 'cancel' });
+        createStageGate(db, m, msNow, { ...gateOpts, reason: '이 마일스톤은 다른 프로젝트로 옮겼거나 범위에서 뺀 일입니다. 완료가 아니라 범위 제외로 닫을지 정해 주세요.', report: work.report, outcome: 'cancel' });
         saveDb(db);
         await flushCloudBackup(db);
         return null;
@@ -1153,7 +1214,25 @@ export async function opsCycle(missionId, { depth = 0, fillIdle = null, fillSlot
     if (notDue && (work.milestoneDone || !work.tasks.length || Number(msNow.rounds || 0) >= MAX_MILESTONE_ROUNDS)) {
       msNow.status = 'waiting';
       msNow.waitUntil = notDue.toISOString();
-      leadSay(db, m, '기한 대기', `"${msNow.title}"은 완료 기준 날짜 전이라 ${kstLabel(notDue)} 이후 데이터로 판정합니다. 그 전에는 완료 처리·관문 결재를 하지 않습니다.${work.report ? ` ${work.report}` : ''}`);
+      leadSay(db, m, '기한 대기', `"${msNow.title}"은 완료 기준 시각 전이라 ${kstLabel(notDue)} 이후 데이터로 판정합니다. 그 전에는 완료 처리·관문 결재를 하지 않습니다.${work.report ? ` ${work.report}` : ''}`);
+      saveDb(db);
+      await flushCloudBackup(db);
+      return null;
+    }
+    // 팀장이 명시한 외부 스케줄·색인 반영 대기 시각(최대 14일 이내 미래)이면 성급한 '2번 시도 미달' 결재 대신 기한 대기로 전환
+    // 같은 마일스톤에서 MAX_LEAD_WAITS번 넘게 스스로 미루면 대기 대신 평소대로 진행(작업 배정 또는 진행 방향 결재)
+    const leadWaitDate = !work.milestoneDone && work.waitUntilIso ? parseLeadWaitUntil(work.waitUntilIso) : null;
+    if (leadWaitDate && Number(msNow.leadWaits || 0) < MAX_LEAD_WAITS) {
+      msNow.status = 'waiting';
+      msNow.waitUntil = leadWaitDate.toISOString();
+      msNow.manualWaitUntil = true;
+      msNow.leadWaits = Number(msNow.leadWaits || 0) + 1;
+      leadSay(
+        db,
+        m,
+        '기한 대기',
+        `"${msNow.title}"은 ${kstLabel(leadWaitDate)} 이후 다시 판정합니다.${work.waitReason ? ` 사유: ${work.waitReason}` : work.report ? ` ${work.report}` : ''}`
+      );
       saveDb(db);
       await flushCloudBackup(db);
       return null;
@@ -1162,7 +1241,7 @@ export async function opsCycle(missionId, { depth = 0, fillIdle = null, fillSlot
       // 쇼츠 자동 운영 프로젝트는 관문 결재 없이 다음 단계로 (단, 3번 실패한 경우는 아래에서 대표님께 올림)
       const autoGate = msNow.gate && isShortsAutopilotMission(db, m);
       if (msNow.gate && !autoGate) {
-        createStageGate(db, m, msNow, { reason: '마일스톤 결과가 나와 대표님 결정이 필요합니다.', report: work.report });
+        createStageGate(db, m, msNow, { ...gateOpts, reason: '마일스톤 결과가 나와 대표님 결정이 필요합니다.', report: work.report });
         saveDb(db);
         await flushCloudBackup(db);
         return null;
@@ -1175,7 +1254,7 @@ export async function opsCycle(missionId, { depth = 0, fillIdle = null, fillSlot
       return opsCycle(missionId, { depth: depth + 1 });
     }
     if (Number(msNow.rounds || 0) >= MAX_MILESTONE_ROUNDS || !work.tasks.length) {
-      createStageGate(db, m, msNow, { reason: `${MAX_MILESTONE_ROUNDS}번 시도했지만 완료 기준에 못 미쳤습니다. 방향을 정해 주세요.`, report: work.report, outcome: 'stuck' });
+      createStageGate(db, m, msNow, { ...gateOpts, reason: `${MAX_MILESTONE_ROUNDS}번 시도했지만 완료 기준에 못 미쳤습니다. 방향을 정해 주세요.`, report: work.report, outcome: 'stuck' });
       saveDb(db);
       await flushCloudBackup(db);
       return null;
