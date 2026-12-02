@@ -1,7 +1,8 @@
 // hub/outsourcing-bridge.js: server.js에서 분리 (공유 로직)
 import { createDesignApproval } from './dev-policy.js';
 import { onReportConsultSubmitted } from './project-report.js';
-import { OUTSOURCE_WORKER_LABELS, assignRequest, cancelRequest, createOutsourcingRequest, describeRolesLine, describeRouting, findRequest, getOutsourcingSettings, listRequests, releaseExpiredLeases, resolveTarget, resumeRequest, setOutsourcingHandlers, shortenForeignLeases, submitResult, wantsTwoStage } from '../outsourcing.js';
+import { OUTSOURCE_WORKER_LABELS, WORKER_CAPS, assignRequest, cancelRequest, createOutsourcingRequest, describeRolesLine, describeRouting, findRequest, getOutsourcingSettings, listRequests, releaseExpiredLeases, resolveTarget, resumeRequest, setOutsourcingHandlers, shortenForeignLeases, submitResult, wantsTwoStage } from '../outsourcing.js';
+import { agyUsageLimited } from '../subscription-usage.js';
 import { appendLog, flushCloudBackup, loadDb, saveDb } from '../store.js';
 import { buildMissionDigest, escapeTelegramHtml, findOutputViolations, rememberFact } from '../lead-engine.js';
 import { createApprovalForTask } from '../orchestrator.js';
@@ -485,12 +486,59 @@ export async function handleOutsourceTelegramCallback(action, id) {
   }
 }
 
-/** 워치독: 잡고 사라진 요청 다시 열기, 저장소에 열린 협업 PR 자동 감지, 오래 방치된 요청 알림 */
+/**
+ * pinnedWorker(antigravity/aside)가 오프라인(30분+ 미접속)이거나 한도 소진 상태로
+ * 2시간 이상 open 요청을 가져가지 못할 때, 온라인 상태인 대체 개발자(aside↔antigravity)로 자동 이관.
+ * PR 브랜치 전담 검수/재작업(reviewStage)이나 양쪽 다 오프라인인 경우는 건드리지 않음.
+ */
+export function autoFallbackStalledPinned(db, now = Date.now(), { stallMs = 2 * 3600 * 1000, offlineMs = 30 * 60 * 1000, onlineMs = 10 * 60 * 1000 } = {}) {
+  const seenMs = (worker) => {
+    const iso = db.agentConnections?.[`worker:${worker}`]?.lastSeenAt || '';
+    const t = Date.parse(iso);
+    return Number.isFinite(t) ? now - t : Infinity;
+  };
+  const moved = [];
+  for (const r of listRequests(db, { status: 'open' })) {
+    if (r.reviewStage) continue;
+    const from = r.pinnedWorker;
+    if (!['antigravity', 'aside'].includes(from)) continue;
+    const age = now - Date.parse(r.updatedAt || r.createdAt || 0);
+    if (!Number.isFinite(age) || age < stallMs) continue;
+    const fromOffline = seenMs(from) > offlineMs || (from === 'antigravity' && agyUsageLimited(db));
+    if (!fromOffline) continue;
+    const to = from === 'antigravity' ? 'aside' : 'antigravity';
+    if (!WORKER_CAPS[to]?.includes(r.kind)) continue;
+    if (seenMs(to) > onlineMs) continue;
+    if (to === 'antigravity' && agyUsageLimited(db)) continue;
+    const nowIso = new Date(now).toISOString();
+    r.pinnedWorker = to;
+    r.worker = to;
+    if (to === 'aside' && r.codeWorkflow === 'agy_then_aside') r.codeWorkflow = '';
+    r.updatedAt = nowIso;
+    r.queuedAt = nowIso;
+    r.reminded = false;
+    (r.history ||= []).push({ at: nowIso, event: `auto_fallback:${from}->${to}`, by: 'watchdog' });
+    appendLog(db, '협업 창구', `${r.id} "${r.title}" — ${OUTSOURCE_WORKER_LABELS[from]} 2시간+ 미착수(오프라인/한도) → 온라인 ${OUTSOURCE_WORKER_LABELS[to]}로 자동 이관`, 'info');
+    moved.push({ id: r.id, title: r.title, from, to });
+  }
+  return moved;
+}
+
+/** 워치독: 잡고 사라진 요청 다시 열기, 오프라인 고정 작업자 자동 우회, 저장소에 열린 협업 PR 자동 감지, 오래 방치된 요청 알림 */
 export async function outsourcingWatch() {
   const db = loadDb();
   const released = releaseExpiredLeases(db);
   if (released.length) appendLog(db, '협업 창구', `작업 시간이 지난 요청 다시 열기: ${released.join(', ')}`, 'info');
   const now = Date.now();
+  const moved = autoFallbackStalledPinned(db, now);
+  for (const m of moved) {
+    sendTelegramReport(
+      db.settings,
+      `협업 자동 이관 ${m.id}`,
+      `"${m.title}"이(가) ${OUTSOURCE_WORKER_LABELS[m.from]}에서 2시간 이상 처리되지 않아(오프라인/한도) 온라인 ${OUTSOURCE_WORKER_LABELS[m.to]}로 자동 넘겼습니다.`,
+      `outfallback:${m.id}`
+    ).catch(() => {});
+  }
   for (const r of listRequests(db, { status: 'open' })) {
     if (!r.reminded && now - Date.parse(r.updatedAt || r.createdAt) > 2 * 3600 * 1000) {
       r.reminded = true;

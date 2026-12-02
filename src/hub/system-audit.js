@@ -14,6 +14,7 @@ import { leadSay } from './missions.js';
 import { notifyAllApprovalChannels } from './notify.js';
 import { notifyOutsourceCreated } from './task-results.js';
 import { resolveDevPolicyRoute } from './dev-policy.js';
+import { currentMilestone, isOpsMission, milestoneDueAt } from './lead-ops.js';
 
 const BOT_IDS = ['agent_cue', 'agent_pickle', 'agent_muse', 'agent_vooy', 'agent_instinct'];
 const DEV_IDS = ['agent_aside', 'agent_agy'];
@@ -186,6 +187,80 @@ export function collectSystemAuditTelemetry(db, { windowHours = 48, now = Date.n
   const expiredLeadJobs = leadJobs.filter((j) => ['expired', 'invalid'].includes(j.status) && inWindow(j.updatedAt || j.createdAt)).length;
   const staleReviewPending = tasks.filter((t) => t.status === 'review_pending' && ageHours(t.updatedAt || t.createdAt) >= 1).length;
 
+  // 6) 선제 감지: 의미 없이 멈춘 프로젝트 · 장기 미착수 협업 · 쇼츠 제작기 정체 · 타 프로젝트 혼입 작업
+  const stalledProjects = [];
+  for (const m of db?.missions || []) {
+    if (!isOpsMission(m) || m.status === 'completed') continue;
+    const ms = currentMilestone(m.plan);
+    const hasOpenTask = tasks.some(
+      (t) =>
+        t.missionId === m.id &&
+        ['queued', 'running', 'awaiting_bridge', 'awaiting_approval', 'outsourced', 'review_pending'].includes(t.status)
+    );
+    const hasPendingApr = approvals.some((a) => a.missionId === m.id && a.status === 'pending');
+    const hasOpenLeadJob = leadJobs.some((j) => ['open', 'claimed'].includes(j.status) && j.missionId === m.id);
+    if (hasOpenTask || hasPendingApr || hasOpenLeadJob) continue;
+    const falseWaiting =
+      ms?.status === 'waiting' && ms.waitUntil && Date.parse(ms.waitUntil) > now && !ms.manualWaitUntil && !milestoneDueAt(ms, new Date(now));
+    const validWaiting = ms?.status === 'waiting' && ms.waitUntil && Date.parse(ms.waitUntil) > now && !falseWaiting;
+    if (validWaiting) continue;
+    const lastPlanH = ageHours(db?.leadState?.missions?.[m.id]?.lastPlanAt || m.updatedAt || m.createdAt);
+    if (falseWaiting || ms?.status === 'blocked' || m.plan?.needsReplan || lastPlanH >= 2) {
+      stalledProjects.push({
+        missionId: m.id,
+        title: clip(m.title, 60),
+        milestoneStatus: ms?.status || 'no_plan',
+        milestoneTitle: clip(ms?.title || '', 55),
+        reason: falseWaiting
+          ? '유효 기한 없는 오판 waiting 대기'
+          : ms?.status === 'blocked'
+            ? '마일스톤 blocked(재계획 미진행)'
+            : m.plan?.needsReplan
+              ? '재계획(needsReplan) 미실행'
+              : `진행 작업·결재 0건으로 ${lastPlanH}h째 유휴 정지`
+      });
+    }
+  }
+
+  const stalledOutsourcing = (db?.outsourcing || [])
+    .filter((r) => r && r.status === 'open' && ageHours(r.updatedAt || r.createdAt) >= 2)
+    .slice(0, 8)
+    .map((r) => ({
+      requestId: r.id,
+      title: clip(r.title, 65),
+      worker: r.pinnedWorker || r.worker || 'auto',
+      ageHours: ageHours(r.updatedAt || r.createdAt)
+    }));
+
+  const shortsQueueStalls = [];
+  const shortsJobs = Array.isArray(db?.shorts?.jobs) ? db.shorts.jobs : [];
+  for (const j of shortsJobs) {
+    if (j?.status !== 'queued') continue;
+    if (j.retryAfter && Date.parse(j.retryAfter) > now) continue;
+    const h = ageHours(j.updatedAt || j.createdAt);
+    if (h >= 1) {
+      shortsQueueStalls.push({ jobId: j.id, title: clip(j.script?.title || j.id, 55), ageHours: h, kickError: db?.shorts?.lastKickError || '' });
+    }
+  }
+  if (!shortsQueueStalls.length && db?.shorts?.lastKickError) {
+    shortsQueueStalls.push({ jobId: '-', title: '쇼츠 제작기 즉시 호출 오류', ageHours: 0, kickError: clip(db.shorts.lastKickError, 120) });
+  }
+
+  // 프로젝트 무관 유령 작업(예: 부동산 프로젝트에 네이버 블로그 발행 작업이 섞임)
+  const crossProjectTasks = [];
+  for (const t of tasks) {
+    if (['completed', 'rejected'].includes(t.status)) continue;
+    const m = missionsById[t.missionId];
+    if (!m) continue;
+    const mTxt = `${m.title || ''} ${m.directive || ''} ${m.siteUrl || ''}`;
+    const tTxt = `${t.title || ''}`;
+    if (/네이버\s*블로그|blog\.naver/i.test(tTxt) && !/블로그|blog|엔지니어/i.test(mTxt)) {
+      crossProjectTasks.push({ taskId: t.id, missionTitle: clip(m.title, 45), title: clip(t.title, 65), detail: '네이버 블로그 작업이 무관한 프로젝트에 혼입됨' });
+    } else if (/쇼츠\s*대본|구국열사/i.test(tTxt) && !/쇼츠|shorts|유튜브/i.test(mTxt)) {
+      crossProjectTasks.push({ taskId: t.id, missionTitle: clip(m.title, 45), title: clip(t.title, 65), detail: '쇼츠 작업이 무관한 프로젝트에 혼입됨' });
+    }
+  }
+
   const anomalyScore =
     botStats.reduce((sum, b) => sum + b.staleOpenCount + b.revisionNeededCount + b.blockedCount, 0) +
     limitationPatterns.length +
@@ -193,12 +268,16 @@ export function collectSystemAuditTelemetry(db, { windowHours = 48, now = Date.n
     ceoRejections.length +
     failedDeploys.length +
     expiredLeadJobs +
-    staleReviewPending;
+    staleReviewPending +
+    stalledProjects.length * 2 +
+    stalledOutsourcing.length * 2 +
+    shortsQueueStalls.length * 2 +
+    crossProjectTasks.length;
 
   // 요약 마크다운 (팀장 프롬프트 입력용)
   const lines = [
     `[전사 운영 텔레메트리 — 최근 ${windowHours}시간 · 기준 ${kstParts(new Date(now)).date} ${kstParts(new Date(now)).time} KST]`,
-    `- 총 이상 신호 지수: ${anomalyScore}건 (보류 ${blockedTasks.length} · 배정 불일치 ${assignmentMismatches.length} · 봇 한계 보고 ${limitationPatterns.length} · 대표님 반려/수정 ${ceoRejections.length} · 배포 실패 ${failedDeploys.length} · 팀장 업무함 만료 ${expiredLeadJobs} · 1시간+ 검수대기 ${staleReviewPending})`,
+    `- 총 이상 신호 지수: ${anomalyScore}건 (멈춘 프로젝트 ${stalledProjects.length} · 2h+ 미착수 협업 ${stalledOutsourcing.length} · 쇼츠 제작 정체 ${shortsQueueStalls.length} · 무관 작업 혼입 ${crossProjectTasks.length} · 보류 ${blockedTasks.length} · 배정 불일치 ${assignmentMismatches.length} · 봇 한계 보고 ${limitationPatterns.length} · 대표님 반려/수정 ${ceoRejections.length} · 배포 실패 ${failedDeploys.length} · 팀장 업무함 만료 ${expiredLeadJobs} · 1시간+ 검수대기 ${staleReviewPending})`,
     '',
     '### 1. 봇·개발팀 가동 및 정체 현황',
     ...botStats.map(
@@ -234,6 +313,13 @@ export function collectSystemAuditTelemetry(db, { windowHours = 48, now = Date.n
     for (const b of blockedTasks) lines.push(`- [보류 ${b.taskId}] (${b.assignee}) "${b.title}" — ${b.reason}`);
     for (const f of failedDeploys) lines.push(`- [배포실패 ${f.approvalId}] "${f.title}" (${f.status}) — ${f.error}`);
   }
+  if (stalledProjects.length || stalledOutsourcing.length || shortsQueueStalls.length || crossProjectTasks.length) {
+    lines.push('', '### 6. 선제 감지: 멈춘 프로젝트·협업·쇼츠 제작·무관 작업 혼입');
+    for (const p of stalledProjects) lines.push(`- [멈춘 프로젝트 ${p.missionId}] "${p.title}" (${p.milestoneStatus}: ${p.milestoneTitle || '계획 없음'}) — ${p.reason}`);
+    for (const o of stalledOutsourcing) lines.push(`- [미착수 협업 ${o.requestId}] "${o.title}" (배정: ${o.worker}, ${o.ageHours}h 방치)`);
+    for (const s of shortsQueueStalls) lines.push(`- [쇼츠 제작 정체 ${s.jobId}] "${s.title}" (${s.ageHours}h 대기${s.kickError ? `, 호출오류: ${s.kickError}` : ''})`);
+    for (const c of crossProjectTasks) lines.push(`- [무관 작업 혼입 ${c.taskId}] 프로젝트 "${c.missionTitle}" 안에 "${c.title}" — ${c.detail}`);
+  }
 
   return {
     generatedAt: new Date(now).toISOString(),
@@ -248,6 +334,10 @@ export function collectSystemAuditTelemetry(db, { windowHours = 48, now = Date.n
     failedDeploys,
     expiredLeadJobs,
     staleReviewPending,
+    stalledProjects,
+    stalledOutsourcing,
+    shortsQueueStalls,
+    crossProjectTasks,
     summaryMarkdown: lines.join('\n').slice(0, 5000)
   };
 }
