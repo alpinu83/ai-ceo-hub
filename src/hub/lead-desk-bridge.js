@@ -12,6 +12,46 @@ import { DEV_TEAM, dispatchDevTeamTask } from './dev-policy.js';
 import { leadSay } from './missions.js';
 import { resumeSystemAudit } from './system-audit.js';
 import { resumeProjectReport } from './project-report.js';
+import { agyLeadName } from '../lead-desk.js';
+import { appendMessage } from '../store.js';
+import { sendTelegramText } from '../telegram.js';
+
+/** AGY 팀장이 회의실 대표님 말씀에 답을 내면 회의실(텔레그램에서 온 말이면 텔레그램도)에 올림 */
+export async function postLeadChatAnswer(jobId, refs = {}) {
+  const db = loadDb();
+  const j = (db.leadJobs || []).find((x) => x.id === jobId);
+  if (!j || j.status !== 'done') return null;
+  const r = j.result || {};
+  const reply = String(r.reply || r.answer || r.text || '').trim();
+  j.status = 'used';
+  j.updatedAt = new Date().toISOString();
+  if (!reply) {
+    appendLog(db, '회의실', `AGY 팀장 답변(${j.id})이 비어 있어 올리지 않았습니다.`, 'warning');
+    saveDb(db);
+    return null;
+  }
+  const msg = appendMessage(db, {
+    missionId: refs.missionId || '',
+    senderId: 'agent_gemini_neon',
+    senderName: agyLeadName(db),
+    senderRole: '총괄 팀장 · AGY',
+    senderShortCode: 'AG',
+    senderAccent: '#0E6245',
+    targetAgentId: 'ceo',
+    statusText: 'AGY 팀장 답변',
+    type: 'reply',
+    text: reply.slice(0, 3000)
+  });
+  appendLog(db, '회의실', `AGY 팀장이 대표님 말씀에 답했습니다 (${j.id}).`, 'info');
+  saveDb(db);
+  await flushCloudBackup(db);
+  const tg = db.settings?.telegram || {};
+  if (refs.channel === 'telegram' && tg.botToken && tg.chatId) {
+    const safe = reply.slice(0, 1500).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    await sendTelegramText(tg.botToken, tg.chatId, `<b>${agyLeadName(db)}</b>: ${safe}`).catch(() => {});
+  }
+  return msg;
+}
 
 const STALE_BRIDGE_MS = 45 * 60 * 1000; // 오프라인 봇이 45분 동안 가져가지 않으면 즉시 재배정
 const STUCK_BRIDGE_MS = 2 * 3600 * 1000; // 접속은 하는데 2시간째 처리 안 하면 즉시 재배정
@@ -101,7 +141,8 @@ export async function resumeReviewTask(taskId) {
   return out;
 }
 
-setLeadJobHandler(async ({ purpose, refs = {} }) => {
+setLeadJobHandler(async ({ id, purpose, refs = {} }) => {
+  if (purpose === 'chat') return postLeadChatAnswer(id, refs);
   if (purpose === 'review' && refs.taskId) return resumeReviewTask(refs.taskId);
   if (purpose === 'system_audit' && refs.auditKey) return resumeSystemAudit(refs.auditKey);
   if (purpose === 'report' && refs.missionId && refs.reportSlot) return resumeProjectReport(refs.missionId, refs.reportSlot);
