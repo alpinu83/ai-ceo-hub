@@ -2754,6 +2754,46 @@ async function runTests() {
       assert.equal(nf.status, 404);
     }
 
+    // 36. v3 1단계 보완: 보고 문장 자르기·항목 수 제한, 상태 메모 정리, 앱인토스 지표 key
+    {
+      const prMod = await import('../src/hub/project-report.js');
+      const { clampSentence, formatProjectReport } = prMod;
+      assert.equal(clampSentence('짧은 문장', 120), '짧은 문장');
+      const c1 = clampSentence('항목 A, 항목 B, 항목 C, 항목 D, 항목 E, 항목 F, 항목 G', 20);
+      assert.ok(c1.endsWith('…') && c1.length <= 20, 'clamped with ellipsis within the limit');
+      assert.ok(/C…$/.test(c1), 'cut at a clause boundary, not mid-word: ' + c1);
+      const c2 = clampSentence('기준금리 3.25% 전월세 전환 상한을 계산한 글을 오늘 오후에 발행할 예정이며 이미지 2장과 태그 8개를 넣습니다', 30);
+      assert.ok(!/3\.…$|3…$/.test(c2) && c2.length <= 30, 'decimal point is not a sentence boundary: ' + c2);
+      const long = '가'.repeat(400);
+      const txt = formatProjectReport({ title: '테스트' }, { headline: long, numbers: Array.from({ length: 9 }, (_, i) => ({ label: 'n' + i, value: String(i), asOf: '12/2' })), done: ['한 일 1', '한 일 2', '한 일 3', '한 일 4'], issues: ['한 일 1', '문제 1'], next: ['다음 1'], ceoDecisions: ['결정 1', '결정 2', '결정 3'] }, '2026-12-02 08:30');
+      assert.ok(!txt.includes('가'.repeat(141)), 'headline limited to 140');
+      assert.equal((txt.match(/^· n\d/gm) || []).length, 6, 'numbers limited to 6');
+      assert.ok(!txt.includes('한 일 4'), 'done limited to 3');
+      assert.equal((txt.match(/한 일 1/g) || []).length, 1, 'no duplicate item across sections');
+      assert.ok(!txt.includes('결정 3'), 'ceo decisions limited to 2');
+
+      const storeMod2 = await import('../src/store.js');
+      const { isStatusNoteFact, migrateStatusNoteFacts } = storeMod2;
+      assert.equal(isStatusNoteFact('대표님 상시 지침(결재 메모): 이미 완료된 영상 주제임'), true);
+      assert.equal(isStatusNoteFact('대표님 바로 지시: 그건 이미 처리했어'), true);
+      assert.equal(isStatusNoteFact('대표님 바로 지시: 앞으로 티스토리는 하지 마'), false, 'real directive stays');
+      assert.equal(isStatusNoteFact('대표님 상시 지침: 매일 경제 글 2개 게시, 이미 완료된 글은 다시 올리지 말 것'), false, 'imperative marker keeps it');
+      assert.equal(isStatusNoteFact('[관문 통과] 이미 완료된 단계'), false, 'only CEO directive facts are touched');
+      const mdb = { settings: {}, logs: [], memory: { facts: [{ id: 'a', text: '대표님 상시 지침(결재 메모): 이미 완료된 영상 주제임', pinned: true }, { id: 'b', text: '대표님 바로 지시: 앞으로 피클 말고 Muse로 게시', pinned: true }] } };
+      assert.equal(migrateStatusNoteFacts(mdb), 1);
+      assert.deepEqual(mdb.memory.facts.map((f) => f.id), ['b']);
+      assert.equal(migrateStatusNoteFacts(mdb), 0, 'runs once');
+
+      const factsMod2 = await import('../src/hub/facts.js');
+      assert.equal(factsMod2.defaultMetricKey({ goal: { metric: '월 수익' } }), 'ait_revenue_month');
+      const mm = { goal: { metric: '월 수익', target: 1000000, current: 0 } };
+      factsMod2.upsertMissionMetrics(mm, [{ key: 'ait_revenue_month', value: 420 }, { key: 'ait_dau', value: 12 }]);
+      assert.equal(mm.facts.metrics.find((x) => x.key === 'ait_dau').label, '앱인토스 일 이용자(DAU)', 'known label filled in');
+      assert.equal(mm.facts.metrics.find((x) => x.key === 'ait_revenue_month').unit, '원');
+      assert.equal(factsMod2.applyGoalFromFacts(mm), true);
+      assert.equal(mm.goal.current, 420, 'monthly revenue goal follows ait_revenue_month');
+    }
+
     // Clean reset after tests
     await fetch(`${BASE}/api/reset`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: 'RESET-ALL-DATA' }) });
     console.log('✅ All AI CEO Hub E2E tests (REST + Continuous Project Loop + Team Lead Chat + Official MCP SDK + Async Pickle HTTPS Inbox + Heartbeat + Cascade Delete + Web Push + Telegram) passed!');
