@@ -2794,6 +2794,56 @@ async function runTests() {
       assert.equal(mm.goal.current, 420, 'monthly revenue goal follows ait_revenue_month');
     }
 
+    // 37. v3 2단계: 구조화 결재 필드 우선, 같은 목적 중복 차단, 팀장 루프 묶기, 의견 패널
+    {
+      const pol2 = await import('../src/hub/approval-policy.js');
+      const blogM = { title: '네이버 블로그 「엔지니어의 돈 계산 노트」 운영', directive: '블로그 운영 — 매일 경제 글 2건 게시' };
+      assert.equal(pol2.shouldRaiseCeoApproval({ task: { title: '결제 수단 조사', category: 'research', needsCeo: 'none' } }).raise, false, 'structured none beats the 결제 keyword');
+      assert.equal(pol2.shouldRaiseCeoApproval({ task: { title: '자료 정리', needsCeo: 'money' } }).raise, true, 'structured money raises');
+      assert.equal(pol2.shouldRaiseCeoApproval({ task: { title: '오늘 글 올리기', category: 'publish' }, mission: blogM }).raise, false, 'publish in a blog-operation project is pre-approved');
+      assert.equal(pol2.shouldRaiseCeoApproval({ task: { title: '오늘 글 올리기', category: 'publish' }, mission: { title: '신사업', directive: '조사' } }).reason, 'external');
+      assert.equal(pol2.isPublishTask({ title: '네이버 블로그 글 발행', category: 'content' }), false, 'lead category wins over the keyword');
+      assert.equal(pol2.isPublishTask({ title: '오늘 글', category: 'publish' }), true);
+
+      const lops = await import('../src/hub/lead-ops.js');
+      assert.equal(lops.taskIntentKey('ms1', '앱 지표 측정 (2차)'), lops.taskIntentKey('ms1', '앱 지표 측정 (3차)'), 'round markers ignored');
+      assert.equal(lops.taskIntentKey('ms1', '12/2 신규 경제 글 2건 발행'), lops.taskIntentKey('ms1', '12/3 신규 경제 글 2건 발행'), 'dates ignored');
+      assert.notEqual(lops.taskIntentKey('ms1', '경제 글 1 발행'), lops.taskIntentKey('ms1', '경제 글 2 발행'), 'item numbers kept');
+      assert.notEqual(lops.taskIntentKey('ms1', '앱 지표 측정'), lops.taskIntentKey('ms2', '앱 지표 측정'), 'milestone is part of the key');
+      const nowD = Date.parse('2026-12-02T03:00:00Z');
+      const tk = [
+        { id: 'a', missionId: 'm', milestoneId: 'ms1', title: '앱 지표 측정 (1차)', status: 'awaiting_bridge', createdAt: '2026-12-02T01:00:00Z' },
+        { id: 'b', missionId: 'm', milestoneId: 'ms1', title: '경쟁 앱 조사', status: 'completed', updatedAt: '2026-11-30T00:00:00Z' }
+      ];
+      assert.equal(lops.findDuplicateIntent(tk, 'm', 'ms1', '앱 지표 측정 (2차)', nowD)?.id, 'a', 'open same-purpose task blocks a re-assignment');
+      assert.equal(lops.findDuplicateIntent(tk, 'm', 'ms1', '경쟁 앱 조사', nowD), null, 'completed over 24h ago can be redone');
+      const tk2 = [{ id: 'c', missionId: 'm', milestoneId: 'ms1', title: '12/2 경제 글 발행', status: 'completed', updatedAt: '2026-12-02T02:00:00Z' }];
+      assert.equal(lops.findDuplicateIntent(tk2, 'm', 'ms1', '12/3 경제 글 발행', nowD), null, 'daily work on a new date is not a duplicate');
+      assert.equal(lops.findDuplicateIntent(tk2, 'm', 'ms1', '12/2 경제 글 발행 (2차)', nowD)?.id, 'c', 'same day redo is a duplicate');
+      const d1 = lops.nextCycleDueAt(null, nowD);
+      assert.equal(d1.dueAt - nowD, lops.OPS_CYCLE_DEBOUNCE_MS, 'first request waits the debounce');
+      const d2 = lops.nextCycleDueAt({ firstAt: nowD - 110000 }, nowD);
+      assert.equal(d2.dueAt, nowD - 110000 + lops.OPS_CYCLE_MAX_WAIT_MS, 'never waits past the max');
+
+      const pnl = await import('../src/hub/opinion-panel.js');
+      const panel = { id: 'p', status: 'open', taskIds: ['x', 'y'], deadlineAt: '2026-12-02T05:00:00Z' };
+      assert.equal(pnl.panelReady(panel, [{ id: 'x', status: 'completed' }, { id: 'y', status: 'awaiting_bridge' }], nowD), false, 'waits for the rest before the deadline');
+      assert.equal(pnl.panelReady(panel, [{ id: 'x', status: 'completed' }, { id: 'y', status: 'completed' }], nowD), true, 'all answered');
+      assert.equal(pnl.panelReady(panel, [{ id: 'x', status: 'completed' }, { id: 'y', status: 'awaiting_bridge' }], Date.parse('2026-12-02T05:01:00Z')), true, 'deadline passed');
+
+      const trm = await import('../src/hub/task-results.js');
+      const st = { id: 's', assigneeId: 'agent_cue' };
+      assert.equal(trm.supersedeAssignment(Object.assign(st, { assigneeId: 'agent_aside' }), 'agent_cue', 'test'), true);
+      assert.deepEqual(st.supersededAssignees, ['agent_cue']);
+      assert.equal(trm.isSupersededSubmission(st, 'agent_cue'), true, 'late result from the old assignee is ignored');
+      assert.equal(trm.isSupersededSubmission(st, 'agent_aside'), false);
+
+      const noQ = await fetch(`${BASE}/api/missions/nope/opinion-panel`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      assert.ok([400, 401].includes(noQ.status), 'question required');
+      const noM = await fetch(`${BASE}/api/missions/nope/opinion-panel`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question: '테스트' }) });
+      assert.ok([404, 401].includes(noM.status), 'unknown mission');
+    }
+
     // Clean reset after tests
     await fetch(`${BASE}/api/reset`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: 'RESET-ALL-DATA' }) });
     console.log('✅ All AI CEO Hub E2E tests (REST + Continuous Project Loop + Team Lead Chat + Official MCP SDK + Async Pickle HTTPS Inbox + Heartbeat + Cascade Delete + Web Push + Telegram) passed!');
