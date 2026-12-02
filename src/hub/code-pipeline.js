@@ -1,7 +1,7 @@
 // hub/code-pipeline.js: server.js에서 분리 (공유 로직)
 import { appendLog, appendMessage, flushCloudBackup, loadDb, saveDb, uid } from '../store.js';
 import { buildCompanyContext, missionLeadState, rememberFact } from '../lead-engine.js';
-import { closeMaintenancePr, getGithubRepoConfig, mergeMaintenancePr, runItMaintenancePipeline, watchDeployment } from '../it-devops.js';
+import { closeMaintenancePr, commitIncludedIn, getGithubRepoConfig, mergeMaintenancePr, runItMaintenancePipeline, watchDeployment } from '../it-devops.js';
 import { createOutsourcingRequest, getOutsourcingSettings } from '../outsourcing.js';
 import { QUOTA_ERR_RE, buildOutsourceContext, notifyOutsourceCreated } from './task-results.js';
 import { autoStartLiveMissionTasks, updateMissionStatus } from './missions.js';
@@ -1033,12 +1033,41 @@ export async function handleCodeDecision(aprId, decision) {
   return null;
 }
 
+/** CEO Office 자체 PR: 지금 돌고 있는 버전에 승인 커밋이 들어 있으면 '라이브 배포 완료'로 */
+async function settleSelfDeploys(ids, runningCommit) {
+  const bootAt = Date.now() - Math.round(process.uptime() * 1000);
+  const db0 = loadDb();
+  const verdicts = [];
+  for (const id of ids) {
+    const apr = db0.approvals.find((a) => a.id === id);
+    if (!apr || apr.codeChange?.status !== 'merged') continue;
+    let inc = await commitIncludedIn({ repo: apr.repo, base: apr.codeChange.mergeSha, head: runningCommit, settings: db0.settings });
+    // GitHub로 확인 못 하면: 머지가 이번 서버 기동보다 먼저였으면 이번 배포(main 최신)에 들어 있음
+    if (inc === null) inc = Date.parse(apr.codeChange.updatedAt || 0) < bootAt - 60000 ? true : null;
+    verdicts.push([id, inc]);
+  }
+  if (!verdicts.some(([, v]) => v === true)) return;
+  const db = loadDb();
+  let n = 0;
+  for (const [id, v] of verdicts) {
+    const apr = db.approvals.find((a) => a.id === id);
+    if (v !== true || !apr || apr.codeChange?.status !== 'merged') continue;
+    setCodeStatus(apr, 'deployed', { note: `Render 새 버전(${runningCommit.slice(0, 7)})에 포함 확인` });
+    n += 1;
+  }
+  if (n) {
+    appendLog(db, 'IT QA', `CEO Office 새 버전(${runningCommit.slice(0, 7)})에 승인 커밋 ${n}건이 포함된 것을 확인했습니다.`, 'success');
+    saveDb(db);
+  }
+}
+
 export async function recoverCodeApprovalsOnBoot() {
   const db = loadDb();
   const runningCommit = String(process.env.RENDER_GIT_COMMIT || '').trim();
   const bundleMissions = new Set();
   const resumeMerge = [];
   const resumeWatch = [];
+  const selfCheck = [];
   for (const apr of db.approvals) {
     const st = apr.codeChange?.status;
     if (!st) continue;
@@ -1055,12 +1084,16 @@ export async function recoverCodeApprovalsOnBoot() {
       if (isSelf && runningCommit && apr.codeChange.mergeSha === runningCommit) {
         setCodeStatus(apr, 'deployed', { note: `Render 새 버전(${runningCommit.slice(0, 7)}) 기동 확인` });
         appendLog(db, 'IT QA', `CEO Office가 승인 커밋 ${runningCommit.slice(0, 7)}으로 재기동된 것을 확인했습니다.`, 'success');
+      } else if (isSelf && runningCommit) {
+        // 12/2: 여러 PR을 묶어 배포하면 지금 버전 커밋이 승인 커밋과 달라 "배포 중"에 영원히 머물던 문제 → 포함 여부로 판정
+        selfCheck.push(apr.id);
       } else if (!isSelf) {
         resumeWatch.push(apr.id);
       }
     }
   }
   saveDb(db);
+  if (selfCheck.length) settleSelfDeploys(selfCheck, runningCommit).catch(() => {});
   for (const id of bundleMissions) scheduleCodeBundle(id, 2000);
   for (const id of resumeMerge) applyApprovedCodeChange(id).catch(() => {});
   for (const id of resumeWatch) watchAndReportDeployment(id).catch(() => {});
