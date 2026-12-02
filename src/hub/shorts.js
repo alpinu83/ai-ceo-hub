@@ -67,6 +67,35 @@ const normTitle = (s = '') => String(s).replace(/\s*-\s*[^-]{1,30}$/, '').replac
 const clip = (s, n) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, n);
 const esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
+/** 제작기가 직접 그리는 도표 장면(막대 bar · 발언 비교 compare · 일정 timeline). 형식이 틀리면 버림(카드로 대체) */
+export function cleanShortsVisual(v) {
+  if (!v || typeof v !== 'object') return null;
+  const type = String(v.type || '').toLowerCase();
+  if (type === 'bar') {
+    const items = (Array.isArray(v.items) ? v.items : [])
+      .map((i) => ({ label: clip(i?.label, 12), value: clip(i?.value ?? '', 16), ...(clip(i?.text, 12) ? { text: clip(i.text, 12) } : {}), ...(i?.hi ? { hi: true } : {}) }))
+      .filter((i) => i.label && /\d/.test(i.value))
+      .slice(0, 4);
+    return items.length >= 2 ? { type, ...(clip(v.title, 20) ? { title: clip(v.title, 20) } : {}), items } : null;
+  }
+  if (type === 'compare') {
+    const side = (s) => (s && typeof s === 'object' && clip(s.say, 60) ? { who: clip(s.who, 12), say: clip(s.say, 60), ...(clip(s.when, 14) ? { when: clip(s.when, 14) } : {}) } : null);
+    const left = side(v.left);
+    const right = side(v.right);
+    return left && right ? { type, left, right } : null;
+  }
+  if (type === 'timeline') {
+    const steps = (Array.isArray(v.steps) ? v.steps : [])
+      .map((s) => ({ when: clip(s?.when, 12), what: clip(s?.what, 20), ...(s?.hi ? { hi: true } : {}) }))
+      .filter((s) => s.what)
+      .slice(0, 4);
+    return steps.length >= 2 ? { type, steps } : null;
+  }
+  return null;
+}
+
+const VISUAL_HINT = { numbers: '막대 비교(bar)', quotes: '발언 비교(compare)', issue: '일정(timeline) 또는 막대 비교(bar)', qa: '막대 비교(bar) 또는 일정(timeline)' };
+
 /**
  * 대표님 성향(국민의힘 지지·우파): 여당(민주당)·정부·대통령을 비판적으로 다룰 수 있는 이슈를 앞에 둠.
  * 순서만 올리고 다른 후보를 빼지는 않음. 실제 비판 논리는 대본 단계에서 기사 근거로만.
@@ -228,7 +257,13 @@ export function buildScriptFormat(format = SHORTS_FORMATS[0], viewProfile = DEFA
   '- 실존 인물 이름·직함을 card나 자막에 보여주는 장면에는 사람이 나오지 않는 건물·풍경 검색어(courthouse, gwanghwamun, korean flag 등)를 쓸 것. 사람 얼굴 배경 + 정치인 이름 = 그 사람으로 오해됨.',
   '- wall clock·clock(만화 숫자 타일), piggy bank(외국 지폐)처럼 엉뚱하게 나온 검색어는 피할 것.',
   '- 실존 인물 이름·정당명 금지. parliament(외국 의사당), justice scale·documents·law books(엉뚱한 영상)처럼 안 맞는 단어 금지.',
-  '[사실] 사실 문장은 sources 기사로 확인한 내용만. 예고 기사로 과거형 단정 금지. sources는 언론사 원문 URL만(유튜브 링크 금지).'
+  '[사실] 사실 문장은 sources 기사로 확인한 내용만. 예고 기사로 과거형 단정 금지. sources는 언론사 원문 URL만(유튜브 링크 금지).',
+  '[도표 visual] 영상마다 1~2개 장면에 제작기가 직접 그리는 도표를 넣으세요(배경 영상만 반복되면 단조로움). 도표 장면에는 card를 넣지 말 것. 수치·발언·날짜는 sources 기사에 나온 것만.',
+  '- 막대 비교: "visual":{"type":"bar","title":"예산 규모(14자 이내)","items":[{"label":"2025년","value":38,"text":"38조"},{"label":"2026년","value":45,"text":"45조","hi":true}]} (항목 2~4개, value는 숫자, 강조할 항목에 hi)',
+  '- 발언 비교: "visual":{"type":"compare","left":{"who":"민주당","say":"기사에 직접 인용된 말 30자 이내","when":"11/28"},"right":{"who":"국민의힘","say":"직접 인용","when":"12/1"}}',
+  '- 일정: "visual":{"type":"timeline","steps":[{"when":"12/2","what":"예산안 법정 시한"},{"when":"12/9","what":"정기국회 종료","hi":true}]} (2~4단계, what 14자 이내)',
+  `- 이번 형식("${format.name}")에는 ${VISUAL_HINT[format.id] || '막대 비교(bar)'}가 잘 맞습니다.`,
+  '[사진 photo] 한국 기관·장소가 나오는 장면 1~2개에 위키미디어 사진 검색어(영어)를 "photo"로 넣으면 실제 사진이 배경에 섞입니다. 예: "National Assembly Proceeding Hall", "Supreme Court of Korea", "Gwanghwamun Square", "Government Complex Seoul", "Yongsan Presidential Office", "Bank of Korea". 건물·장소만(인물 이름 금지).'
   ].join('\n');
 }
 
@@ -519,7 +554,8 @@ export function lintShortsScript(script) {
   if (chars < 120) issues.push(`대사 합계 ${chars}자: 짧음(권장 150~220자)`);
   if (script.scenes[0] && !script.scenes[0].card) issues.push('첫 장면 카드 없음: 첫 화면부터 질문·숫자 카드 권장');
   if (!script.sources.length) issues.push('출처 기사 URL 없음: 사실 확인 필요');
-  if (!script.scenes.some((s) => s.card)) issues.push('숫자 카드 없음(권장: 장면 절반 정도)');
+  if (!script.scenes.some((s) => s.card || s.visual)) issues.push('숫자 카드 없음(권장: 장면 절반 정도)');
+  if (!script.scenes.some((s) => s.visual)) issues.push('도표 장면(visual) 없음: 숫자·발언·일정 비교가 있으면 1개 권장');
   return { script, issues };
 }
 
@@ -538,6 +574,8 @@ export function parseShortsScript(output = '') {
           keywords: clip(s?.keywords || 'city, crowd', 80),
           ...(Array.isArray(s?.subs) ? { subs: s.subs.map((x) => String(x || '').replace(/\r/g, '').trim()).filter(Boolean).slice(0, 8) } : {}),
           ...(s?.card && typeof s.card === 'object' ? { card: { big: clip(s.card.big, 30), small: clip(s.card.small, 30) } } : {}),
+          ...(cleanShortsVisual(s?.visual) ? { visual: cleanShortsVisual(s.visual) } : {}),
+          ...(clip(s?.photo, 80) ? { photo: clip(s.photo, 80) } : {}),
           ...(s?.view === true ? { view: true } : {})
         }))
         .filter((s) => s.text.length >= 4)
