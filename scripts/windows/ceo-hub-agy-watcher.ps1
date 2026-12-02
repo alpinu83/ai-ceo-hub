@@ -358,7 +358,8 @@ function Invoke-AgyRun([string]$AgyExe, [string]$WorkDir, [object[]]$Requests, [
   $res = Start-AgyProcess -AgyExe $AgyExe -WorkDir $WorkDir -Arguments $runArgs -IdList $idList
 
   # Safe fallback: if --dangerously-skip-permissions is rejected by CLI build, retry once with --yolo
-  if ((-not $res.TimedOut) -and ($res.ExitCode -ne 0) -and ($permFlag -eq '--dangerously-skip-permissions') -and ($res.Stderr -match 'unknown|invalid|flag|skip-permissions')) {
+  # Only when stderr names the permission flag itself (avoid re-running the whole job on unrelated errors such as an invalid --model or task failures)
+  if ((-not $res.TimedOut) -and ($res.ExitCode -ne 0) -and ($permFlag -eq '--dangerously-skip-permissions') -and ($res.Stderr -match 'dangerously-skip-permissions') -and ($res.Stderr -match 'unknown|unrecognized|not recognized|not supported|invalid')) {
     Write-Log "Permission flag '$permFlag' rejected for [$idList]; retrying with --yolo"
     $baseArgs = "-p `"$escapedPrompt`" --yolo"
     $runArgs = if ($modelSlug) { "$baseArgs --model `"$modelSlug`"" } else { $baseArgs }
