@@ -793,6 +793,7 @@ export function buildPacket(db, req, baseUrl = publicBaseUrl(), { forChat = fals
           '2. 요청 범위만 최소·명확하게 수정하고, 최근 머지된 PR을 되돌리거나 협업 API 스키마를 깨뜨리지 않는다.',
           '3. 저장소의 테스트·빌드 명령(예: `npm test`, `npm run build && npm run verify`)을 직접 실행해 100% 통과할 때까지 고친다.',
           '4. PR 올리기 직전 `git fetch origin && git merge origin/main` 후 `git diff origin/main...HEAD`를 자가 검수(엣지 케이스, `public/index.html` 캐시 버전, 토큰 노출 여부)하고 PR 본문에 변경 파일·테스트 결과를 적어 제출한다.',
+          '5. PR 본문 맨 위에 "## 대표님용 설명" 섹션을 두고, 코드·파일명·함수명 없이 무엇이 어떻게 바뀌는지(전·후 동작) 3~5개 항목으로 쓴다. 이 섹션이 결재 본문에 그대로 들어간다.',
           isTwoStageFirst || isAgyRework ? '- 이 요청은 제출 직후 Aside가 같은 PR을 검수·보완한다. PR 본문에 변경 의도·테스트 결과·확인 포인트를 명확히 남길 것.' : '',
           ''
         ]
