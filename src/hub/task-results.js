@@ -2,7 +2,7 @@
 import { OUTSOURCE_KIND_LABELS, OUTSOURCE_WORKER_LABELS, createOutsourcingRequest, extractOutsourceFlag, getOutsourcingSettings, resolveTarget } from '../outsourcing.js';
 import { appendLog, appendMessage } from '../store.js';
 import { buildDispatchPrompt, createApprovalForTask, leadReviewDeliverable } from '../orchestrator.js';
-import { pickBotOrDevMember, buildMissionSharedContext, classifyBlocker, deriveAcceptance, detectHandoffAgentId, detectNonResult, findOutputViolations, getLeadSettings, isNaverBlogPublishTask, pickAlternateMember, rebalanceAssignments, triageGuidance, addLeadNote, addReviewLesson } from '../lead-engine.js';
+import { pickBotOrDevMember, buildMissionSharedContext, classifyBlocker, deriveAcceptance, detectHandoffAgentId, detectNonResult, findOutputViolations, getLeadSettings, isNaverBlogPublishTask, isNaverLoginTask, pickAlternateMember, rebalanceAssignments, triageGuidance, addLeadNote, addReviewLesson } from '../lead-engine.js';
 import { sendTelegramReport } from '../telegram.js';
 import { isPublishTask, shouldRaiseCeoApproval } from './approval-policy.js';
 import { getMissionRepoCfg, isCodeTask, maybeScheduleCodeBundle } from './code-pipeline.js';
@@ -134,19 +134,39 @@ export function isSupersededSubmission(task, submittedBy) {
   return Boolean(task && submittedBy && submittedBy !== task.assigneeId);
 }
 
-export function escalateTask(db, task, agent, mission, reason, { botReply = '' } = {}) {
+export function escalateTask(db, task, agent, mission, reason, { botReply = '', naverLogin = false } = {}) {
   task.triage = task.triage || { retries: 0, tried: [] };
   if (agent?.id && !task.triage.tried.includes(agent.id)) task.triage.tried.push(agent.id);
   const nowIso = new Date().toISOString();
   const activeAgents = (db.agents || []).filter((a) => a.active && !a.retired);
   const activeIds = activeAgents.map((a) => a.id);
-  const explicitId = detectHandoffAgentId(reason, activeIds) || (isNaverBlogPublishTask(task) && activeIds.includes('agent_muse') ? 'agent_muse' : '');
+  // 네이버 로그인 업무는 Meta Muse 전담 (대표님 12/2: Cue·피클 등 다른 팀원 배정 금지)
+  const naverOnly = naverLogin || isNaverLoginTask(task);
+  const explicitId = naverOnly
+    ? activeIds.includes('agent_muse') ? 'agent_muse' : ''
+    : detectHandoffAgentId(reason, activeIds) || (isNaverBlogPublishTask(task) && activeIds.includes('agent_muse') ? 'agent_muse' : '');
   const explicitTarget =
     explicitId && explicitId !== agent?.id && !task.triage.tried.includes(explicitId)
       ? activeAgents.find((a) => a.id === explicitId && a.team !== 'dev')
       : null;
 
   let next = explicitTarget || null;
+  if (!next && naverOnly) {
+    // Muse가 이미 맡았거나 못 하는 경우: 다른 봇·협업 큐로 넘기지 않고 Muse 확인 대기로 보류
+    recordLeadReplyToBot(db, task, agent, mission, {
+      verdict: 'blocked',
+      botReply:
+        String(botReply || '').trim() ||
+        `네이버 로그인 업무는 Meta Muse 전담이라 다른 팀원에게 넘기지 않고 Muse 확인 대기로 전환했습니다. 추가 재시도하지 마세요.`,
+      feedback: reason,
+      postToRoom: Boolean(task.botReport)
+    });
+    task.status = 'blocked';
+    task.blockedReason = `네이버 로그인 업무(Meta Muse 전담) — Muse 앱 로그인·연결 확인 필요: ${String(reason).slice(0, 140)}`.slice(0, 200);
+    task.updatedAt = nowIso;
+    appendLog(db, '총괄 팀장', `"${task.title}" 네이버 로그인 업무 → 다른 팀원에게 넘기지 않고 Muse 확인 대기`, 'warning');
+    return { handled: true };
+  }
   if (!next && !task.triage.escalated) {
     const rb = rebalanceAssignments(db, [{ ...task, assigneeId: agent?.id }]);
     next = rb.tasks[0].assigneeId !== agent?.id && !task.triage.tried.includes(rb.tasks[0].assigneeId) ? activeAgents.find((a) => a.id === rb.tasks[0].assigneeId && a.team !== 'dev') : null;
@@ -513,11 +533,10 @@ export function leadTriageResult(db, task, agent, mission, output, osFlag = '', 
   }
 
   if (blocker === 'login' && osOn) {
-    if (isNaverBlogPublishTask(task) && agent?.id !== 'agent_muse' && !task.triage.tried.includes('agent_muse')) {
-      const muse = (db.agents || []).find((a) => a.id === 'agent_muse' && a.active && !a.retired);
-      if (muse) {
-        return escalateTask(db, task, agent, mission, `네이버 블로그 로그인·발행은 Meta Muse에게 이관: ${nr.reason}`);
-      }
+    // 네이버 로그인이 필요한 일(업무 자체 또는 차단 사유가 네이버 로그인)은 Meta Muse 전담 → Muse로, Muse도 못 하면 Muse 확인 대기
+    const naverLogin = isNaverLoginTask(task) || /(네이버|naver)/i.test(String(nr.reason || ''));
+    if (naverLogin && (db.agents || []).some((a) => a.id === 'agent_muse' && a.active && !a.retired)) {
+      return escalateTask(db, task, agent, mission, `네이버 로그인 업무는 Meta Muse 전담: ${nr.reason}`, { naverLogin: true });
     }
     recordLeadReplyToBot(db, task, agent, mission, {
       verdict: 'escalate',
