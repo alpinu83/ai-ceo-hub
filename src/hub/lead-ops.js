@@ -378,6 +378,25 @@ export function createLeadTasks(db, mission, specs = [], source = 'lead_followup
 // ======================================================================
 export const MAX_MILESTONE_ROUNDS = 2;
 
+/** 팀장이 스스로 정한 대기(waitUntilIso)를 같은 마일스톤에서 연속으로 쓸 수 있는 최대 횟수 (무한 미루기 방지 → 넘으면 평소대로 진행·결재) */
+export const MAX_LEAD_WAITS = 2;
+
+/**
+ * 팀장이 준 다음 판정 시각(waitUntilIso)을 Date로 변환.
+ * 날짜만 있으면 그날 10:00 KST, 시간대 없는 시각(예: 2026-12-03T07:15:00)은 서버(UTC) 기준으로 읽히면 9시간 밀리므로 KST로 간주.
+ * 지금부터 1분 뒤 ~ 14일 이내 미래가 아니면 null.
+ */
+export function parseLeadWaitUntil(iso, nowMs = Date.now()) {
+  const s = String(iso || '').trim();
+  if (!s) return null;
+  let raw = s;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) raw = `${s}T10:00:00+09:00`;
+  else if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(s)) raw = `${s.replace(' ', 'T')}+09:00`;
+  const t = Date.parse(raw);
+  if (!Number.isFinite(t) || t <= nowMs + 60 * 1000 || t > nowMs + 14 * 86400000) return null;
+  return new Date(t);
+}
+
 export const opsCycleRunning = new Set();
 
 /** 프로젝트는 모두 운영 사이클(작전 계획 + 관문 결재)로 진행 */
@@ -548,7 +567,10 @@ export function correctMilestone(db, missionId, milestoneId, { status, note = ''
   }
   if (status === 'done' || status === 'cancelled') ms.doneAt = new Date().toISOString();
   else delete ms.doneAt;
-  if (status === 'todo' || status === 'waiting') ms.rounds = 0;
+  if (status === 'todo' || status === 'waiting') {
+    ms.rounds = 0;
+    delete ms.leadWaits;
+  }
   if (note) ms.decisionNote = String(note).slice(0, 400);
   if (stage && m.plan) m.plan.stage = String(stage).slice(0, 120);
   appendLog(db, 'CEO', `[${m.title}] 마일스톤 정정: "${ms.title}" ${prev} → ${status}${note ? ` (${String(note).slice(0, 120)})` : ''}`, 'info');
@@ -603,6 +625,7 @@ export async function handleStageGateDecision(apr, decision, note = '') {
     } else if (outcome === 'stuck' && !wantsDone) {
       ms.status = 'todo';
       ms.rounds = 0;
+      delete ms.leadWaits;
       ms.decisionNote = memo || '대표님 승인 · 같은 마일스톤 다시 진행';
     } else {
       ms.status = 'done';
@@ -1161,7 +1184,12 @@ export async function opsCycle(missionId, { depth = 0, fillIdle = null, fillSlot
     }
     // 팀장이 최신 대표님 결정에 맞춰 완료 기준을 갱신했다면 즉시 반영
     if (work.updatedDoneWhen && String(work.updatedDoneWhen).trim()) {
-      msNow.doneWhen = String(work.updatedDoneWhen).trim().slice(0, 300);
+      const nextDoneWhen = String(work.updatedDoneWhen).trim().slice(0, 300);
+      if (nextDoneWhen !== msNow.doneWhen) {
+        // 완료 기준이 조용히 바뀌지 않도록 이전·새 기준을 활동 기록에 남김 (대표님 확인용)
+        appendLog(db, '총괄 팀장', `[${m.title}] 완료 기준 갱신: "${msNow.title}" — 이전: ${String(msNow.doneWhen || '').slice(0, 160)} → 새 기준: ${nextDoneWhen.slice(0, 160)}`, 'info');
+        msNow.doneWhen = nextDoneWhen;
+      }
     }
     // 판정 안전장치 (12/1 사고: 날짜가 남은 측정을 완료로, 다른 프로젝트로 옮긴 일을 완료로 관문 통과)
     // 팀장이 report 첫머리에 [범위 제외]라고 명시했을 때만 (다른 마일스톤 이야기 속 '이관' 언급으로 잘못 닫지 않게)
@@ -1192,25 +1220,22 @@ export async function opsCycle(missionId, { depth = 0, fillIdle = null, fillSlot
       return null;
     }
     // 팀장이 명시한 외부 스케줄·색인 반영 대기 시각(최대 14일 이내 미래)이면 성급한 '2번 시도 미달' 결재 대신 기한 대기로 전환
-    if (!work.milestoneDone && work.waitUntilIso) {
-      const rawWait = /^\d{4}-\d{2}-\d{2}$/.test(work.waitUntilIso) ? `${work.waitUntilIso}T10:00:00+09:00` : work.waitUntilIso;
-      const waitMs = Date.parse(rawWait);
-      const nowMs = Date.now();
-      if (Number.isFinite(waitMs) && waitMs > nowMs + 60 * 1000 && waitMs <= nowMs + 14 * 86400000) {
-        const waitDate = new Date(waitMs);
-        msNow.status = 'waiting';
-        msNow.waitUntil = waitDate.toISOString();
-        msNow.manualWaitUntil = true;
-        leadSay(
-          db,
-          m,
-          '기한 대기',
-          `"${msNow.title}"은 ${kstLabel(waitDate)} 이후 다시 판정합니다.${work.waitReason ? ` 사유: ${work.waitReason}` : work.report ? ` ${work.report}` : ''}`
-        );
-        saveDb(db);
-        await flushCloudBackup(db);
-        return null;
-      }
+    // 같은 마일스톤에서 MAX_LEAD_WAITS번 넘게 스스로 미루면 대기 대신 평소대로 진행(작업 배정 또는 진행 방향 결재)
+    const leadWaitDate = !work.milestoneDone && work.waitUntilIso ? parseLeadWaitUntil(work.waitUntilIso) : null;
+    if (leadWaitDate && Number(msNow.leadWaits || 0) < MAX_LEAD_WAITS) {
+      msNow.status = 'waiting';
+      msNow.waitUntil = leadWaitDate.toISOString();
+      msNow.manualWaitUntil = true;
+      msNow.leadWaits = Number(msNow.leadWaits || 0) + 1;
+      leadSay(
+        db,
+        m,
+        '기한 대기',
+        `"${msNow.title}"은 ${kstLabel(leadWaitDate)} 이후 다시 판정합니다.${work.waitReason ? ` 사유: ${work.waitReason}` : work.report ? ` ${work.report}` : ''}`
+      );
+      saveDb(db);
+      await flushCloudBackup(db);
+      return null;
     }
     if (work.milestoneDone) {
       // 쇼츠 자동 운영 프로젝트는 관문 결재 없이 다음 단계로 (단, 3번 실패한 경우는 아래에서 대표님께 올림)
