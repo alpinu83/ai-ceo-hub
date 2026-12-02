@@ -2139,7 +2139,15 @@ async function runTests() {
       assert.equal(fastPathRes, null, 'offline AGY + live API fallback must return null immediately');
       assert.equal(isolatedDb.leadJobs.length, 0, 'fast-path must not enqueue a lead job');
 
-      // 2) Offline AGY + NO live API fallback (e.g. all APIs cooling) -> enqueues for gemini_app emergency duty
+      // 2a) v3: Gemini 앱 당직 기본 꺼짐 → 오프라인 AGY + API 없음이어도 업무함에 올리지 않음 (null)
+      assert.equal(leadDesk.getLeadDeskSettings({}).geminiAppFallback, false, 'gemini app fallback is off by default');
+      const offRes = leadDesk.askLeadDesk({ key: `fastpath-off:${Date.now()}`, purpose: 'review', system: 'sys', prompt: 'p', hasApiFallback: false, db: isolatedDb });
+      assert.equal(offRes, null, 'with gemini app duty off, no job is queued');
+      assert.equal(isolatedDb.leadJobs.length, 0);
+      assert.equal(leadDesk.hasLeadDeskWorker(isolatedDb), false, 'gemini app is not counted as a lead worker when off');
+
+      // 2b) 설정으로 켜면: Offline AGY + NO live API fallback (e.g. all APIs cooling) -> enqueues for gemini_app emergency duty
+      isolatedDb.settings.leadDesk.geminiAppFallback = true;
       let threwPending = false;
       try {
         leadDesk.askLeadDesk({
@@ -2842,6 +2850,40 @@ async function runTests() {
       assert.ok([400, 401].includes(noQ.status), 'question required');
       const noM = await fetch(`${BASE}/api/missions/nope/opinion-panel`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question: '테스트' }) });
       assert.ok([404, 401].includes(noM.status), 'unknown mission');
+    }
+
+    // 38. v3 3단계: 은퇴 구조 정리(IT팀·Gemini 앱 당직 기본 꺼짐), 업무 완료 푸시 중단, MCP 늦은 결과 차단, 새 설정 항목
+    {
+      const cp = await import('../src/hub/code-pipeline.js');
+      const itAgents = [{ id: 'agent_it_dev', team: 'it', active: true }];
+      assert.equal(cp.itTeamAvailable({ settings: {}, agents: itAgents }), false, 'IT team is off by default even if its agents are active');
+      assert.equal(cp.itTeamAvailable({ settings: { itTeam: { enabled: true } }, agents: itAgents }), true, 'IT team only with explicit setting');
+
+      const ld = await import('../src/lead-desk.js');
+      assert.equal(ld.summarizeLeadJob({ id: 'ldj_x', purpose: 'panel', status: 'open' }).purposeLabel, '의견 패널 취합');
+
+      const nt = await import('../src/hub/notify.js');
+      assert.equal(nt.notifyTaskCompleted({}, { id: 't', title: 'x' }, 'a'), false, 'no push for every completed task');
+
+      const mcpMod = await import('../src/mcp.js');
+      const supTask = { id: 'tsk_s', assigneeId: 'agent_muse', supersededAssignees: ['agent_pickle'] };
+      assert.match(mcpMod.mcpSubmissionBlock(supTask, 'agent_pickle'), /다른 팀원에게 넘어가/, 'superseded bot gets a clear message');
+      assert.equal(mcpMod.mcpSubmissionBlock(supTask, 'agent_muse'), '', 'current assignee may submit');
+      assert.ok(mcpMod.mcpSubmissionBlock(supTask, 'agent_cue'), 'someone else is rejected');
+
+      const stRoutes = await import('../src/routes/settings.js');
+      for (const k of ['projectReportVerify', 'templateCompletionReport', 'deliverableReviewCards']) assert.ok(stRoutes.LEAD_ENGINE_BOOL_KEYS.includes(k), k + ' is saveable');
+      const saveLe = await fetch(`${BASE}/api/settings`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ leadEngine: { projectReportVerify: false, templateCompletionReport: true, deliverableReviewCards: false }, leadDesk: { geminiAppFallback: true }, itTeam: { enabled: false } })
+      });
+      assert.equal(saveLe.status, 200, 'settings save with v3 toggles');
+      const leState = await (await fetch(`${BASE}/api/state`)).json();
+      assert.equal(leState.settings.leadEngine.projectReportVerify, false, 'report verify toggle saved');
+      assert.equal(leState.settings.leadEngine.templateCompletionReport, true, 'template report toggle saved');
+      assert.equal(leState.settings.leadDesk.geminiAppFallback, true, 'gemini app fallback toggle saved');
+      await fetch(`${BASE}/api/settings`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ leadEngine: { projectReportVerify: true, templateCompletionReport: false }, leadDesk: { geminiAppFallback: false } }) });
     }
 
     // Clean reset after tests
