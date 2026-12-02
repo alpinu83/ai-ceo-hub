@@ -2607,6 +2607,20 @@ async function runTests() {
       assert.equal(riskyReq?.codeWorkflow, 'design_first', 'risky devPolicy=design_first must set design_first workflow');
     }
 
+    // 33. 대역폭 4차: 구역별 해시로 바뀐 구역만 받기
+    {
+      const full = await (await fetch(`${BASE}/api/state`)).json();
+      assert.ok(full.__sectionHashes && full.__sectionHashes['tasks~a'] && full.__sectionHashes.logs, 'full state carries section hashes');
+      const have = Object.entries(full.__sectionHashes).map(([k, h]) => `${k}:${h}`).join(',');
+      const same = await fetch(`${BASE}/api/state?have=${encodeURIComponent(have)}`);
+      assert.equal(same.status, 304, 'nothing changed → 304');
+      const stale = Object.entries(full.__sectionHashes).map(([k, h]) => `${k}:${k === 'logs' ? 'x' : h}`).join(',');
+      const d = await (await fetch(`${BASE}/api/state?have=${encodeURIComponent(stale)}`)).json();
+      assert.equal(d.__delta, true, 'delta response');
+      assert.ok('logs' in d.sections, 'the changed section is sent');
+      assert.ok(Object.keys(d.sections).length < Object.keys(full.__sectionHashes).length, 'unchanged sections are not sent');
+    }
+
     // Clean reset after tests
     await fetch(`${BASE}/api/reset`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: 'RESET-ALL-DATA' }) });
     console.log('✅ All AI CEO Hub E2E tests (REST + Continuous Project Loop + Team Lead Chat + Official MCP SDK + Async Pickle HTTPS Inbox + Heartbeat + Cascade Delete + Web Push + Telegram) passed!');
