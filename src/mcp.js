@@ -525,12 +525,13 @@ export function createCeoMcpServer() {
       steps: z.array(z.string()).optional().describe('대표님이 순서대로 따라 할 2~3단계 (각 한 줄, 비개발자 눈높이. 파일명·정책코드 나열 금지)'),
       links: z.array(z.union([z.string(), z.object({ label: z.string().optional(), url: z.string() })])).optional().describe('대표님이 바로 탭해서 열 https:// 링크 목록 (예: [{"label":"발행할 글 폴더","url":"https://github.com/..."}])'),
       why: z.string().optional().describe('AI가 대신 못 하고 대표님 손이 필요한 이유 한 줄 (예: "회사 PC에서 네이버 블로그 글쓰기가 차단돼 있습니다")'),
+      choices: z.array(z.string()).optional().describe('대표님이 고르거나 답해야 하는 경우 1탭 선택지 목록 (최대 6개, 예: ["권장안 승인 + A·B 확정", "권장안 승인 + A만 확정"])'),
       after_done: z.string().optional().describe('대표님이 완료 버튼을 누르면 AI가 이어서 할 일 한 줄 (예: "Aside가 발행된 글 링크와 이미지를 자동 검수합니다")'),
       detail: z.string().optional().describe('추가 참고 메모 (steps·links를 채웠다면 비워 두세요. 긴 로그나 파일 목록 덤프 금지)')
     },
-    async ({ request_id, worker, action, steps = [], links = [], why = '', after_done = '', detail = '' }) => {
+    async ({ request_id, worker, action, steps = [], links = [], why = '', choices = [], after_done = '', detail = '' }) => {
       try {
-        const req = await requestCeoAction(request_id, { worker, action, steps, links, why, afterDone: after_done, detail });
+        const req = await requestCeoAction(request_id, { worker, action, steps, links, why, choices, afterDone: after_done, detail });
         return { content: [{ type: 'text', text: `대표님께 알렸습니다: ${req.id} — ${action}. 대표님이 완료 버튼을 누르면 이어서 배정됩니다. 다른 요청을 처리하세요.` }] };
       } catch (err) {
         return { isError: true, content: [{ type: 'text', text: err.message }] };

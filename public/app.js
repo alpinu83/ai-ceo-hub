@@ -1233,7 +1233,7 @@ function renderInboxBlockedTasks(it) {
     </details>`;
 }
 
-/** 대표님 할 일 · 협업 조치: 핵심 링크·순서 + 바로 완료 보고 */
+/** 대표님 할 일 · 협업 조치: 핵심 링크·순서 + 선택지·답변 입력란 + 바로 완료 보고 */
 function renderInboxOutsourceActions(o) {
   const view = parseCeoActionView(o.ceoAction);
   const linksHtml = view.links.length
@@ -1245,15 +1245,32 @@ function renderInboxOutsourceActions(o) {
   const stepsHtml = view.steps.length
     ? `<ol class="out-ceo-steps" style="width:100%;margin:2px 0 4px;">${view.steps.slice(0, 2).map((s) => `<li>${esc(s)}</li>`).join('')}</ol>`
     : '';
-  return `${linksHtml}${stepsHtml}<button type="button" class="btn btn-primary btn-sm" data-out-resume="${esc(o.id)}" data-out-resume-worker="">다 했어요 · AI 이어서 진행</button>`;
+  const choicesHtml = view.choices.length
+    ? `<div style="display:flex;gap:6px;flex-wrap:wrap;width:100%;margin:4px 0 2px;">${view.choices
+        .map((ch) => `<button type="button" class="btn btn-ghost btn-sm" data-out-choice="${esc(o.id)}" data-choice-text="${esc(ch)}">${esc(ch)}</button>`)
+        .join('')}</div>`
+    : '';
+  const replyInput = `<input type="text" data-out-reply="${esc(o.id)}" placeholder="선택·답변·메모 입력 (예: 권장안 승인, A·B 확정 / 비우면 완료만 전달)" style="width:100%;margin:4px 0 2px;padding:7px 10px;border:1px solid var(--border,#d1d5db);border-radius:8px;font-size:13px;" />`;
+  return `${linksHtml}${stepsHtml}${choicesHtml}${replyInput}<button type="button" class="btn btn-primary btn-sm" data-out-resume="${esc(o.id)}" data-out-resume-worker="">다 했어요 · AI 이어서 진행</button>`;
 }
 
 function renderCeoInbox() {
   const wrap = document.getElementById('home-ceo-inbox');
-  // 다시 그리기 전에 펼친 목록·쓰던 피드백을 기억 (5초 자동 갱신으로 사라지지 않게)
+  // 다시 그리기 전에 펼친 목록·쓰던 피드백·협업 답변을 기억 (자동 갱신으로 사라지지 않게)
   const keepOpen = new Set(wrap ? [...wrap.querySelectorAll('details[data-inbox-details]')].filter((d) => d.open).map((d) => d.dataset.inboxDetails) : []);
   const keepVals = {};
-  if (wrap) wrap.querySelectorAll('[data-inbox-feedback],[data-inbox-assignee]').forEach((el) => { if (el.value) keepVals[el.dataset.inboxFeedback !== undefined ? `f:${el.dataset.inboxFeedback}` : `a:${el.dataset.inboxAssignee}`] = el.value; });
+  if (wrap) {
+    wrap.querySelectorAll('[data-inbox-feedback],[data-inbox-assignee],[data-out-reply]').forEach((el) => {
+      if (!el.value) return;
+      const k =
+        el.dataset.inboxFeedback !== undefined
+          ? `f:${el.dataset.inboxFeedback}`
+          : el.dataset.outReply !== undefined
+            ? `r:${el.dataset.outReply}`
+            : `a:${el.dataset.inboxAssignee}`;
+      keepVals[k] = el.value;
+    });
+  }
   const items = buildCeoInboxClient();
   const base = String(document.title || 'CEO Office').replace(/^\(\d+\)\s*/, '');
   document.title = items.length ? `(${items.length}) ${base}` : base;
@@ -1288,6 +1305,7 @@ function renderCeoInbox() {
     </div>`;
   wrap.querySelectorAll('details[data-inbox-details]').forEach((d) => { if (keepOpen.has(d.dataset.inboxDetails)) d.open = true; });
   wrap.querySelectorAll('[data-inbox-feedback]').forEach((el) => { const v = keepVals[`f:${el.dataset.inboxFeedback}`]; if (v) el.value = v; });
+  wrap.querySelectorAll('[data-out-reply]').forEach((el) => { const v = keepVals[`r:${el.dataset.outReply}`]; if (v) el.value = v; });
   wrap.querySelectorAll('[data-inbox-assignee]').forEach((el) => { const v = keepVals[`a:${el.dataset.inboxAssignee}`]; if (v && [...el.options].some((o) => o.value === v)) el.value = v; });
 }
 
@@ -2758,7 +2776,10 @@ function parseCeoActionView(ceoAction) {
       summaryNote = detail;
     }
   }
-  return { headline, why, steps, links, afterDone, summaryNote, rawDetail };
+  const choices = Array.isArray(ceoAction.choices)
+    ? ceoAction.choices.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 6)
+    : [];
+  return { headline, why, steps, links, choices, afterDone, summaryNote, rawDetail };
 }
 
 function renderCeoActionBox(r, target) {
@@ -2797,6 +2818,14 @@ function renderCeoActionBox(r, target) {
           : ''
       }
       <div class="out-ceo-cta">
+        ${
+          view.choices.length
+            ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px;">${view.choices
+                .map((ch) => `<button type="button" class="btn btn-ghost btn-sm" data-out-choice="${esc(r.id)}" data-choice-text="${esc(ch)}">${esc(ch)}</button>`)
+                .join('')}</div>`
+            : ''
+        }
+        <input type="text" data-out-reply="${esc(r.id)}" placeholder="선택·답변·메모 입력 (예: 권장안 승인, A·B 확정 / 비우면 완료만 전달)" style="width:100%;margin-bottom:8px;padding:8px 10px;border:1px solid var(--border,#d1d5db);border-radius:8px;font-size:13px;" />
         <div class="out-ceo-cta-row">
           <button type="button" class="btn btn-primary btn-sm" data-out-resume="${esc(r.id)}" data-out-resume-worker="">다 했어요 · AI 이어서 진행</button>
         </div>
@@ -2896,6 +2925,8 @@ function renderOutsourcingView() {
   renderOutsourcingSettings();
   const root = document.getElementById('outsourcing-root');
   if (!root) return;
+  const keepOutReplies = {};
+  root.querySelectorAll('[data-out-reply]').forEach((el) => { if (el.value) keepOutReplies[el.dataset.outReply] = el.value; });
   const rt = lastOutRouting || { label: '-', why: '' };
   const missions = state.missions.filter((m) => !m.isRoutineHub);
   const shown = outListTab === 'done' ? done : active;
@@ -2933,6 +2964,7 @@ function renderOutsourcingView() {
       shown.slice(0, 50).map(outCardHtml).join('') ||
       `<div class="empty-state">${outListTab === 'done' ? '완료된 개발·협업 작업이 아직 없습니다.' : '지금 진행 중인 개발·협업 작업이 없습니다.'}</div>`
     }</div>`;
+  root.querySelectorAll('[data-out-reply]').forEach((el) => { const v = keepOutReplies[el.dataset.outReply]; if (v) el.value = v; });
 }
 
 /** 설정 → 외부 협업: 역할 분담(우선순위)·PC 자리비움·자동 협업·외부 자문·Antigravity/Aside 연결 */
@@ -4415,17 +4447,30 @@ function bindEvents() {
       switchHubTab('outsourcing');
       return;
     }
+    if (target.dataset.outChoice) {
+      const box = target.closest('.home-item, .out-ceo-box');
+      const input = box?.querySelector(`[data-out-reply="${target.dataset.outChoice}"]`) || document.querySelector(`[data-out-reply="${target.dataset.outChoice}"]`);
+      if (input) {
+        input.value = target.dataset.choiceText || '';
+        input.focus();
+      }
+      return;
+    }
     if (target.dataset.outResume) {
+      const id = target.dataset.outResume;
+      const box = target.closest('.home-item, .out-ceo-box');
+      const replyEl = box?.querySelector(`[data-out-reply="${id}"]`) || document.querySelector(`[data-out-reply="${id}"]`);
+      const typed = String(replyEl?.value || '').trim();
       target.disabled = true;
       try {
-        const res = await api(`/api/outsourcing/${target.dataset.outResume}/resume`, {
+        const res = await api(`/api/outsourcing/${id}/resume`, {
           method: 'POST',
-          body: JSON.stringify({ worker: target.dataset.outResumeWorker || '', note: '대표님이 화면에서 처리 완료' })
+          body: JSON.stringify({ worker: target.dataset.outResumeWorker || '', note: typed || '대표님이 화면에서 처리 완료' })
         });
         applyStateKeepingHealth(res.state);
         renderAll();
         refreshIcons();
-        toast('AI에게 전달했습니다. 담당 AI가 바로 이어서 확인·마무리합니다.');
+        toast(typed ? '답변을 AI에게 전달했습니다. 바로 이어서 처리합니다.' : 'AI에게 전달했습니다. 담당 AI가 바로 이어서 확인·마무리합니다.');
       } catch (err) {
         toast(err.message, true);
         target.disabled = false;

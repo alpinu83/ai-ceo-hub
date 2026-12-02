@@ -536,8 +536,13 @@ function normalizeCeoActionLinks(links) {
   return out;
 }
 
+function normalizeCeoActionChoices(choices) {
+  if (!Array.isArray(choices)) return [];
+  return [...new Set(choices.map((x) => String(x || '').replace(/\s+/g, ' ').trim().slice(0, 80)).filter(Boolean))].slice(0, 6);
+}
+
 /** 로그인·2단계 인증·결제 승인처럼 대표님 손이 필요한 순간: 멈추고 알림 */
-export async function requestCeoAction(id, { worker = '', action = '', detail = '', why = '', steps = [], links = [], afterDone = '', after_done = '' } = {}) {
+export async function requestCeoAction(id, { worker = '', action = '', detail = '', why = '', steps = [], links = [], choices = [], afterDone = '', after_done = '' } = {}) {
   const db = loadDb();
   const req = findRequest(db, id);
   if (!req) throw new Error(`협업 요청을 찾을 수 없습니다: ${id}`);
@@ -549,6 +554,7 @@ export async function requestCeoAction(id, { worker = '', action = '', detail = 
     why: String(why || '').trim().slice(0, 240),
     steps: normalizeCeoActionSteps(steps),
     links: normalizeCeoActionLinks(links),
+    choices: normalizeCeoActionChoices(choices),
     afterDone: String(afterDone || after_done || '').trim().slice(0, 200),
     detail: String(detail || '').trim().slice(0, 1500),
     by: String(worker || req.claimedBy || '').slice(0, 40),
@@ -800,7 +806,7 @@ export function buildPacket(db, req, baseUrl = publicBaseUrl(), { forChat = fals
           .filter(Boolean)
           .join('\n')
       : '',
-    req.lastCeoAction ? `## 대표님이 처리해 준 것\n${req.lastCeoAction.action}${req.lastCeoAction.detail ? ` — ${req.lastCeoAction.detail}` : ''}` : '',
+    req.lastCeoAction ? `## 대표님이 처리해 준 것\n${req.lastCeoAction.action}${req.lastCeoAction.detail ? ` — ${req.lastCeoAction.detail}` : ''}${req.lastCeoAction.note && req.lastCeoAction.note !== '대표님이 화면에서 처리 완료' ? `\n- 대표님 답변·선택: ${req.lastCeoAction.note}` : ''}` : '',
     req.context ? `## 맥락 (무료 팀 작업 내용 등)\n${req.context}` : '',
     company ? `\n## 회사 지침·기억 (반드시 지킬 것)\n${company}` : '',
     '',

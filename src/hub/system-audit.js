@@ -5,7 +5,7 @@
 //  4) 대표님이 개선 제안 카드를 1클릭 승인하면 저장된 개발 지침(devPolicy)대로 사내 개발팀 PR 작업으로 자동 배정
 import { appendLog, flushCloudBackup, loadDb, saveDb, uid } from '../store.js';
 import { leadSystemAudit } from '../orchestrator.js';
-import { rememberFact } from '../lead-engine.js';
+import { isNaverLoginTask, rememberFact } from '../lead-engine.js';
 import { createOutsourcingRequest } from '../outsourcing.js';
 import { getGithubRepoConfig } from '../it-devops.js';
 import { kstParts } from '../operations.js';
@@ -114,10 +114,12 @@ export function collectSystemAuditTelemetry(db, { windowHours = 48, now = Date.n
   // 3) 배정 불일치·정체·쏠림 감지
   const assignmentMismatches = [];
   const vooyStat = botStats.find((b) => b.id === 'agent_vooy');
+  const NON_NAVER_ADMIN_RE = /(애드센스|adsense|서치\s*콘솔|search\s*console|\bGSC\b|\bGA4\b|유튜브\s*스튜디오|youtube\s*studio|비공개\s*업로드|PR\s*코드|코드\s*검수)/i;
   for (const t of tasks) {
     if (['completed', 'rejected'].includes(t.status)) continue;
     const txt = `${t.title || ''} ${t.description || ''}`;
-    if (BOT_IDS.includes(t.assigneeId) && LOGIN_OR_CODE_RE.test(txt)) {
+    const isMuseNaverOnly = t.assigneeId === 'agent_muse' && isNaverLoginTask(t) && !NON_NAVER_ADMIN_RE.test(txt);
+    if (BOT_IDS.includes(t.assigneeId) && LOGIN_OR_CODE_RE.test(txt) && !isMuseNaverOnly) {
       assignmentMismatches.push({
         type: 'login_or_code_on_bot',
         taskId: t.id,
@@ -233,17 +235,28 @@ export function collectSystemAuditTelemetry(db, { windowHours = 48, now = Date.n
     }));
 
   const shortsQueueStalls = [];
+  const shortsKickErr = String(db?.shorts?.lastKickError || '').trim();
+  const shortsPermBlocked =
+    [401, 403].includes(Number(db?.shorts?.kickBlockedStatus)) || /HTTP\s*(401|403)\b/i.test(shortsKickErr);
+  const shortsPermissionBlocked = shortsPermBlocked
+    ? {
+        status: Number(db?.shorts?.kickBlockedStatus) || (/401/.test(shortsKickErr) ? 401 : 403),
+        error: clip(shortsKickErr || `HTTP ${db?.shorts?.kickBlockedStatus || 403}`, 120)
+      }
+    : null;
   const shortsJobs = Array.isArray(db?.shorts?.jobs) ? db.shorts.jobs : [];
-  for (const j of shortsJobs) {
-    if (j?.status !== 'queued') continue;
-    if (j.retryAfter && Date.parse(j.retryAfter) > now) continue;
-    const h = ageHours(j.updatedAt || j.createdAt);
-    if (h >= 1) {
-      shortsQueueStalls.push({ jobId: j.id, title: clip(j.script?.title || j.id, 55), ageHours: h, kickError: db?.shorts?.lastKickError || '' });
+  if (!shortsPermissionBlocked) {
+    for (const j of shortsJobs) {
+      if (j?.status !== 'queued') continue;
+      if (j.retryAfter && Date.parse(j.retryAfter) > now) continue;
+      const h = ageHours(j.updatedAt || j.createdAt);
+      if (h >= 1) {
+        shortsQueueStalls.push({ jobId: j.id, title: clip(j.script?.title || j.id, 55), ageHours: h, kickError: shortsKickErr });
+      }
     }
-  }
-  if (!shortsQueueStalls.length && db?.shorts?.lastKickError) {
-    shortsQueueStalls.push({ jobId: '-', title: '쇼츠 제작기 즉시 호출 오류', ageHours: 0, kickError: clip(db.shorts.lastKickError, 120) });
+    if (!shortsQueueStalls.length && shortsKickErr) {
+      shortsQueueStalls.push({ jobId: '-', title: '쇼츠 제작기 즉시 호출 오류', ageHours: 0, kickError: clip(shortsKickErr, 120) });
+    }
   }
 
   // 프로젝트 무관 유령 작업(예: 부동산 프로젝트에 네이버 블로그 발행 작업이 섞임)
@@ -313,11 +326,16 @@ export function collectSystemAuditTelemetry(db, { windowHours = 48, now = Date.n
     for (const b of blockedTasks) lines.push(`- [보류 ${b.taskId}] (${b.assignee}) "${b.title}" — ${b.reason}`);
     for (const f of failedDeploys) lines.push(`- [배포실패 ${f.approvalId}] "${f.title}" (${f.status}) — ${f.error}`);
   }
-  if (stalledProjects.length || stalledOutsourcing.length || shortsQueueStalls.length || crossProjectTasks.length) {
+  if (stalledProjects.length || stalledOutsourcing.length || shortsQueueStalls.length || crossProjectTasks.length || shortsPermissionBlocked) {
     lines.push('', '### 6. 선제 감지: 멈춘 프로젝트·협업·쇼츠 제작·무관 작업 혼입');
     for (const p of stalledProjects) lines.push(`- [멈춘 프로젝트 ${p.missionId}] "${p.title}" (${p.milestoneStatus}: ${p.milestoneTitle || '계획 없음'}) — ${p.reason}`);
     for (const o of stalledOutsourcing) lines.push(`- [미착수 협업 ${o.requestId}] "${o.title}" (배정: ${o.worker}, ${o.ageHours}h 방치)`);
     for (const s of shortsQueueStalls) lines.push(`- [쇼츠 제작 정체 ${s.jobId}] "${s.title}" (${s.ageHours}h 대기${s.kickError ? `, 호출오류: ${s.kickError}` : ''})`);
+    if (shortsPermissionBlocked) {
+      lines.push(
+        `- [권한 설정 필요 · 코드 수정 제안 금지] 쇼츠 제작기 즉시 호출 ${shortsPermissionBlocked.error}: 코드 재시도로 해결 불가, 대표님 GitHub 토큰에 alpinu83/shorts-factory Actions 쓰기 권한 추가 필요`
+      );
+    }
     for (const c of crossProjectTasks) lines.push(`- [무관 작업 혼입 ${c.taskId}] 프로젝트 "${c.missionTitle}" 안에 "${c.title}" — ${c.detail}`);
   }
 
@@ -337,6 +355,7 @@ export function collectSystemAuditTelemetry(db, { windowHours = 48, now = Date.n
     stalledProjects,
     stalledOutsourcing,
     shortsQueueStalls,
+    shortsPermissionBlocked,
     crossProjectTasks,
     summaryMarkdown: lines.join('\n').slice(0, 5000)
   };
