@@ -537,7 +537,8 @@ export function unstickStaleWaitingMilestone(db, mission, now = Date.now()) {
   if (!ms || ms.status !== 'waiting' || !ms.waitUntil) return null;
   if (Date.parse(ms.waitUntil) <= now) return null;
   if (ms.manualWaitUntil) return null;
-  if (milestoneDueAt(ms, new Date(now))) return null;
+  // 아직 오지 않은 완료 기준 날짜가 있을 때만 대기 유지 (이미 지난 날짜(예: "2026-12-01 10:21 수집 뉴스")는 대기 근거가 아님)
+  if (milestoneNotDueYet(ms, new Date(now))) return null;
   const oldWait = ms.waitUntil;
   delete ms.waitUntil;
   ms.status = 'todo';

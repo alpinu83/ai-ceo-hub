@@ -14,7 +14,7 @@ import { leadSay } from './missions.js';
 import { notifyAllApprovalChannels } from './notify.js';
 import { notifyOutsourceCreated } from './task-results.js';
 import { resolveDevPolicyRoute } from './dev-policy.js';
-import { currentMilestone, isOpsMission, milestoneDueAt } from './lead-ops.js';
+import { currentMilestone, isOpsMission, milestoneNotDueYet } from './lead-ops.js';
 
 const BOT_IDS = ['agent_cue', 'agent_pickle', 'agent_muse', 'agent_vooy', 'agent_instinct'];
 const DEV_IDS = ['agent_aside', 'agent_agy'];
@@ -201,7 +201,7 @@ export function collectSystemAuditTelemetry(db, { windowHours = 48, now = Date.n
     const hasOpenLeadJob = leadJobs.some((j) => ['open', 'claimed'].includes(j.status) && j.missionId === m.id);
     if (hasOpenTask || hasPendingApr || hasOpenLeadJob) continue;
     const falseWaiting =
-      ms?.status === 'waiting' && ms.waitUntil && Date.parse(ms.waitUntil) > now && !ms.manualWaitUntil && !milestoneDueAt(ms, new Date(now));
+      ms?.status === 'waiting' && ms.waitUntil && Date.parse(ms.waitUntil) > now && !ms.manualWaitUntil && !milestoneNotDueYet(ms, new Date(now));
     const validWaiting = ms?.status === 'waiting' && ms.waitUntil && Date.parse(ms.waitUntil) > now && !falseWaiting;
     if (validWaiting) continue;
     const lastPlanH = ageHours(db?.leadState?.missions?.[m.id]?.lastPlanAt || m.updatedAt || m.createdAt);
