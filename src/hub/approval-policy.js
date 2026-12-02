@@ -9,13 +9,21 @@ import { isNaverBlogPublishTask } from '../lead-engine.js';
 
 export const CEO_APPROVAL_KINDS = new Set(['stage_gate', 'it_pr_merge', 'dev_design', 'system_improvement']);
 
+// v3 2단계: 팀장(AI)이 업무를 만들 때 정하는 구조화 필드. 있으면 키워드 정규식보다 우선
+export const TASK_CATEGORIES = ['research', 'analysis', 'content', 'publish', 'code', 'ops', 'external_send', 'payment', 'opinion'];
+export const NEEDS_CEO_VALUES = ['none', 'money', 'external', 'direction', 'code'];
+const hasCategory = (task) => TASK_CATEGORIES.includes(task?.category);
+const hasNeedsCeo = (task) => NEEDS_CEO_VALUES.includes(task?.needsCeo);
+
 const MONEY_RE = /(결제|송금|구매|입금|계약\s*(체결|확정|서명)|광고비\s*(집행|결제)|유료\s*(가입|결제|구독|전환))/;
 const EXTERNAL_SEND_RE = /((이메일|메일|문자|DM|메시지|제안서|공문)[^\n]{0,12}(발송|보내|전송))|대외\s*발송|(예약|주문)\s*확정|(식당|호텔|숙소|항공|병원|미용실|레스토랑)[^\n]{0,10}예약/;
 const PUBLISH_RE = /(블로그|티스토리|브런치|유튜브|쇼츠|인스타그램|인스타|페이스북|스레드|트위터|카페|커뮤니티|구글\s*비즈니스)[^\n]{0,20}(발행|게시|업로드|포스팅|공개\s*전환)/;
 
 /** 외부 공개 게시(발행·업로드) 업무인지 — 게시 담당(Meta Muse)에게 바로 보내는 기준 */
 export function isPublishTask(task = {}) {
-  if (task?.publish === true) return true;
+  if (task?.publish === true || task?.category === 'publish') return true;
+  // 팀장이 다른 종류로 분류했으면 키워드로 뒤집지 않음
+  if (hasCategory(task) || task?.publish === false) return false;
   if (isNaverBlogPublishTask(task)) return true;
   const title = String(task?.title || '');
   if (/(검수|검증|분석|측정|원고\s*(작성|초안)|기획|조사|보고서|팀장\s*취합)/.test(title)) return false;
@@ -45,6 +53,15 @@ export function shouldRaiseCeoApproval({ task = null, mission = null, kind = '' 
   if (task.ceoApprovalRequested === true) return { raise: true, reason: 'requested' };
   // 쇼츠 자동 운영 대본 점검 미통과 → 대외 업로드 전 확인
   if (task.shorts) return { raise: true, reason: 'external' };
+  // 팀장이 정한 구조화 필드가 있으면 그대로 따름 (키워드 추정 안 함)
+  if (hasNeedsCeo(task) || hasCategory(task)) {
+    const publish = isPublishTask(task);
+    if (publish) return missionPreapprovesPublishing(mission) ? { raise: false, reason: 'publish_preapproved' } : { raise: true, reason: 'external' };
+    if (task.category === 'payment') return { raise: true, reason: 'money' };
+    if (task.category === 'external_send') return { raise: true, reason: 'external' };
+    if (hasNeedsCeo(task) && task.needsCeo !== 'none') return { raise: true, reason: task.needsCeo };
+    return { raise: false, reason: 'none' };
+  }
   const title = String(task.title || '');
   if (MONEY_RE.test(title)) return { raise: true, reason: 'money' };
   if (isPublishTask(task)) return missionPreapprovesPublishing(mission) ? { raise: false, reason: 'publish_preapproved' } : { raise: true, reason: 'external' };

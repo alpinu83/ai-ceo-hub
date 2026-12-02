@@ -1,8 +1,9 @@
 // hub/lead-desk-bridge.js: 팀장 업무함 답이 오면 원래 일(검수·작전 계획·마일스톤)을 이어서 처리
 import { refreshLeadJobs, setLeadJobHandler } from '../lead-desk.js';
 import { flushCloudBackup, loadDb, saveDb } from '../store.js';
-import { processTaskResult } from './task-results.js';
-import { opsCycle } from './lead-ops.js';
+import { processTaskResult, supersedeAssignment } from './task-results.js';
+import { opsCycle, requestOpsCycle } from './lead-ops.js';
+import { runOpinionPanels } from './opinion-panel.js';
 import { autoStartLiveMissionTasks, updateMissionStatus } from './missions.js';
 import { appendLog } from '../store.js';
 import { botConnected, getLeadSettings, isAgentExhausted, pickBotOrDevMember } from '../lead-engine.js';
@@ -50,6 +51,7 @@ function rebalanceBridgeTasks(db) {
       continue;
     }
     if (t.status !== 'awaiting_bridge') continue;
+    if (t.category === 'opinion') continue; // 의견 패널은 마감까지 기다릴 뿐 다른 팀원에게 넘기지 않음
     const age = now - Date.parse(t.updatedAt || t.createdAt);
     if (age < STALE_BRIDGE_MS) continue;
     const ag = db.agents.find((a) => a.id === t.assigneeId);
@@ -67,7 +69,9 @@ function rebalanceBridgeTasks(db) {
       : pickBotOrDevMember(db, t, t.triage.tried) || (canEscalateAside ? asideAg : null);
     if (!alt) continue;
     const mission = db.missions.find((m) => m.id === t.missionId);
+    const prevAssignee = t.assigneeId;
     t.assigneeId = alt.id;
+    supersedeAssignment(t, prevAssignee, '응답 지연 재배정');
     t.botHandoffs = Number(t.botHandoffs || 0) + 1;
     t.updatedAt = new Date().toISOString();
     if (mission) t.dispatchPrompt = buildDispatchPrompt(alt, t, mission, db);
@@ -93,7 +97,7 @@ export async function resumeReviewTask(taskId) {
   saveDb(db);
   await flushCloudBackup(db);
   if (out.requeued) setTimeout(() => autoStartLiveMissionTasks(task.missionId).catch(() => {}), 1500);
-  if (task.status === 'completed' && mission) opsCycle(mission.id).catch(() => {});
+  if (task.status === 'completed' && mission) requestOpsCycle(mission.id, '검수 완료');
   return out;
 }
 
@@ -101,6 +105,7 @@ setLeadJobHandler(async ({ purpose, refs = {} }) => {
   if (purpose === 'review' && refs.taskId) return resumeReviewTask(refs.taskId);
   if (purpose === 'system_audit' && refs.auditKey) return resumeSystemAudit(refs.auditKey);
   if (purpose === 'report' && refs.missionId && refs.reportSlot) return resumeProjectReport(refs.missionId, refs.reportSlot);
+  if (purpose === 'panel') return runOpinionPanels();
   if (refs.missionId) return opsCycle(refs.missionId, refs.fillIdle?.length ? { fillIdle: refs.fillIdle, fillSlot: refs.fillSlot } : {});
   return null;
 });
