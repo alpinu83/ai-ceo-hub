@@ -448,6 +448,41 @@ export function invalidateDbCache() {
   dbCache = null;
 }
 
+// ---- 1회 정리(v3, 12/2): 예전 규칙이 '상태 메모'를 영구 지침으로 고정해 둔 기억 삭제 ----
+// 예: "대표님 상시 지침(결재 메모): 이미 완료된 영상 주제임" → 지침이 아니라 그때의 상태 설명. 모든 AI 판단에 '어기면 안 됨'으로 들어가 오판을 만듦.
+// 미래·명령 표현(앞으로·이제부터·하지 마·금지·항상·매일·반드시)이 있으면 진짜 지침이라 남김.
+const STATUS_NOTE_PREFIX_RE = /^\s*대표님\s*(상시\s*지침(\(결재\s*메모\))?|바로\s*지시)\s*[:：]\s*/;
+const STATUS_LIKE_RE = /(이미\s*(완료|처리|등록|했|된)|완료된|끝났|했어|됐어)/;
+const DIRECTIVE_MARK_RE = /(앞으로|이제부터|하지\s*마|금지|항상|매일|반드시)/;
+export const STATUS_NOTE_MIGRATION = 'statusNoteFacts20261202';
+
+/** 영구 지침으로 잘못 고정된 '상태 메모'인지 (pure) */
+export function isStatusNoteFact(text = '') {
+  const t = String(text || '');
+  const m = STATUS_NOTE_PREFIX_RE.exec(t);
+  if (!m) return false;
+  const body = t.slice(m[0].length);
+  return STATUS_LIKE_RE.test(body) && !DIRECTIVE_MARK_RE.test(body);
+}
+
+/** 1번만 실행 (settings.migrations 표시). 반환: 지운 개수 */
+export function migrateStatusNoteFacts(db) {
+  if (!db || typeof db !== 'object') return 0;
+  db.settings = db.settings || {};
+  const done = db.settings.migrations && typeof db.settings.migrations === 'object' ? db.settings.migrations : {};
+  if (done[STATUS_NOTE_MIGRATION]) return 0;
+  const facts = Array.isArray(db.memory?.facts) ? db.memory.facts : [];
+  const keep = facts.filter((f) => !isStatusNoteFact(f?.text));
+  const removed = facts.length - keep.length;
+  if (removed && db.memory) db.memory.facts = keep;
+  db.settings.migrations = { ...done, [STATUS_NOTE_MIGRATION]: { at: new Date().toISOString(), removed } };
+  if (removed && Array.isArray(db.logs)) {
+    db.logs.unshift({ id: uid('log'), timestamp: new Date().toISOString(), actor: '시스템 정리', level: 'info', message: `영구 지침으로 잘못 고정된 상태 메모 ${removed}건을 회사 기억에서 지웠습니다 (예: "이미 완료된 …"). 진짜 지침(앞으로·금지·매일 등)은 그대로.` });
+  }
+  console.log(`[migration] ${STATUS_NOTE_MIGRATION}: removed ${removed} status-note facts`);
+  return removed;
+}
+
 export function loadDb() {
   if (dbCache) return dbCache;
   if (!fs.existsSync(DATA_DIR)) {
@@ -615,6 +650,7 @@ export function loadDb() {
       parsed.pushSubscriptions = [];
     }
     parsed.settings.webPush = parsed.settings.webPush || { publicKey: '', privateKey: '' };
+    migrateStatusNoteFacts(parsed);
     dbCache = parsed;
     // 배포 겹침 보호: 부팅 직후 처음 읽은 상태를 기준점으로 저장 (옛 서버 백업과 3자 병합할 때 '이 서버에서 바뀐 것'을 가려내는 기준)
     if (!bootBaseSnapshot && bootHoldUntil && Date.now() < bootHoldUntil) bootBaseSnapshot = JSON.stringify(parsed);

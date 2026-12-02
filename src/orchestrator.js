@@ -1582,15 +1582,15 @@ const MissionPlanSchema = z.object({
 /** 목표·업무 범위·지금까지 결과를 보고 작전 계획(마일스톤 2~6개)을 세움 */
 // v3 1-E: 프로젝트 정기 보고 (사실 시트 기반, 팀장 업무함 → AGY 우선)
 const ProjectReportSchema = z.object({
-  headline: z.string().describe('한 줄 요약. 핵심 숫자를 사실 시트 값 그대로(측정 시각 포함) 넣을 것'),
+  headline: z.string().describe('한 줄 요약 140자 이내. 핵심 숫자를 사실 시트 값 그대로(측정 시각 포함) 넣을 것'),
   numbers: z
-    .array(z.object({ label: z.string(), value: z.string(), asOf: z.string().describe('측정 시각 (사실 시트 표기 그대로)') }))
+    .array(z.object({ label: z.string().describe('20자 이내'), value: z.string().describe('숫자+단위, 40자 이내'), asOf: z.string().describe('측정 시각 (사실 시트 표기 그대로)') }))
     .max(6)
-    .describe('사실 시트에 있는 숫자만. 없으면 빈 배열'),
-  done: z.array(z.string()).max(6).describe('지난 보고 이후 실제로 끝난 일 + 근거(URL·수치). 정기 루틴 실행만 한 것은 넣지 말 것'),
-  issues: z.array(z.string()).max(5).describe('문제·위험 (목표 대비 부족, 기한, 막힌 일). 추정은 "추정:" 표시'),
-  next: z.array(z.string()).max(5).describe('다음 보고까지 할 일 (담당 포함)'),
-  ceoDecisions: z.array(z.string()).max(3).describe('대표님 결정이 꼭 필요한 것만 (돈·대외 게시/발송·방향 변경·코드 병합). 없으면 빈 배열')
+    .describe('사실 시트에 있는 숫자만, 최대 6개. 없으면 빈 배열'),
+  done: z.array(z.string()).max(3).describe('최대 3개, 각 120자 이내 완결된 문장. 지난 보고 이후 실제로 끝난 일 + 근거(URL·수치). 정기 루틴 실행만 한 것은 넣지 말 것'),
+  issues: z.array(z.string()).max(3).describe('최대 3개, 각 120자 이내. 오늘 기준 문제·위험만 (목표 대비 부족, 기한, 막힌 일). 추정은 "추정:" 표시'),
+  next: z.array(z.string()).max(3).describe('최대 3개, 각 120자 이내. 다음 보고까지 할 일 (담당 포함)'),
+  ceoDecisions: z.array(z.string()).max(2).describe('최대 2개, 각 120자 이내. 대표님 결정이 꼭 필요한 것만 (돈·대외 게시/발송·방향 변경·코드 병합). 없으면 빈 배열')
 });
 
 export async function writeProjectReport({ mission, agents, settings, slotKey, factsText = '', recentText = '', pendingText = '', directivesText = '' }) {
@@ -1605,7 +1605,10 @@ export async function writeProjectReport({ mission, agents, settings, slotKey, f
 4) 예전 보고 문장을 재사용하지 말고, 이미 출시·완료된 것을 계획 중으로 쓰지 마세요.
 5) 대표님 결정 요청은 돈·대외 게시/발송·방향 변경·코드 병합 4종만. 조회만 하면 되는 일은 팀이 하고 대표님께 요청하지 마세요.
 6) 대표님 지침(아래)과 어긋나는 제안을 하지 마세요.
-7) 짧고 구체적으로. 한국어.`;
+7) 문제·위험은 [사실 시트]와 [최근 24시간 결과]에서만 고르세요. 지난 이력(예: 예전에 누구에게 배정됐는지, 이미 해결된 일)은 오늘 일을 막고 있을 때만 쓰세요.
+8) 같은 내용을 한 일·문제·다음 할 일에 반복하지 마세요. 한 항목은 한 칸에만.
+9) 길이: 한 줄 요약 140자, 각 항목 120자 이내의 완결된 문장. 칸마다 최대 3개(대표님 결정은 2개, 숫자는 6개). 넘칠 내용은 덜 중요한 것을 빼세요.
+10) 짧고 구체적으로. 한국어.`;
   const prompt = `${factsText}
 
 [보고 구간] ${slotKey}

@@ -24,6 +24,15 @@ export const fmtKst = (iso) => {
   return `${k.getUTCMonth() + 1}/${k.getUTCDate()} ${String(k.getUTCHours()).padStart(2, '0')}:${String(k.getUTCMinutes()).padStart(2, '0')}`;
 };
 
+/** 밖에서 넣는 실측치의 표준 key·이름·단위 (label·unit을 안 보내도 이 이름으로 표시) */
+export const KNOWN_METRIC_LABELS = {
+  ait_dau: { label: '앱인토스 일 이용자(DAU)', unit: '명' },
+  ait_impressions: { label: '앱인토스 광고 노출', unit: '회' },
+  ait_revenue_day: { label: '앱인토스 일 광고 수익', unit: '원' },
+  ait_revenue_month: { label: '앱인토스 이번 달 광고 수익', unit: '원' },
+  ait_natural_inflow: { label: '앱인토스 누적 자연 유입', unit: '명' }
+};
+
 /** 실측치 1건 정규화 (잘못된 값은 null) */
 export function normalizeMetric(m = {}, defaults = {}) {
   const key = String(m?.key || '').trim().replace(/[^a-zA-Z0-9_:.-]/g, '').slice(0, 60);
@@ -35,11 +44,12 @@ export function normalizeMetric(m = {}, defaults = {}) {
   else value = String(raw ?? '').trim().slice(0, 200);
   if (value === '') return null;
   const asOf = Number.isFinite(Date.parse(m.asOf || '')) ? new Date(m.asOf).toISOString() : new Date().toISOString();
+  const known = KNOWN_METRIC_LABELS[key] || {};
   return {
     key,
-    label: String(m.label || key).slice(0, 60),
+    label: String(m.label || known.label || key).slice(0, 60),
     value,
-    unit: String(m.unit || '').slice(0, 20),
+    unit: String(m.unit || known.unit || '').slice(0, 20),
     asOf,
     source: String(m.source || defaults.source || '').slice(0, 60),
     note: String(m.note || '').slice(0, 200)
@@ -74,6 +84,8 @@ export function defaultMetricKey(mission) {
   if (!mission || (mission.goal && 'metricKey' in mission.goal)) return null;
   const site = hostOf(mission.siteUrl);
   const metric = String(mission.goal?.metric || '');
+  // 월 수익 목표 = 앱인토스 이번 달 광고 수익 (Aside 매일 측정 루틴이 POST /api/facts/:missionId/metrics 로 넣음)
+  if (/월\s*수익/.test(metric)) return 'ait_revenue_month';
   if (site === 'blog.naver.com' && /게시|글/.test(metric)) return 'posts_today';
   if (site && site !== 'blog.naver.com' && /클릭/.test(metric)) return 'sc_clicks_28d';
   return null;

@@ -20,6 +20,17 @@ export function registerFactsRoutes(app) {
   });
 
   // 실측치 입력 (Aside 매일 측정 루틴 등): body = [{key,label,value,unit,asOf,source}] 또는 { metrics:[...], source, goalMetricKey }
+  // 사용법 (앱인토스 매일 측정 예):
+  //   POST /api/facts/msn_3f42d39c/metrics
+  //   헤더: x-ceo-key: <CEO 키>  또는  Authorization: Bearer <MCP 토큰>
+  //   본문: { "source": "앱인토스 콘솔 (Aside 측정)", "metrics": [
+  //     { "key": "ait_dau", "value": 12, "asOf": "2026-12-02T01:30:00Z" },
+  //     { "key": "ait_impressions", "value": 340 },
+  //     { "key": "ait_revenue_day", "value": 180 },
+  //     { "key": "ait_revenue_month", "value": 420 },
+  //     { "key": "ait_natural_inflow", "value": 37, "note": "앱별: 1분 습관 20 / 오늘 지출 17" } ] }
+  //   표준 key(ait_*)는 label·unit을 생략해도 facts.js KNOWN_METRIC_LABELS 이름으로 표시.
+  //   '월 수익' 목표는 ait_revenue_month 최신값으로 현재값이 자동 갱신됨 (값은 원, 숫자로).
   app.post('/api/facts/:missionId/metrics', async (c) => {
     const body = await c.req.json().catch(() => null);
     const db = loadDb();
