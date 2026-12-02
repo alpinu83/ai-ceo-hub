@@ -159,6 +159,41 @@ export function registerSystemRoutes(app) {
       leadState: dropTimes(payload.leadState)
     };
     const etag = `W/"${crypto.createHash('sha256').update(JSON.stringify(hashInput)).digest('hex').slice(0, 16)}"`;
+    // 대역폭 4차(12/2): 구역별 해시. 업무·협업·결재는 '진행 중(~a)'과 '3일 지난 끝난 것(~o, 미리보기)'으로 나눔.
+    // 화면이 ?have=구역:해시,... 를 보내면 바뀐 구역만 돌려줌 (대부분 수십 KB). have가 없으면 전과 같이 전체.
+    const SPLIT = new Set(['tasks', 'outsourcing', 'approvals']);
+    const hashOf = (v) => crypto.createHash('sha256').update(JSON.stringify(v === undefined ? null : v)).digest('hex').slice(0, 12);
+    const sectionValues = {};
+    const sectionHashes = {};
+    for (const k of Object.keys(payload)) {
+      if (SPLIT.has(k) && Array.isArray(payload[k])) {
+        const arr = payload[k];
+        const hArr = Array.isArray(hashInput[k]) ? hashInput[k] : arr;
+        sectionValues[`${k}~a`] = arr.filter((x) => !x?._slim);
+        sectionValues[`${k}~o`] = arr.filter((x) => x?._slim);
+        sectionHashes[`${k}~a`] = hashOf(hArr.filter((x) => !x?._slim));
+        sectionHashes[`${k}~o`] = hashOf(hArr.filter((x) => x?._slim));
+      } else {
+        sectionValues[k] = payload[k];
+        sectionHashes[k] = hashOf(hashInput[k]);
+      }
+    }
+    const haveRaw = String(c.req.query('have') || '');
+    if (haveRaw) {
+      const have = {};
+      for (const part of haveRaw.split(',')) {
+        const i = part.lastIndexOf(':');
+        if (i > 0) have[part.slice(0, i)] = part.slice(i + 1);
+      }
+      const changed = Object.keys(sectionHashes).filter((k) => have[k] !== sectionHashes[k]);
+      const removed = Object.keys(have).filter((k) => !(k in sectionHashes));
+      if (!changed.length && !removed.length) return c.body(null, 304, { ETag: etag, 'Cache-Control': 'no-cache' });
+      const sections = {};
+      for (const k of changed) sections[k] = sectionValues[k];
+      c.header('ETag', etag);
+      c.header('Cache-Control', 'no-cache');
+      return c.json({ __delta: true, hashes: sectionHashes, sections, removed });
+    }
     const inm = c.req.header('if-none-match') || '';
     const norm = (s) => String(s || '').trim().replace(/^W\//i, '');
     if (inm && inm.split(',').some((p) => p.trim() === '*' || norm(p) === norm(etag))) {
@@ -166,7 +201,7 @@ export function registerSystemRoutes(app) {
     }
     c.header('ETag', etag);
     c.header('Cache-Control', 'no-cache');
-    return c.json(payload);
+    return c.json({ ...payload, __sectionHashes: sectionHashes });
   });
 
   // 대역폭 절약(12/1): /api/state는 3일 지난 끝난 항목의 긴 본문을 줄여 보냄 → 화면에서 그 항목을 열 때 전문을 여기서 받음
