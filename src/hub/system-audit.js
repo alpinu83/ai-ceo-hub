@@ -274,6 +274,25 @@ export function collectSystemAuditTelemetry(db, { windowHours = 48, now = Date.n
     }
   }
 
+  // 6b) PC 협업 감시기 실행 오류(최근 24시간 내 무음 실패 보고: CLI 미설치·비정상 종료·0건 미착수 등)
+  const watcherErrors = [];
+  for (const [key, label] of [
+    ['worker:antigravity', 'AGY 협업 감시기'],
+    ['worker:aside', 'Aside 협업 감시기']
+  ]) {
+    const conn = db?.agentConnections?.[key];
+    if (!conn?.lastError) continue;
+    if (conn.lastErrorAt && !inWindow(conn.lastErrorAt)) continue;
+    watcherErrors.push({
+      worker: key.replace('worker:', ''),
+      label,
+      action: conn.lastErrorAction || 'run_error',
+      error: clip(conn.lastError, 180),
+      at: conn.lastErrorAt || conn.lastSeenAt || '',
+      requestIds: Array.isArray(conn.lastRunIds) ? conn.lastRunIds.slice(0, 5) : []
+    });
+  }
+
   const anomalyScore =
     botStats.reduce((sum, b) => sum + b.staleOpenCount + b.revisionNeededCount + b.blockedCount, 0) +
     limitationPatterns.length +
@@ -285,12 +304,13 @@ export function collectSystemAuditTelemetry(db, { windowHours = 48, now = Date.n
     stalledProjects.length * 2 +
     stalledOutsourcing.length * 2 +
     shortsQueueStalls.length * 2 +
-    crossProjectTasks.length;
+    crossProjectTasks.length +
+    watcherErrors.length * 2;
 
   // 요약 마크다운 (팀장 프롬프트 입력용)
   const lines = [
     `[전사 운영 텔레메트리 — 최근 ${windowHours}시간 · 기준 ${kstParts(new Date(now)).date} ${kstParts(new Date(now)).time} KST]`,
-    `- 총 이상 신호 지수: ${anomalyScore}건 (멈춘 프로젝트 ${stalledProjects.length} · 2h+ 미착수 협업 ${stalledOutsourcing.length} · 쇼츠 제작 정체 ${shortsQueueStalls.length} · 무관 작업 혼입 ${crossProjectTasks.length} · 보류 ${blockedTasks.length} · 배정 불일치 ${assignmentMismatches.length} · 봇 한계 보고 ${limitationPatterns.length} · 대표님 반려/수정 ${ceoRejections.length} · 배포 실패 ${failedDeploys.length} · 팀장 업무함 만료 ${expiredLeadJobs} · 1시간+ 검수대기 ${staleReviewPending})`,
+    `- 총 이상 신호 지수: ${anomalyScore}건 (멈춘 프로젝트 ${stalledProjects.length} · 2h+ 미착수 협업 ${stalledOutsourcing.length} · 감시기 오류 ${watcherErrors.length} · 쇼츠 제작 정체 ${shortsQueueStalls.length} · 무관 작업 혼입 ${crossProjectTasks.length} · 보류 ${blockedTasks.length} · 배정 불일치 ${assignmentMismatches.length} · 봇 한계 보고 ${limitationPatterns.length} · 대표님 반려/수정 ${ceoRejections.length} · 배포 실패 ${failedDeploys.length} · 팀장 업무함 만료 ${expiredLeadJobs} · 1시간+ 검수대기 ${staleReviewPending})`,
     '',
     '### 1. 봇·개발팀 가동 및 정체 현황',
     ...botStats.map(
@@ -326,10 +346,11 @@ export function collectSystemAuditTelemetry(db, { windowHours = 48, now = Date.n
     for (const b of blockedTasks) lines.push(`- [보류 ${b.taskId}] (${b.assignee}) "${b.title}" — ${b.reason}`);
     for (const f of failedDeploys) lines.push(`- [배포실패 ${f.approvalId}] "${f.title}" (${f.status}) — ${f.error}`);
   }
-  if (stalledProjects.length || stalledOutsourcing.length || shortsQueueStalls.length || crossProjectTasks.length || shortsPermissionBlocked) {
-    lines.push('', '### 6. 선제 감지: 멈춘 프로젝트·협업·쇼츠 제작·무관 작업 혼입');
+  if (stalledProjects.length || stalledOutsourcing.length || shortsQueueStalls.length || crossProjectTasks.length || shortsPermissionBlocked || watcherErrors.length) {
+    lines.push('', '### 6. 선제 감지: 멈춘 프로젝트·협업·감시기 오류·쇼츠 제작·무관 작업 혼입');
     for (const p of stalledProjects) lines.push(`- [멈춘 프로젝트 ${p.missionId}] "${p.title}" (${p.milestoneStatus}: ${p.milestoneTitle || '계획 없음'}) — ${p.reason}`);
     for (const o of stalledOutsourcing) lines.push(`- [미착수 협업 ${o.requestId}] "${o.title}" (배정: ${o.worker}, ${o.ageHours}h 방치)`);
+    for (const w of watcherErrors) lines.push(`- [PC 감시기 오류 · ${w.label}] (${w.action}${w.requestIds.length ? `, 대상: ${w.requestIds.join(',')}` : ''}) — ${w.error}`);
     for (const s of shortsQueueStalls) lines.push(`- [쇼츠 제작 정체 ${s.jobId}] "${s.title}" (${s.ageHours}h 대기${s.kickError ? `, 호출오류: ${s.kickError}` : ''})`);
     if (shortsPermissionBlocked) {
       lines.push(
@@ -354,6 +375,7 @@ export function collectSystemAuditTelemetry(db, { windowHours = 48, now = Date.n
     staleReviewPending,
     stalledProjects,
     stalledOutsourcing,
+    watcherErrors,
     shortsQueueStalls,
     shortsPermissionBlocked,
     crossProjectTasks,

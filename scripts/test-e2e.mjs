@@ -3378,6 +3378,68 @@ async function runTests() {
       assert.ok(directivesText(lessonDb, lessonDb.missions[0]).includes('수동 색인 2차는 아직 미실행'), 'late lesson must appear in next directivesText');
     }
 
+    // 44. PC AGY 협업 감시기 무음 실패 방지: watcher-status 오류 기록·폴링 보존·시스템 점검 텔레메트리 노출·패킷 선다운로드
+    {
+      const errRes = await (
+        await fetch(`${BASE}/api/outsourcing/watcher-status?${tokQ}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            worker: 'antigravity',
+            ok: false,
+            action: 'unclaimed',
+            exitCode: 0,
+            requestIds: ['OUT-261202-2IEF'],
+            error: 'agy.exe exited 0 without claiming [OUT-261202-2IEF] (check MCP connection)',
+            cliFound: true
+          })
+        })
+      ).json();
+      assert.equal(errRes.ok, true, 'watcher-status error report must succeed');
+      assert.ok(errRes.connection.lastError.includes('without claiming'), 'watcher-status must store lastError');
+
+      // 직후 일반 폴링이 와도 lastError를 덮어써 지우지 않음
+      await fetch(`${BASE}/api/outsourcing?worker=antigravity&${tokQ}`);
+      const stAfterPoll = await (await fetch(`${BASE}/api/state`)).json();
+      assert.ok(
+        stAfterPoll.agentConnections?.['worker:antigravity']?.lastError?.includes('without claiming'),
+        'subsequent poll must preserve watcher lastError until recovery'
+      );
+
+      const { collectSystemAuditTelemetry } = await import('../src/hub/system-audit.js');
+      const telErr = collectSystemAuditTelemetry(
+        {
+          agents: [],
+          missions: [],
+          tasks: [],
+          approvals: [],
+          leadJobs: [],
+          outsourcing: [],
+          memory: { facts: [] },
+          agentConnections: stAfterPoll.agentConnections
+        },
+        { windowHours: 24 }
+      );
+      assert.equal(telErr.watcherErrors.length, 1, 'system-audit must detect recent AGY watcher error');
+      assert.ok(telErr.anomalyScore >= 2 && telErr.summaryMarkdown.includes('PC 감시기 오류'), 'watcher error must raise anomalyScore and appear in summaryMarkdown');
+
+      // 정상 완료 보고 시 lastError 해제
+      const okRes = await (
+        await fetch(`${BASE}/api/outsourcing/watcher-status?${tokQ}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ worker: 'antigravity', ok: true, action: 'run_ok', exitCode: 0, requestIds: ['OUT-261202-2IEF'] })
+        })
+      ).json();
+      assert.equal(okRes.ok, true);
+      assert.equal(okRes.connection.lastError, '', 'ok=true watcher-status must clear lastError');
+
+      const { readFileSync } = await import('node:fs');
+      const { join } = await import('node:path');
+      const ps1 = readFileSync(join(process.cwd(), 'scripts/windows/ceo-hub-agy-watcher.ps1'), 'utf8');
+      assert.ok(ps1.includes('Send-WatcherStatus') && ps1.includes('Prefetch-Packets') && ps1.includes('/api/outsourcing/watcher-status'), 'ceo-hub-agy-watcher.ps1 must prefetch packets and report watcher status');
+    }
+
     // Clean reset after tests
     await fetch(`${BASE}/api/reset`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: 'RESET-ALL-DATA' }) });
     console.log('✅ All AI CEO Hub E2E tests (REST + Continuous Project Loop + Team Lead Chat + Official MCP SDK + Async Pickle HTTPS Inbox + Heartbeat + Cascade Delete + Web Push + Telegram) passed!');

@@ -1,7 +1,7 @@
 // routes/outsourcing.js: server.js에서 분리 (HTTP 라우트)
 import { assignRequest, buildPacket, cancelRequest, claimRequest, createOutsourcingRequest, describeRouting, findRequest, listRequests, passRequest, publicBaseUrl, requestCeoAction, resolveTarget, resumeRequest, setRequestEffort, submitResult, summarizeRequest } from '../outsourcing.js';
 import { buildMissionDigest } from '../lead-engine.js';
-import { flushCloudBackup, loadDb, sanitizeStateForClient, saveDb } from '../store.js';
+import { appendLog, flushCloudBackup, loadDb, sanitizeStateForClient, saveDb } from '../store.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ROOT_DIR } from '../hub/env.js';
@@ -19,10 +19,11 @@ export function registerOutsourcingRoutes(app) {
     const worker = String(c.req.query('worker') || '');
     const effort = String(c.req.query('effort') || '');
     const list = listRequests(db, { status, worker, effort });
-    // 작업자 감시기가 자기 몫을 조회하면 근무 신호로 기록 (개발팀 Aside·AGY 접속 표시)
+    // 작업자 감시기가 자기 몫을 조회하면 근무 신호로 기록 (기존 오류 상태는 보존하고 성공 실행/claim 시에만 해제)
     if (['aside', 'antigravity', 'gemini'].includes(worker)) {
       if (!db.agentConnections || typeof db.agentConnections !== 'object') db.agentConnections = {};
-      db.agentConnections[`worker:${worker}`] = { lastSeenAt: new Date().toISOString(), lastAction: 'poll' };
+      const prev = db.agentConnections[`worker:${worker}`] || {};
+      db.agentConnections[`worker:${worker}`] = { ...prev, lastSeenAt: new Date().toISOString(), lastAction: 'poll' };
       saveDb(db);
     }
     return c.json({
@@ -31,6 +32,55 @@ export function registerOutsourcingRoutes(app) {
       requests: list.map((r) => ({ ...summarizeRequest(r), target: resolveTarget(db.settings, r) })),
       howTo: `요청서 전문: GET ${publicBaseUrl()}/api/outsourcing/{id}/packet · 시작: POST .../{id}/claim · 제출: POST .../{id}/submit`
     });
+  });
+
+  // PC 협업 감시기 실행 상태·오류 보고 (무음 실패 방지: agy.exe 미설치·비정상 종료·0건 미착수 등을 서버 텔레메트리에 기록)
+  app.post('/api/outsourcing/watcher-status', async (c) => {
+    const body = await c.req.json().catch(() => ({}));
+    const db = loadDb();
+    if (!outsourceAuthOk(c, db, body)) return c.json({ error: '인증 필요' }, 401);
+    const worker = String(body.worker || c.req.query('worker') || '').trim().toLowerCase();
+    if (!['aside', 'antigravity', 'gemini'].includes(worker)) {
+      return c.json({ ok: false, error: '지원하지 않는 worker입니다.' }, 400);
+    }
+    if (!db.agentConnections || typeof db.agentConnections !== 'object') db.agentConnections = {};
+    const key = `worker:${worker}`;
+    const prev = db.agentConnections[key] || {};
+    const nowIso = new Date().toISOString();
+    const ok = body.ok !== false && !body.error;
+    const cleanErr = ok ? '' : String(body.error || '감시기 실행 실패').replace(/\s+/g, ' ').trim().slice(0, 240);
+    const reqIds = Array.isArray(body.requestIds)
+      ? body.requestIds.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 5)
+      : prev.lastRunIds || [];
+    const next = {
+      ...prev,
+      lastSeenAt: nowIso,
+      lastAction: String(body.action || (ok ? 'run_ok' : 'run_error')).slice(0, 40),
+      lastError: cleanErr,
+      lastErrorAt: ok ? '' : nowIso,
+      // 다음 폴링이 lastAction을 'poll'로 덮어써도 점검 텔레메트리가 실패 종류를 보이도록 따로 보관
+      lastErrorAction: ok ? '' : String(body.action || 'run_error').slice(0, 40),
+      lastExitCode: Number.isFinite(Number(body.exitCode)) ? Number(body.exitCode) : prev.lastExitCode ?? null,
+      lastRunIds: reqIds,
+      ...(typeof body.cliFound === 'boolean' ? { cliFound: body.cliFound } : {})
+    };
+    db.agentConnections[key] = next;
+    // 동일 오류는 15분 내 중복 로그 생략
+    if (!ok && cleanErr) {
+      const sameRecent = prev.lastError === cleanErr && prev.lastErrorAt && Date.now() - Date.parse(prev.lastErrorAt) < 15 * 60 * 1000;
+      if (!sameRecent) {
+        // 공용 appendLog 사용: 로그 화면이 읽는 timestamp 필드·100건 상한을 다른 로그와 맞춤
+        if (!Array.isArray(db.logs)) db.logs = [];
+        appendLog(
+          db,
+          worker === 'antigravity' ? 'AGY 감시기' : `${worker} 감시기`,
+          `협업 감시기 실행 오류${reqIds.length ? ` (${reqIds.join(', ')})` : ''}: ${cleanErr}`,
+          'warning'
+        );
+      }
+    }
+    saveDb(db);
+    return c.json({ ok: true, connection: next });
   });
 
   app.get('/api/outsourcing/:id', (c) => {
@@ -215,8 +265,16 @@ export function registerOutsourcingRoutes(app) {
     const db = loadDb();
     if (!outsourceAuthOk(c, db, body)) return c.json({ error: '인증 필요' }, 401);
     try {
-      const req = claimRequest(c.req.param('id'), String(body.worker || c.req.query('worker') || 'any'));
-      return c.json({ ok: true, request: summarizeRequest(req), packet: buildPacket(loadDb(), req) });
+      const worker = String(body.worker || c.req.query('worker') || 'any');
+      const req = claimRequest(c.req.param('id'), worker);
+      const freshDb = loadDb();
+      if (['aside', 'antigravity', 'gemini'].includes(worker)) {
+        if (!freshDb.agentConnections || typeof freshDb.agentConnections !== 'object') freshDb.agentConnections = {};
+        const prev = freshDb.agentConnections[`worker:${worker}`] || {};
+        freshDb.agentConnections[`worker:${worker}`] = { ...prev, lastSeenAt: new Date().toISOString(), lastAction: 'claim', lastError: '', lastErrorAt: '', lastErrorAction: '' };
+        saveDb(freshDb);
+      }
+      return c.json({ ok: true, request: summarizeRequest(req), packet: buildPacket(freshDb, req) });
     } catch (err) {
       return c.json({ ok: false, error: err.message }, 409);
     }

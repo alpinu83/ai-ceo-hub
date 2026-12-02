@@ -264,23 +264,92 @@ function Start-AgyProcess([string]$AgyExe, [string]$WorkDir, [string]$Arguments,
   return [PSCustomObject]@{ TimedOut = $false; ExitCode = $proc.ExitCode; Stdout = $outText; Stderr = $errText }
 }
 
-function Invoke-AgyRun([string]$AgyExe, [string]$WorkDir, [object[]]$Requests, [object]$Cfg) {
+function Send-WatcherStatus([bool]$Ok, [string]$Action, [string]$ErrorText, [string[]]$RequestIds, [int]$ExitCode = 0, [object]$CliFound = $null) {
+  if (-not $script:UsageBaseUrl -or -not $script:UsageToken) { return }
+  try {
+    $payload = @{
+      worker     = 'antigravity'
+      ok         = $Ok
+      action     = $Action
+      error      = if ($Ok) { '' } else { $ErrorText }
+      exitCode   = $ExitCode
+      requestIds = @($RequestIds | Select-Object -First 5)
+    }
+    if ($null -ne $CliFound) { $payload.cliFound = [bool]$CliFound }
+    $json = $payload | ConvertTo-Json -Compress -Depth 4
+    $req = [System.Net.HttpWebRequest]::Create("$($script:UsageBaseUrl.TrimEnd('/'))/api/outsourcing/watcher-status")
+    $req.Method = 'POST'
+    $req.Timeout = 10000
+    $req.ReadWriteTimeout = 10000
+    $req.Accept = 'application/json'
+    $req.ContentType = 'application/json; charset=utf-8'
+    $req.Headers.Add('Authorization', "Bearer $($script:UsageToken)")
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($json)
+    $req.ContentLength = $bytes.Length
+    $s = $req.GetRequestStream()
+    try { $s.Write($bytes, 0, $bytes.Length) } finally { $s.Dispose() }
+    $res = $req.GetResponse()
+    $res.Close()
+  } catch {
+    Write-Log "watcher-status report skipped ($($_.Exception.Message))"
+  }
+}
+
+function Prefetch-Packets([string]$WorkDir, [string[]]$Ids, [hashtable]$Headers) {
+  $saved = @()
+  if (-not $script:UsageBaseUrl -or -not $Ids -or $Ids.Count -eq 0) { return $saved }
+  $dir = Join-Path $WorkDir '.agy-packets'
+  if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+  $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+  foreach ($id in $Ids) {
+    try {
+      $uri = "$($script:UsageBaseUrl.TrimEnd('/'))/api/outsourcing/$([uri]::EscapeDataString($id))/packet"
+      $req = [System.Net.HttpWebRequest]::Create($uri)
+      $req.Method = 'GET'
+      $req.Timeout = 15000
+      $req.ReadWriteTimeout = 15000
+      foreach ($k in $Headers.Keys) {
+        if ($k -eq 'Accept') { $req.Accept = 'text/plain, text/markdown, application/json' }
+        else { $req.Headers.Add($k, $Headers[$k]) }
+      }
+      $res = $req.GetResponse()
+      try {
+        $reader = New-Object System.IO.StreamReader($res.GetResponseStream(), [System.Text.Encoding]::UTF8)
+        try {
+          $txt = $reader.ReadToEnd()
+          if ($txt) {
+            $outPath = Join-Path $dir "$id.md"
+            [System.IO.File]::WriteAllText($outPath, $txt, $utf8NoBom)
+            $saved += $outPath
+          }
+        } finally { $reader.Dispose() }
+      } finally { $res.Close() }
+    } catch {
+      Write-Log "Packet prefetch skipped for ${id}: $($_.Exception.Message)"
+    }
+  }
+  return $saved
+}
+
+function Invoke-AgyRun([string]$AgyExe, [string]$WorkDir, [object[]]$Requests, [object]$Cfg, [hashtable]$Headers, [string]$PollUrl) {
   if (-not (Test-Path $WorkDir)) { New-Item -ItemType Directory -Path $WorkDir -Force | Out-Null }
 
   $ids = @($Requests | ForEach-Object { [string]$_.id })
   $idList = $ids -join ', '
   $modelSlug = Select-ModelForRequests -Cfg $Cfg -Requests $Requests
+  $packetPaths = @(Prefetch-Packets -WorkDir $WorkDir -Ids $ids -Headers $Headers)
+  $packetHint = if ($packetPaths.Count -gt 0) { " Local packet file(s) prefetched via HTTP at: $($packetPaths -join '; '). Read the local packet file(s) first; use ceo-office MCP (or the HTTPS API fallback in the packet if MCP is unavailable) to claim and submit." } else { '' }
 
   # Pure ASCII prompt avoids Windows PowerShell 5.1 UTF-8-without-BOM encoding issues;
   # agy.exe reads the Korean ceo-outsourcing SKILL.md and repo AGENTS.md directly in UTF-8.
-  $prompt = "Use the ceo-outsourcing skill to process open CEO Office outsourcing requests assigned to worker antigravity (detected: $idList). Follow Carbon > Neon > Hydrogen model delegation from SKILL.md. For any code task, follow the mandatory 4-step loop: (1) read repo AGENTS.md and docs/ARCHITECTURE.md plus all affected files/callers, and sync latest origin/main via git fetch origin; (2) branch from origin/main as out/<REQ-ID> (or checkout the existing PR branch for agy_rework), make minimal focused edits, and NEVER push directly to main or edit data/db.json/.env/.github; (3) run repo tests (npm test, or npm test && npm run build && npm run verify) until 100% passing, and NEVER git push any branch (out/*, feat/*, any WIP) before npm test passes locally, because every failing push sends a CI failure email to the CEO; if tests cannot pass, do not push and report via request_ceo_action or pass_outsourcing_request; (4) before opening/updating PR, run git fetch origin && git merge origin/main, re-run tests, and self-review git diff origin/main...HEAD for regressions or cache-busting. Include changed files, test output, and review notes in the PR body and submit via submit_outsourcing_result (or request_ceo_action / pass_outsourcing_request if blocked). If no open requests remain, exit briefly."
+  $prompt = "Use the ceo-outsourcing skill to process open CEO Office outsourcing requests assigned to worker antigravity (detected: $idList).$packetHint Follow Carbon > Neon > Hydrogen model delegation from SKILL.md. For any code task, follow the mandatory 4-step loop: (1) read repo AGENTS.md and docs/ARCHITECTURE.md plus all affected files/callers, and sync latest origin/main via git fetch origin; (2) branch from origin/main as out/<REQ-ID> (or checkout the existing PR branch for agy_rework), make minimal focused edits, and NEVER push directly to main or edit data/db.json/.env/.github; (3) run repo tests (npm test, or npm test && npm run build && npm run verify) until 100% passing, and NEVER git push any branch (out/*, feat/*, any WIP) before npm test passes locally, because every failing push sends a CI failure email to the CEO; if tests cannot pass, do not push and report via request_ceo_action or pass_outsourcing_request; (4) before opening/updating PR, run git fetch origin && git merge origin/main, re-run tests, and self-review git diff origin/main...HEAD for regressions or cache-busting. Include changed files, test output, and review notes in the PR body and submit via submit_outsourcing_result (or request_ceo_action / pass_outsourcing_request if blocked). If no open requests remain, exit briefly."
 
   $escapedPrompt = $prompt.Replace('"', '\"')
   $baseArgs = "-p `"$escapedPrompt`" --mode=auto"
   $runArgs = if ($modelSlug) { "$baseArgs --model `"$modelSlug`"" } else { $baseArgs }
   $modelNote = if ($modelSlug) { " model=$modelSlug" } else { '' }
 
-  Write-Log "Launching Antigravity CLI for [$idList]: $AgyExe$modelNote"
+  Write-Log "Launching Antigravity CLI for [$idList]: $AgyExe$modelNote (prefetched=$($packetPaths.Count))"
   $res = Start-AgyProcess -AgyExe $AgyExe -WorkDir $WorkDir -Arguments $runArgs -IdList $idList
 
   # Safe fallback: if an explicit --model flag was rejected by CLI, retry once with default model
@@ -289,15 +358,47 @@ function Invoke-AgyRun([string]$AgyExe, [string]$WorkDir, [object[]]$Requests, [
     $res = Start-AgyProcess -AgyExe $AgyExe -WorkDir $WorkDir -Arguments $baseArgs -IdList $idList
   }
 
-  if (-not $res.TimedOut) {
-    $stderrNote = ''
-    if ($res.Stderr) {
-      $errTrim = ($res.Stderr.Trim() -replace '\s+', ' ')
-      if ($errTrim.Length -gt 240) { $errTrim = $errTrim.Substring(0, 240) }
-      if ($errTrim) { $stderrNote = " stderr=$errTrim" }
+  if ($res.TimedOut) {
+    Send-WatcherStatus -Ok $false -Action 'timeout' -ErrorText "TIMEOUT ($MaxRunMinutes min) for [$idList]" -RequestIds $ids -ExitCode -1 -CliFound $true
+    return
+  }
+
+  $errTrim = ''
+  if ($res.Stderr) {
+    $errTrim = ($res.Stderr.Trim() -replace '\s+', ' ')
+    if ($errTrim.Length -gt 200) { $errTrim = $errTrim.Substring(0, 200) }
+  }
+  $stderrNote = if ($errTrim) { " stderr=$errTrim" } else { '' }
+  Write-Log "Antigravity CLI finished for [$idList] (exit=$($res.ExitCode))$stderrNote"
+  Update-AgyUsageFromRun -ExitCode $res.ExitCode -Stdout $res.Stdout -Stderr $res.Stderr -Source 'code'
+
+  if ($res.ExitCode -ne 0) {
+    $detail = if ($errTrim) { "exit=$($res.ExitCode): $errTrim" } else {
+      $outTrim = if ($res.Stdout) { ($res.Stdout.Trim() -replace '\s+', ' ') } else { '' }
+      if ($outTrim.Length -gt 180) { $outTrim = $outTrim.Substring($outTrim.Length - 180) }
+      if ($outTrim) { "exit=$($res.ExitCode): $outTrim" } else { "agy.exe exited with code $($res.ExitCode)" }
     }
-    Write-Log "Antigravity CLI finished for [$idList] (exit=$($res.ExitCode))$stderrNote"
-    Update-AgyUsageFromRun -ExitCode $res.ExitCode -Stdout $res.Stdout -Stderr $res.Stderr -Source 'code'
+    Send-WatcherStatus -Ok $false -Action 'run_error' -ErrorText $detail -RequestIds $ids -ExitCode $res.ExitCode -CliFound $true
+    return
+  }
+
+  # Verify requests did not stay completely unclaimed after exit=0 (catches silent MCP/skill failures immediately)
+  $stillOpen = @()
+  try {
+    $after = Invoke-Utf8JsonGet -Uri $PollUrl -Headers $Headers
+    $afterOpenIds = @()
+    if ($after -and $after.requests) {
+      $afterOpenIds = @($after.requests | Where-Object { $_.status -eq 'open' } | ForEach-Object { [string]$_.id })
+    }
+    $stillOpen = @($ids | Where-Object { $afterOpenIds -contains $_ })
+  } catch { }
+
+  if ($stillOpen.Count -gt 0 -and $stillOpen.Count -eq $ids.Count) {
+    $msg = "agy.exe exited 0 without claiming [$($stillOpen -join ', ')] (check MCP connection, skill, or quota)"
+    Write-Log "ALERT: $msg"
+    Send-WatcherStatus -Ok $false -Action 'unclaimed' -ErrorText $msg -RequestIds $stillOpen -ExitCode 0 -CliFound $true
+  } else {
+    Send-WatcherStatus -Ok $true -Action 'run_ok' -ErrorText '' -RequestIds $ids -ExitCode 0 -CliFound $true
   }
 }
 
@@ -401,8 +502,9 @@ try {
         }
         if (-not $agyExe) {
           Write-Log "ALERT: open request(s) [$($ids -join ', ')] found, but agy.exe not installed! Run: irm https://antigravity.google/cli/install.ps1 | iex"
+          Send-WatcherStatus -Ok $false -Action 'cli_missing' -ErrorText "agy.exe not found on PC for [$($ids -join ', ')]" -RequestIds $ids -ExitCode 127 -CliFound $false
         } else {
-          Invoke-AgyRun -AgyExe $agyExe -WorkDir $cfg.workDir -Requests $actionable -Cfg $cfg
+          Invoke-AgyRun -AgyExe $agyExe -WorkDir $cfg.workDir -Requests $actionable -Cfg $cfg -Headers $headers -PollUrl $pollUrl
         }
       }
     } catch {
