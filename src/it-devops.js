@@ -576,6 +576,21 @@ export async function mergeMaintenancePr({ prNumber, repo, branch, settings, wai
   };
 }
 
+/** base 커밋이 head(지금 돌고 있는 버전)에 들어 있는지: true / false / null(확인 불가) */
+export async function commitIncludedIn({ repo, base, head, settings }) {
+  const cfg = getGithubRepoConfig(settings, { repo });
+  if (!cfg.enabled || !base || !head) return null;
+  if (base === head) return true;
+  try {
+    const data = await ghFetch(cfg.token, `https://api.github.com/repos/${cfg.repo}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}`);
+    if (['ahead', 'identical'].includes(data.status)) return true;
+    if (['behind', 'diverged'].includes(data.status)) return false;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * After merge: follow the GitHub Actions runs triggered by the merge commit and report the real outcome.
  * Returns { status: 'success' | 'failure' | 'unknown', runs }
