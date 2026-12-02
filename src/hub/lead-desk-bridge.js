@@ -121,7 +121,9 @@ export async function leadDeskTick() {
   }
   const fresh = loadDb();
   const live = new Set((fresh.leadJobs || []).filter((j) => ['open', 'claimed'].includes(j.status)).map((j) => j.refs?.taskId).filter(Boolean));
-  const waiting = (fresh.tasks || []).filter((t) => t.status === 'review_pending' && !live.has(t.id)).slice(0, 3);
+  const waiting = (fresh.tasks || [])
+    .filter((t) => t.status === 'review_pending' && !live.has(t.id) && !(t.review?.retryAfter && Date.parse(t.review.retryAfter) > Date.now()))
+    .slice(0, 3);
   for (const t of waiting) await resumeReviewTask(t.id);
   const liveAuditKeys = new Set(
     (fresh.leadJobs || [])
