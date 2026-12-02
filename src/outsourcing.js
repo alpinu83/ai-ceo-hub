@@ -806,7 +806,7 @@ export function buildPacket(db, req, baseUrl = publicBaseUrl(), { forChat = fals
           .filter(Boolean)
           .join('\n')
       : '',
-    req.lastCeoAction ? `## 대표님이 처리해 준 것\n${req.lastCeoAction.action}${req.lastCeoAction.detail ? ` — ${req.lastCeoAction.detail}` : ''}` : '',
+    req.lastCeoAction ? `## 대표님이 처리해 준 것\n${req.lastCeoAction.action}${req.lastCeoAction.detail ? ` — ${req.lastCeoAction.detail}` : ''}${req.lastCeoAction.note && req.lastCeoAction.note !== '대표님이 화면에서 처리 완료' ? `\n- 대표님 답변·선택: ${req.lastCeoAction.note}` : ''}` : '',
     req.context ? `## 맥락 (무료 팀 작업 내용 등)\n${req.context}` : '',
     company ? `\n## 회사 지침·기억 (반드시 지킬 것)\n${company}` : '',
     '',
