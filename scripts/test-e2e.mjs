@@ -3447,6 +3447,8 @@ async function runTests() {
       const { join } = await import('node:path');
       const ps1 = readFileSync(join(process.cwd(), 'scripts/windows/ceo-hub-agy-watcher.ps1'), 'utf8');
       assert.ok(ps1.includes('Send-WatcherStatus') && ps1.includes('Prefetch-Packets') && ps1.includes('/api/outsourcing/watcher-status'), 'ceo-hub-agy-watcher.ps1 must prefetch packets and report watcher status');
+      assert.ok(!ps1.includes('--mode=auto'), 'ceo-hub-agy-watcher.ps1 must NOT use --mode=auto which fails on Windows without 24H2 Aug 2026 sandbox API');
+      assert.ok(ps1.includes('--dangerously-skip-permissions') && ps1.includes('--yolo'), 'ceo-hub-agy-watcher.ps1 must use --dangerously-skip-permissions with --yolo fallback');
     }
 
     // 45. 팀장(AGY Neon) 판단력 Aside 수준 보강: 대표님 결정·Aside 교훈 최우선(절단 금지) · 시각 포함 기한 파싱 · 결재 상신 5대 자기검증(gateBrief·updatedDoneWhen)
