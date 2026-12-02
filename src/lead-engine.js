@@ -1161,7 +1161,7 @@ export function buildCompanyContext(db, missionId = '', { compact = false } = {}
         : '- 연결 저장소: 없음 → PR·배포·저장소 작업은 계획하지 말고, 결과물은 파일 내용·문서로 만들 것. 저장소가 꼭 필요하면 팀장이 대표님께 연결을 요청',
       mission.siteUrl ? `- 라이브 사이트: ${mission.siteUrl}` : '',
       ...codeLines,
-      st?.lastCodeNote?.message ? `- 최근 IT팀 판단: ${oneLine(st.lastCodeNote.message, 160)}` : ''
+      st?.lastCodeNote?.message ? `- 최근 개발팀 판단: ${oneLine(st.lastCodeNote.message, 160)}` : ''
     ].filter(Boolean);
     parts.push(`[이 업무의 현재 상태]\n${lines.join('\n')}`);
   }
@@ -1317,7 +1317,7 @@ export function buildCompletionReport(
       needsCeo.push(codeFailureHelp(st.lastCodeNote.message));
     } else if (st.lastCodeNote.status === 'none') {
       lines.push('');
-      lines.push(`- 코드 반영: IT팀 판단으로 저장소 수정 없음 — ${oneLine(st.lastCodeNote.message, 160)}`);
+      lines.push(`- 코드 반영: 개발팀 판단으로 저장소 수정 없음 — ${oneLine(st.lastCodeNote.message, 160)}`);
     }
   } else if (codeApr?.codeChange?.status === 'failed') {
     lines.push('');

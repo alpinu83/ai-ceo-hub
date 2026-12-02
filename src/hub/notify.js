@@ -177,15 +177,9 @@ export function sendApprovalNotifications(settings, apr, agentName) {
   }).catch(() => {});
 }
 
-export function notifyTaskCompleted(_settings, task, agentName) {
-  // Routine task completion: quiet Web Push only — NEVER spam CEO's Telegram!
-  // Telegram is strictly reserved for CEO approvals and anomalies/alerts.
-  sendWebPushNotification({
-    title: `[업무 완료] ${task.title}`,
-    body: `${agentName || 'AI 팀원'}가 작업을 완료했습니다.`,
-    view: 'missions',
-    tag: `tsk-${task.id}`
-  }).catch(() => {});
+export function notifyTaskCompleted(_settings, _task, _agentName) {
+  // v3(12/2): 업무 하나 끝날 때마다 푸시를 보내지 않음 (결재·이상 징후·프로젝트 정기 보고만 알림)
+  return false;
 }
 
 export function notifyTelegramAnomaly(settings, title, detail) {

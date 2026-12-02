@@ -68,6 +68,15 @@ const loadShortsHelpers = () => import('./hub/lead-ops.js');
 
 // 서버의 업무 처리 엔진(팀장 검수·결과물 등록)으로 결과를 넘기는 훅
 let taskResultHandler = null;
+/** MCP 결과 제출 차단 사유 (없으면 ''): 넘어간 업무 → 안내, 남의 업무 → 거절 */
+export function mcpSubmissionBlock(task, submitter) {
+  if (!task || !submitter || task.assigneeId === submitter) return '';
+  if ((task.supersededAssignees || []).includes(submitter)) {
+    return `이 업무(${task.id})는 다른 팀원에게 넘어가 결과를 받지 않습니다. list_my_tasks로 다음 업무를 확인해 주세요.`;
+  }
+  return `이 업무(${task.id})는 ${submitter}에게 배정된 업무가 아닙니다.`;
+}
+
 export function setTaskResultHandler(fn) {
   taskResultHandler = typeof fn === 'function' ? fn : null;
 }
@@ -187,9 +196,11 @@ export function createCeoMcpServer() {
       questions: z.array(z.string()).optional().describe('팀장에게 확인·피드백이 필요한 질문 목록'),
       requires_ceo_approval: z.boolean().optional().describe('실행 전 CEO 결재 필요 여부'),
       approval_reason: z.string().optional().describe('CEO 결재 요청 사유'),
-      estimated_cost_krw: z.number().optional().describe('예상 비용 (원)')
+      estimated_cost_krw: z.number().optional().describe('예상 비용 (원)'),
+      agent_id: z.string().optional().describe('보고하는 에이전트 ID (예: agent_muse). 다른 팀원에게 넘어간 업무면 결과를 받지 않음')
     },
     async ({
+      agent_id = '',
       task_id,
       deliverable,
       limitations = [],
@@ -206,6 +217,16 @@ export function createCeoMcpServer() {
           isError: true,
           content: [{ type: 'text', text: `업무를 찾을 수 없습니다: ${task_id}` }]
         };
+      }
+      // v3: 다른 팀원에게 넘어간 업무의 늦은 결과는 받지 않음 (같은 일 두 번 처리 방지)
+      const submitter = String(agent_id || '').trim();
+      if (submitter) {
+        recordAgentHeartbeat(db, submitter, 'MCP submit');
+        const sup = mcpSubmissionBlock(task, submitter);
+        if (sup) {
+          saveDb(db);
+          return { isError: true, content: [{ type: 'text', text: sup }] };
+        }
       }
       const agent = db.agents.find((a) => a.id === task.assigneeId);
       const now = new Date().toISOString();

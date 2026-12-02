@@ -1298,7 +1298,43 @@ function renderQuickOrderTargets() {
   if ([...sel.options].some((o) => o.value === prev)) sel.value = prev;
 }
 
+// v3: 홈 맨 위 '프로젝트 보고' — 프로젝트별 마지막 정기 보고 (팀장 작성 · Aside 검증)
+function renderHomeProjectReports() {
+  const wrap = document.getElementById('home-project-reports');
+  if (!wrap) return;
+  const ls = state.leadState?.missions || {};
+  const items = (state.missions || [])
+    .filter((m) => m.mode === 'project' && !m.isRoutineHub && m.status !== 'archived')
+    .map((m) => ({ m, r: ls[m.id]?.lastReport || null }))
+    .filter((x) => x.r && x.r.text)
+    .sort((a, b) => String(b.r.at || '').localeCompare(String(a.r.at || '')));
+  if (!items.length) {
+    wrap.innerHTML = '';
+    return;
+  }
+  const VERDICT = { agree: ['badge-green', 'Aside 검증 ✓'], disagree: ['badge-red', 'Aside 이견'], pending: ['badge-amber', '검증 대기'], none: ['badge-neutral', '검증 없음'] };
+  wrap.innerHTML = `<div class="home-section" style="margin-bottom:14px;">
+      <div class="queue-group-title" style="margin-bottom:6px;">프로젝트 보고</div>
+      ${items
+        .map(({ m, r }) => {
+          const [cls, label] = VERDICT[r.verdict] || VERDICT.none;
+          const body = String(r.text || '').replace(/^(✅|⚠️|⏳)[^\n]*\n+/, '');
+          const head = body.split('\n').map((l) => l.replace(/[*#]/g, '').trim()).filter(Boolean).slice(0, 2).join(' — ');
+          return `<details class="home-item" style="display:block;">
+            <summary style="cursor:pointer;list-style:none;">
+              <strong>${esc(m.title)}</strong> <span class="badge ${cls}">${esc(label)}</span>
+              <span class="routine-sub"> · ${esc(r.slotLabel || '')} ${esc(formatTime(r.at))}</span>
+              <div class="routine-sub" style="margin-top:4px;">${esc(head.slice(0, 220))}</div>
+            </summary>
+            <div class="markdown-body" style="margin-top:8px;">${renderMarkdown(r.text)}</div>
+          </details>`;
+        })
+        .join('')}
+    </div>`;
+}
+
 function renderHomeView() {
+  renderHomeProjectReports();
   renderCeoInbox();
   renderQuickOrderTargets();
   const msnWrap = document.getElementById('home-missions-list');
@@ -2029,8 +2065,43 @@ function approvalChecklistForView(apr) {
   return [...kept.filter((s) => CEO_CK_PRIORITY_RE.test(s)), ...kept.filter((s) => !CEO_CK_PRIORITY_RE.test(s))].slice(0, CEO_CK_MAX);
 }
 
+// v3 결재 4종 분류 (화면 필터용, 동작은 바꾸지 않음): 돈 / 대외 게시·발송 / 방향 / 코드
+const APPROVAL_KIND_CHIPS = [
+  ['all', '전체'],
+  ['money', '돈'],
+  ['external', '대외 게시·발송'],
+  ['direction', '방향'],
+  ['code', '코드'],
+  ['other', '기타']
+];
+let approvalKindFilter = 'all';
+function approvalKindGroup(a) {
+  if (!a) return 'other';
+  if (['it_pr_merge', 'dev_design'].includes(a.kind) || a.prNumber || a.prUrl) return 'code';
+  if (['stage_gate', 'system_improvement', 'next_phase'].includes(a.kind)) return 'direction';
+  const task = a.taskId ? (state.tasks || []).find((t) => t.id === a.taskId) : null;
+  const need = task?.needsCeo || a.needsCeo || '';
+  if (need === 'code') return 'code';
+  if (need === 'direction') return 'direction';
+  if (need === 'money' || Number(a.estimatedCostKRW) > 0 || task?.category === 'payment') return 'money';
+  if (need === 'external' || task?.publish || task?.category === 'publish' || task?.category === 'external_send') return 'external';
+  const text = `${a.title || ''} ${a.category || ''}`;
+  if (/결제|송금|구매|광고비|계약/.test(text)) return 'money';
+  if (/발행|게시|업로드|발송|예약/.test(text)) return 'external';
+  return 'other';
+}
+
 function renderApprovalsView() {
-  const pending = state.approvals.filter((a) => a.status === 'pending');
+  const pendingAll = state.approvals.filter((a) => a.status === 'pending');
+  const chipWrap = document.getElementById('approval-kind-chips');
+  if (chipWrap) {
+    const counts = {};
+    for (const a of pendingAll) counts[approvalKindGroup(a)] = (counts[approvalKindGroup(a)] || 0) + 1;
+    chipWrap.innerHTML = APPROVAL_KIND_CHIPS.filter(([k]) => k === 'all' || counts[k] || approvalKindFilter === k)
+      .map(([k, label]) => `<button type="button" class="badge ${approvalKindFilter === k ? 'badge-blue' : 'badge-neutral'}" style="cursor:pointer;border:none;" data-approval-kind-chip="${k}">${esc(label)} ${k === 'all' ? pendingAll.length : counts[k] || 0}</button>`)
+      .join('');
+  }
+  const pending = approvalKindFilter === 'all' ? pendingAll : pendingAll.filter((a) => approvalKindGroup(a) === approvalKindFilter);
   const decided = state.approvals.filter((a) => a.status !== 'pending');
 
   document.getElementById('queue-pending-count').textContent = String(pending.length);
@@ -2359,6 +2430,21 @@ function shortsPanelHtml(mission) {
     </details>`;
 }
 
+/** 이 프로젝트의 의견 패널(열린 것 + 최근 마감) */
+function opinionPanelsHtml(mission) {
+  const panels = (state.opinionPanels || []).filter((p) => p.missionId === mission.id).slice(-3).reverse();
+  if (!panels.length) return '';
+  const rows = panels
+    .map((p) => {
+      const tasks = (p.taskIds || []).map((id) => (state.tasks || []).find((t) => t.id === id)).filter(Boolean);
+      const answered = tasks.filter((t) => String(t.output || '').trim()).length;
+      const open = p.status === 'open';
+      return `<li class="routine-sub" style="margin:4px 0;"><span class="badge ${open ? 'badge-blue' : 'badge-neutral'}">${open ? '의견 받는 중' : '취합 완료'}</span> ${esc(String(p.question || '').split('\n')[0].slice(0, 80))} · 답변 ${answered}/${tasks.length || (p.taskIds || []).length}${open && p.deadlineAt ? ` · 마감 ${esc(formatTime(p.deadlineAt))}` : ''}</li>`;
+    })
+    .join('');
+  return `<div style="margin-top:8px;"><strong>의견 패널</strong><ul style="list-style:none;padding:0;margin:4px 0 0;">${rows}</ul></div>`;
+}
+
 function missionPlanHtml(mission) {
   if (mission.mode !== 'project') return '';
   const plan = mission.plan;
@@ -2375,7 +2461,9 @@ function missionPlanHtml(mission) {
     .join('');
   return `<details class="mission-directive-quote" open>
       <summary style="cursor:pointer;"><strong>작전 계획${plan?.stage ? ` — ${esc(plan.stage)}` : ''}</strong> <span class="routine-sub">관문(대표님 결정)에서만 결재를 받고 나머지는 팀장이 바로 진행합니다</span>
-        <button type="button" class="btn-inline-edit" id="btn-replan" data-mission-id="${esc(mission.id)}" title="방향을 바꿔 작전 계획을 다시 세움 (끝난 마일스톤은 유지)">다시 계획</button></summary>
+        <button type="button" class="btn-inline-edit" id="btn-replan" data-mission-id="${esc(mission.id)}" title="방향을 바꿔 작전 계획을 다시 세움 (끝난 마일스톤은 유지)">다시 계획</button>
+        <button type="button" class="btn-inline-edit" data-ask-panel="${esc(mission.id)}" title="피클·Cue·부이·인스팅스에게 같은 질문을 동시에 묻고 팀장이 관점별로 취합합니다">의견 패널에 묻기</button></summary>
+      ${opinionPanelsHtml(mission)}
       ${msRows ? `<ol style="list-style:none;padding:0;margin:8px 0 0;">${msRows}</ol>` : '<div class="routine-sub" style="margin-top:6px;">아직 작전 계획이 없습니다. "팀장 운영 사이클 실행"을 누르면 팀장이 계획을 세웁니다.</div>'}
       ${deliverables.length ? `<div style="margin-top:10px;"><strong>최근 결과물</strong><ul style="margin:4px 0 0;padding-left:18px;">${deliverables.map((d) => `<li class="routine-sub">${esc(d.title)} · ${esc(d.agentName || '')}${d.score != null ? ` · 검수 ${d.score}/10` : ''}${d.gaps?.length ? ' · 부족한 점 있음' : ''}</li>`).join('')}</ul></div>` : ''}
     </details>`;
@@ -3251,6 +3339,10 @@ function renderLeadEngineSettings() {
   setVal('set-global-directives', s.globalDirectives || '');
   setChk('set-lead-enabled', le.enabled !== false);
   setChk('set-lead-autofollow', le.autoFollowUp !== false);
+  // v3: 정기 보고 검증 / 서식 완료 보고 / 성과품 확인 카드
+  setChk('set-lead-report-verify', le.projectReportVerify !== false);
+  setChk('set-lead-template-report', le.templateCompletionReport === true);
+  setChk('set-lead-deliverable-cards', le.deliverableReviewCards === true);
 
   // 텔레그램 알림 종류·방해금지
   const nt = s.telegram?.notify || {};
@@ -4629,6 +4721,29 @@ function bindEvents() {
       return;
     }
 
+    if (target.dataset?.approvalKindChip) {
+      approvalKindFilter = target.dataset.approvalKindChip;
+      renderApprovalsView();
+      return;
+    }
+
+    if (target.dataset?.askPanel) {
+      const question = window.prompt('의견 패널(피클·Cue·부이·인스팅스)에 물어볼 질문을 적어 주세요. 2시간 안에 들어온 답을 팀장이 관점별로 정리합니다.', '');
+      if (!question || !question.trim()) return;
+      target.disabled = true;
+      try {
+        const res = await api(`/api/missions/${encodeURIComponent(target.dataset.askPanel)}/opinion-panel`, { method: 'POST', body: JSON.stringify({ question: question.trim() }) });
+        if (res?.state) state = res.state;
+        renderAll();
+        toast(`의견 패널에 물었습니다 (${(res?.panel?.taskIds || []).length}명). 마감 뒤 팀장이 정리해 회의실에 올립니다.`);
+      } catch (err) {
+        toast(err.message, true);
+      } finally {
+        target.disabled = false;
+      }
+      return;
+    }
+
     if (target.id === 'btn-replan') {
       const note = window.prompt('어떻게 바꿀까요? (팀장이 이 지시를 반영해 작전 계획을 다시 세웁니다. 끝난 마일스톤은 유지)', '');
       if (note === null) return;
@@ -5404,7 +5519,14 @@ function bindEvents() {
               enabled: document.getElementById('set-lead-enabled').checked,
               autoFollowUp: document.getElementById('set-lead-autofollow').checked,
                     maxAutoRounds: Number(document.getElementById('set-lead-maxrounds').value),
-              followUpMinutes: Number(document.getElementById('set-lead-interval').value)
+              followUpMinutes: Number(document.getElementById('set-lead-interval').value),
+              ...(document.getElementById('set-lead-report-verify')
+                ? {
+                    projectReportVerify: document.getElementById('set-lead-report-verify').checked,
+                    templateCompletionReport: document.getElementById('set-lead-template-report').checked,
+                    deliverableReviewCards: document.getElementById('set-lead-deliverable-cards').checked
+                  }
+                : {})
             },
             ...(document.getElementById('set-report-times') ? { reportTimes: document.getElementById('set-report-times').value } : {})
           }

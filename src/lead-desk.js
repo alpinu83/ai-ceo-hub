@@ -53,7 +53,8 @@ function jobs(db) {
 
 export function getLeadDeskSettings(settings = {}) {
   const c = settings.leadDesk || {};
-  return { enabled: c.enabled !== false };
+  // v3(12/2): Gemini 앱 당직 팀장은 기본 꺼짐 — AGY가 없으면 Gemini 앱(60분 주기)을 기다리지 않고 바로 API 판단
+  return { enabled: c.enabled !== false, geminiAppFallback: c.geminiAppFallback === true };
 }
 
 export function leadWorkerSeenAt(db, worker) {
@@ -130,7 +131,7 @@ export function leadSpeakerProfile(db) {
 /** 주간 AGY 팀장 또는 야간 Gemini 앱 당직이 실제 연결돼 있는지 (API 전멸 시 팀장 업무함 진행 가능 여부) */
 export function hasLeadDeskWorker(db = loadDb()) {
   if (!getLeadDeskSettings(db?.settings).enabled) return false;
-  return Boolean(agyLeadAvailable(db) || leadWorkerSeenAt(db, 'gemini_app'));
+  return Boolean(agyLeadAvailable(db) || (getLeadDeskSettings(db?.settings).geminiAppFallback && leadWorkerSeenAt(db, 'gemini_app')));
 }
 
 // ---------- zod 스키마 → 답안 형식 안내 ----------
@@ -214,6 +215,11 @@ export function refreshLeadJobs(db) {
       j.worker = 'agy_lead';
       j.queuedAt = new Date().toISOString();
       changed = true;
+    } else if (j.worker === 'agy_lead' && !agy && age > AGY_GIVEUP_MS && !getLeadDeskSettings(db.settings).geminiAppFallback) {
+      // Gemini 앱 당직이 꺼져 있으면 만료 → 다음 호출에서 API 체인으로 판단
+      j.status = 'expired';
+      j.updatedAt = new Date().toISOString();
+      changed = true;
     } else if (j.worker === 'agy_lead' && !agy && age > AGY_GIVEUP_MS) {
       j.worker = 'gemini_app';
       j.queuedAt = new Date().toISOString();
@@ -263,6 +269,8 @@ export function askLeadDesk({ key, purpose, system, prompt, schema, refs = {}, h
   const agyOn = agyLeadAvailable(db);
   // 주간 AGY 감시기가 오프라인이고 실제로 호출 가능한(쿨다운 아님) API가 있으면, 60분 주기 당직 Gemini 앱을 기다리지 않고 즉시 API로 판단 (Gemini 앱은 API가 모두 막혔을 때 비상 당직으로 활용)
   if (!agyOn && hasApiFallback) return null;
+  // Gemini 앱 당직이 꺼져 있고 AGY도 없으면 업무함에 올리지 않음 (API 체인이 판단)
+  if (!agyOn && !getLeadDeskSettings(db.settings).geminiAppFallback) return null;
   const nowIso = new Date().toISOString();
   const worker = agyOn ? 'agy_lead' : 'gemini_app';
   const created = {
@@ -292,7 +300,8 @@ const PURPOSE_LABELS = {
   plan: '작전 계획 수립',
   milestone: '마일스톤 판정·작업 계획',
   system_audit: '전사 시스템·운영 회고 및 개선 제안',
-  report: '프로젝트 정기 보고 작성'
+  report: '프로젝트 정기 보고 작성',
+  panel: '의견 패널 취합'
 };
 
 export function summarizeLeadJob(j) {

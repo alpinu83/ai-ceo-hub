@@ -180,6 +180,7 @@ export function deliverProjectReport(db, mission, { consult = null, timedOut = f
   if (pr.status === 'sent') {
     if (consult && consultVerdict(consult.summary) === 'disagree' && !pr.lateObjection) {
       pr.lateObjection = true;
+      if (st.lastReport && st.lastReport.slot === pr.slot) st.lastReport.verdict = 'disagree';
       const msg = `⚠️ ${slotLabel(pr.slot)} 보고에 대한 Aside 검증 이견: ${clampSentence(stripVerdict(consult.summary), 200)}`;
       leadSay(db, mission, '보고 검증 결과', msg);
       sendTelegramReport(db.settings, `${mission.title} 보고 검증 이견`, msg, `projreport-late:${mission.id}:${pr.slot}`).catch(() => {});
@@ -199,6 +200,8 @@ export function deliverProjectReport(db, mission, { consult = null, timedOut = f
   leadSay(db, mission, '정기 보고', text);
   pr.status = 'sent';
   pr.sentAt = new Date().toISOString();
+  // 홈 '프로젝트 보고' 카드용: 마지막으로 보낸 보고 (다음 보고를 쓰는 동안에도 유지)
+  st.lastReport = { at: pr.sentAt, slot: pr.slot, slotLabel: slotLabel(pr.slot), verdict: pr.verdict || (consult ? consultVerdict(consult.summary) : 'none'), text: text.slice(0, 6000) };
   sendOut(db, mission, pr, text);
   return true;
 }
