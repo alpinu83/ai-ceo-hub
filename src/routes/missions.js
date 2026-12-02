@@ -654,7 +654,8 @@ export function registerMissionsRoutes(app) {
       appendLog(db, `${agent.name} (브릿지)`, `"${task.title}" 결과를 등록하고 CEO 결재를 요청했습니다.`, 'approval');
     } else {
       // 대표님이 붙여넣은 외부 앱 결과도 같은 처리 경로 (지침 위반 검사·결과물 등록)
-      await processTaskResult(db, task, agent, mission, { output: reportText, executionModeUsed: 'bridge_manual' });
+      // v3: 붙여넣은 봇 결과도 팀장 검수 경유 (쇼츠 대본은 자체 점검·결재 흐름이 있어 검수 생략)
+      await processTaskResult(db, task, agent, mission, { output: reportText, executionModeUsed: 'bridge_manual' }, { skipReview: Boolean(task.shorts) });
       appendLog(db, `${agent.name} (브릿지)`, `"${task.title}" 결과를 브릿지로 보고했습니다.`, 'info');
     }
 
