@@ -43,7 +43,9 @@ export const LEAD_ENGINE_DEFAULTS = {
   reminderHours: 3, // 결재·봇 팀원 대기가 이 시간 이상 멈춰 있으면 다시 알림
   fillIdleBots: false, // 기본 OFF: 놀고 있는 봇을 채우기 위해 곁가지 서브태스크를 자동 증식하지 않음
   enableTwinTasks: false, // 기본 OFF: 일반 작업을 다른 비동기 봇에 중복 복제하지 않음 (1명 전담 직진)
-  deliverableReviewCards: false // v3 기본 OFF: '성과품·체크리스트 확인' 결재 카드를 만들지 않음 (프로젝트 정기 보고로 대체)
+  deliverableReviewCards: false, // v3 기본 OFF: '성과품·체크리스트 확인' 결재 카드를 만들지 않음 (프로젝트 정기 보고로 대체)
+  templateCompletionReport: false, // v3 기본 OFF: 서식 완료 보고를 회의실·텔레그램으로 보내지 않음 (설정 시각 정기 보고로 대체)
+  projectReportVerify: true // 정기 보고를 보내기 전에 Aside 검증 (30분 안에 안 오면 '검증 대기 중'으로 발송)
 };
 
 // 대표님의 "상시 지침"(앞으로/이제부터/~하지 마/이관 등) 감지 — 회의실 발언과 결재 메모 모두에 적용 (오타 '앛으로' 포함)
@@ -1044,7 +1046,10 @@ export function getMissionGoal(mission) {
     current: num(g.current),
     deadline: /^\d{4}-\d{2}-\d{2}$/.test(String(g.deadline || '')) ? g.deadline : '',
     note: str(g.note, 400),
-    updatedAt: g.updatedAt || ''
+    updatedAt: g.updatedAt || '',
+    // v3 사실 시트: 자동 측정 지표 key와 측정 시각 (있을 때만 유지 — 없으면 기본 지표 자동 연결 대상)
+    ...('metricKey' in g ? { metricKey: str(g.metricKey, 60) } : {}),
+    ...(g.asOf ? { asOf: String(g.asOf) } : {})
   };
 }
 

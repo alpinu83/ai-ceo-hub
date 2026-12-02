@@ -11,6 +11,7 @@ import { isProviderCooling } from './ai-guard.js';
 import { selectSkills, renderSkills, skillBlock, shouldReview, buildReviewRubric, getSkillSettings } from './skills.js';
 import { getRepoSnapshot, buildCodeEvidence, factCheckOutput } from './grounding.js';
 import { buildAnalyticsContext } from './google-data.js';
+import { factsTextForMission } from './hub/facts.js';
 import { AGENT_PROFILES, buildComplianceChecklist, deriveAcceptance, buildMissionBrief, buildMissionSharedContext, buildTaskWorkOrder, buildTaskRecap, baseTaskDescription, extractChecklistItems, kstShort } from './lead-engine.js';
 
 function repoTokenFrom(settings) {
@@ -1497,7 +1498,8 @@ ${mission ? `\n${buildMissionBrief(mission)}` : ''}`;
   } catch {
     sharedMissionCtx = '';
   }
-  const prompt = `[업무] ${task.title}
+  const factsTop = mission ? factsTextForMission(mission) : '';
+  const prompt = `${factsTop ? `${factsTop}\n\n` : ''}[업무] ${task.title}
 ${workerInfoLine ? `${workerInfoLine}\n` : ''}${sharedMissionCtx ? `${sharedMissionCtx}\n` : ''}[CEO 결재 상신 여부] ${task.requiresApproval ? '예 — 통과 시 대표님 결재함에 바로 올라갑니다. executiveSummary·refinedReport·recommendedAction을 대표님 보고 품질로 반드시 작성하세요.' : '아니오 — 통과 시 완료 보고로 기록됩니다. executiveSummary와 refinedReport로 핵심을 깔끔히 정리하세요.'}
 [요구사항] ${baseTaskDescription(task).slice(0, 1500)}
 [완료 기준]
@@ -1578,6 +1580,55 @@ const MissionPlanSchema = z.object({
 });
 
 /** 목표·업무 범위·지금까지 결과를 보고 작전 계획(마일스톤 2~6개)을 세움 */
+// v3 1-E: 프로젝트 정기 보고 (사실 시트 기반, 팀장 업무함 → AGY 우선)
+const ProjectReportSchema = z.object({
+  headline: z.string().describe('한 줄 요약. 핵심 숫자를 사실 시트 값 그대로(측정 시각 포함) 넣을 것'),
+  numbers: z
+    .array(z.object({ label: z.string(), value: z.string(), asOf: z.string().describe('측정 시각 (사실 시트 표기 그대로)') }))
+    .max(6)
+    .describe('사실 시트에 있는 숫자만. 없으면 빈 배열'),
+  done: z.array(z.string()).max(6).describe('지난 보고 이후 실제로 끝난 일 + 근거(URL·수치). 정기 루틴 실행만 한 것은 넣지 말 것'),
+  issues: z.array(z.string()).max(5).describe('문제·위험 (목표 대비 부족, 기한, 막힌 일). 추정은 "추정:" 표시'),
+  next: z.array(z.string()).max(5).describe('다음 보고까지 할 일 (담당 포함)'),
+  ceoDecisions: z.array(z.string()).max(3).describe('대표님 결정이 꼭 필요한 것만 (돈·대외 게시/발송·방향 변경·코드 병합). 없으면 빈 배열')
+});
+
+export async function writeProjectReport({ mission, agents, settings, slotKey, factsText = '', recentText = '', pendingText = '', directivesText = '' }) {
+  const leadAgent = agents.find((a) => a.id === (mission?.leadAgentId || 'agent_gemini_neon')) || agents[0];
+  const chain = buildLeadModelChain(leadAgent, settings, agents);
+  if (!chain.length && !hasLeadDeskWorker()) throw new Error('사용 가능한 AI 엔진 없음');
+  const system = `당신은 총괄 팀장(${leadAgent.name})입니다. 대표님께 드리는 프로젝트 정기 보고를 씁니다.
+[규칙]
+1) 숫자는 [사실 시트]와 [최근 결과]에 있는 것만, 측정 시각과 함께. 없는 숫자는 "미확인"이라고 쓰고 지어내지 마세요.
+2) 확인된 사실과 추정을 구분하고, 추정은 "추정:"으로 시작하세요.
+3) 정기 루틴(브리핑·뉴스 수집 등)만 돈 것은 "한 일"에 넣지 마세요. 실제로 목표 지표를 움직인 일만 넣습니다.
+4) 예전 보고 문장을 재사용하지 말고, 이미 출시·완료된 것을 계획 중으로 쓰지 마세요.
+5) 대표님 결정 요청은 돈·대외 게시/발송·방향 변경·코드 병합 4종만. 조회만 하면 되는 일은 팀이 하고 대표님께 요청하지 마세요.
+6) 대표님 지침(아래)과 어긋나는 제안을 하지 마세요.
+7) 짧고 구체적으로. 한국어.`;
+  const prompt = `${factsText}
+
+[보고 구간] ${slotKey}
+[프로젝트] ${mission.title}
+[목표 문장] ${String(mission.goal?.objective || mission.directive || '').slice(0, 300)}
+
+[최근 24시간 결과]
+${recentText}
+
+[대기 중인 대표님 결재]
+${pendingText}
+
+[대표님 지침·최근 결정]
+${directivesText}`;
+  const { object, label } = await generateObjectChain(chain, {
+    schema: ProjectReportSchema,
+    system,
+    prompt,
+    leadDesk: { key: `report:${mission.id}:${slotKey}`, purpose: 'report', refs: { missionId: mission.id, reportSlot: slotKey } }
+  });
+  return { object, label };
+}
+
 export async function draftMissionPlan({ mission, digest, agents, settings }) {
   const leadAgent = agents.find((a) => a.id === (mission?.leadAgentId || 'agent_gemini_neon')) || agents[0];
   const chain = buildLeadModelChain(leadAgent, settings, agents);
