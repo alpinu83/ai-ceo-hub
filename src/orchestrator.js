@@ -1499,8 +1499,8 @@ ${mission ? `\n${buildMissionBrief(mission)}` : ''}`;
     sharedMissionCtx = '';
   }
   const factsTop = mission ? factsTextForMission(mission) : '';
-  const prompt = `${factsTop ? `${factsTop}\n\n` : ''}[업무] ${task.title}
-${workerInfoLine ? `${workerInfoLine}\n` : ''}${sharedMissionCtx ? `${sharedMissionCtx}\n` : ''}[CEO 결재 상신 여부] ${task.requiresApproval ? '예 — 통과 시 대표님 결재함에 바로 올라갑니다. executiveSummary·refinedReport·recommendedAction을 대표님 보고 품질로 반드시 작성하세요.' : '아니오 — 통과 시 완료 보고로 기록됩니다. executiveSummary와 refinedReport로 핵심을 깔끔히 정리하세요.'}
+  const prompt = `[업무] ${task.title}
+${factsTop ? `${factsTop}\n` : ''}${workerInfoLine ? `${workerInfoLine}\n` : ''}${sharedMissionCtx ? `${sharedMissionCtx}\n` : ''}[CEO 결재 상신 여부] ${task.requiresApproval ? '예 — 통과 시 대표님 결재함에 바로 올라갑니다. executiveSummary·refinedReport·recommendedAction을 대표님 보고 품질로 반드시 작성하세요.' : '아니오 — 통과 시 완료 보고로 기록됩니다. executiveSummary와 refinedReport로 핵심을 깔끔히 정리하세요.'}
 [요구사항] ${baseTaskDescription(task).slice(0, 1500)}
 [완료 기준]
 ${acceptance.map((x, i) => `${i + 1}. ${x}`).join('\n')}
