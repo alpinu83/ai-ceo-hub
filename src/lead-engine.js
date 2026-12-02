@@ -42,7 +42,8 @@ export const LEAD_ENGINE_DEFAULTS = {
   maxAutoRounds: 3, // 대표님 개입 없이 팀장이 스스로 이어갈 수 있는 후속 라운드 수(미션별, 대표님이 말하면 초기화)
   reminderHours: 3, // 결재·봇 팀원 대기가 이 시간 이상 멈춰 있으면 다시 알림
   fillIdleBots: false, // 기본 OFF: 놀고 있는 봇을 채우기 위해 곁가지 서브태스크를 자동 증식하지 않음
-  enableTwinTasks: false // 기본 OFF: 일반 작업을 다른 비동기 봇에 중복 복제하지 않음 (1명 전담 직진)
+  enableTwinTasks: false, // 기본 OFF: 일반 작업을 다른 비동기 봇에 중복 복제하지 않음 (1명 전담 직진)
+  deliverableReviewCards: false // v3 기본 OFF: '성과품·체크리스트 확인' 결재 카드를 만들지 않음 (프로젝트 정기 보고로 대체)
 };
 
 // 대표님의 "상시 지침"(앞으로/이제부터/~하지 마/이관 등) 감지 — 회의실 발언과 결재 메모 모두에 적용 (오타 '앛으로' 포함)
@@ -56,7 +57,8 @@ export function isStandingOrder(text = '') {
   const t = String(text || '').trim();
   if (t.length < 6) return false;
   if (/[?？]\s*$/.test(t)) return false;
-  return STANDING_ORDER_RE.test(t) || STANDING_STATE_RE.test(t);
+  // v3: "이미 처리했어" 같은 상태 메모는 영구 지침으로 고정하지 않음 (STANDING_STATE_RE는 참고용으로만 남김)
+  return STANDING_ORDER_RE.test(t);
 }
 
 /** 미션 범위: mission.scope = { focus: '집중할 일', exclude: ['하지 말 일 키워드', ...] } */

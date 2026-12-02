@@ -43,6 +43,7 @@ export function createDefaultState() {
       monthlyBudgetKRW: 150000,
       spentThisMonthKRW: 40000,
       approvalThresholdKRW: 30000,
+      reportTimes: ['08:30', '19:30'], // 프로젝트 정기 보고 시각 (KST, 설정에서 변경)
       requireApprovalForExternal: true,
       webhookUrl: process.env.WEBHOOK_URL || '', // Slack / Discord / n8n / OpenClaw approval alert webhook
       telegram: {

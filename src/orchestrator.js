@@ -1436,7 +1436,8 @@ export async function leadReviewDeliverable({ task, output, mission, agents, set
   const workerProfile = workerAgent ? AGENT_PROFILES[workerAgent.id] : null;
   const chain = buildLeadModelChain(leadAgent, settings, agents);
   const acceptance = deriveAcceptance(task);
-  if (!chain.length && !hasLeadDeskWorker()) return { verdict: 'accept', skipped: true, reason: 'AI 엔진 없음', acceptance };
+  // v3: 엔진이 없으면 통과가 아니라 검수 보류(retry). 테스트 환경만 CEO_HUB_REVIEW_FAIL_OPEN=1로 예전처럼 통과
+  if (!chain.length && !hasLeadDeskWorker()) return process.env.CEO_HUB_REVIEW_FAIL_OPEN === '1' ? { verdict: 'accept', skipped: true, reason: 'AI 엔진 없음', acceptance } : { verdict: 'retry', skipped: true, reason: 'AI 엔진 없음', acceptance };
   const system = `당신은 총괄 팀장(${leadAgent?.name || '팀장'})입니다.
 당신의 의무는 단순히 "규정 위반만 없으면 통과시키는 전달자"가 아니라, ① 엄격한 품질 검증 후 ② 대표님이 바로 의사결정할 수 있는 **양질의 임원 보고서로 재가공**해 올리고, ③ 봇 팀원이 도구 제약·차단을 보고했을 때 **직접 피드백을 주고받아 대표님이 중계하지 않게 해결**하는 것입니다.
 
@@ -1545,7 +1546,8 @@ ${String(output || '').slice(0, 8000)}`;
     };
   } catch (err) {
     if (isLeadPending(err)) return { verdict: 'pending', pendingJobId: err.jobId, reason: err.message, acceptance };
-    return { verdict: 'accept', skipped: true, reason: String(err?.message || err).slice(0, 200), acceptance };
+    // v3: 검수 오류는 통과가 아니라 검수 보류(나중에 다시 검수)
+    return { verdict: 'retry', skipped: true, reason: String(err?.message || err).slice(0, 200), acceptance };
   }
 }
 
