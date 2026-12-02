@@ -20,6 +20,11 @@ const BOT_IDS = ['agent_cue', 'agent_pickle', 'agent_muse', 'agent_vooy', 'agent
 const DEV_IDS = ['agent_aside', 'agent_agy'];
 const RECURRING_RE = /(매일|일일|정기\s*(수집|브리핑|모니터링|점검)|반복\s*수집|주간\s*브리핑|모니터링\s*브리핑)/;
 const LOGIN_OR_CODE_RE = /(로그인|콘솔|애드센스|adsense|서치\s*콘솔|search\s*console|\bGSC\b|\bGA4\b|유튜브\s*스튜디오|youtube\s*studio|비공개\s*업로드|PR\s*코드|코드\s*검수)/i;
+// "네이버 로그인 없이", "비로그인 모바일 URL", "로그인·발행 금지"처럼 로그인을 하지 말라는 문장은 로그인 업무가 아님 (배정 불일치 오탐 방지)
+const NEGATED_LOGIN_RE = /비\s*로그인|로그인(?=[^.\n]{0,25}?(?:금지|하지\s*말|하지\s*않|없이|불필요))/g;
+function needsLoginOrCode(txt = '') {
+  return LOGIN_OR_CODE_RE.test(String(txt).replace(NEGATED_LOGIN_RE, ' '));
+}
 
 function clip(s = '', n = 180) {
   const t = String(s || '').replace(/\s+/g, ' ').trim();
@@ -119,7 +124,7 @@ export function collectSystemAuditTelemetry(db, { windowHours = 48, now = Date.n
     if (['completed', 'rejected'].includes(t.status)) continue;
     const txt = `${t.title || ''} ${t.description || ''}`;
     const isMuseNaverOnly = t.assigneeId === 'agent_muse' && isNaverLoginTask(t) && !NON_NAVER_ADMIN_RE.test(txt);
-    if (BOT_IDS.includes(t.assigneeId) && LOGIN_OR_CODE_RE.test(txt) && !isMuseNaverOnly) {
+    if (BOT_IDS.includes(t.assigneeId) && needsLoginOrCode(txt) && !isMuseNaverOnly) {
       assignmentMismatches.push({
         type: 'login_or_code_on_bot',
         taskId: t.id,
@@ -128,7 +133,7 @@ export function collectSystemAuditTelemetry(db, { windowHours = 48, now = Date.n
         detail: '로그인·스튜디오·GSC/GA4·코드 검수 성격 업무가 봇 팀원에 배정됨'
       });
     }
-    if (vooyStat?.connectedRecently && t.assigneeId !== 'agent_vooy' && BOT_IDS.includes(t.assigneeId) && RECURRING_RE.test(txt) && !LOGIN_OR_CODE_RE.test(txt)) {
+    if (vooyStat?.connectedRecently && t.assigneeId !== 'agent_vooy' && BOT_IDS.includes(t.assigneeId) && RECURRING_RE.test(txt) && !needsLoginOrCode(txt)) {
       assignmentMismatches.push({
         type: 'recurring_not_on_vooy',
         taskId: t.id,

@@ -3205,6 +3205,14 @@ async function runTests() {
               description: '네이버 로그인 필요',
               status: 'awaiting_bridge',
               assigneeId: 'agent_cue'
+            },
+            {
+              id: 't_cue_nologin',
+              missionId: 'm_blog',
+              title: '경제 전문 블로거 글 작성 스킬 수집',
+              description: '네이버 로그인 없이 공개 웹 기준으로 조사. 비로그인 모바일 URL(m.blog.naver.com)로 본문 열람. 주의: 네이버 로그인·발행·계정 조작은 금지',
+              status: 'blocked',
+              assigneeId: 'agent_cue'
             }
           ],
           approvals: [],
@@ -3222,6 +3230,7 @@ async function runTests() {
       );
       assert.equal(telClean.assignmentMismatches.some((m) => m.taskId === 't_muse_ok'), false, 'Meta Muse Naver publish task must NOT be flagged as assignment mismatch');
       assert.equal(telClean.assignmentMismatches.some((m) => m.taskId === 't_cue_bad'), true, 'Cue on Naver login task MUST still be flagged');
+      assert.equal(telClean.assignmentMismatches.some((m) => m.taskId === 't_cue_nologin'), false, '"로그인 없이·비로그인·로그인 금지" research task must NOT be flagged as login work');
       assert.equal(telClean.shortsQueueStalls.length, 0, '403 GitHub token permission error must NOT be treated as code-fixable queue stall');
       assert.equal(telClean.shortsPermissionBlocked?.status, 403, '403 must be exposed in shortsPermissionBlocked');
       assert.ok(telClean.summaryMarkdown.includes('권한 설정 필요 · 코드 수정 제안 금지'), 'summaryMarkdown must warn Team Lead not to propose code retries for 403');
