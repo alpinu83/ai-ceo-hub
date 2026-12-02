@@ -18,6 +18,7 @@ import { ensureRoutines } from '../hub/routines.js';
 import { getTelegramCallbacks } from '../hub/ceo-chat.js';
 import { runLeadFollowUp } from '../hub/lead-ops.js';
 import { leadDeskStatus } from '../lead-desk.js';
+import { computeStateSections, parseHave } from '../hub/state-sections.js';
 
 // Deploy & Open-source Config Exports
 export const EXPORT_FILES = {
@@ -130,61 +131,12 @@ export function registerSystemRoutes(app) {
       aiHealth: getAiProviderHealth(),
       outsourcingRouting: describeRouting(db.settings)
     };
-    // subscriptionUsage.updatedAt은 호출 시각마다 달라지므로 ETag 해시에서만 제외 (실제 상태·사용량·접속 변화는 즉시 반영)
-    // 대역폭 절약(12/1): 화면은 15초마다 ETag로 '바뀐 게 있나'만 묻고, 바뀌었으면 전체 상태(약 6MB, gzip 약 1.5MB)를 다시 받음.
-    // 감시·접속·사용량 보고의 '시각 기록'(lastSeenAt·lastRunAt·updatedAt·at 등)만 바뀌어도 ETag가 달라져 1분마다 전체를 다시 받던 문제
-    // → 해시에서는 이런 시각 기록을 빼고 '접속 중(5분 이내)' 여부만 봄. 업무·결재·로그·사용량 수치 변화는 그대로 즉시 반영.
-    const ONLINE_MS = 5 * 60 * 1000;
-    const nowMs = Date.now();
-    const isOn = (t) => nowMs - (Date.parse(t || '') || 0) < ONLINE_MS;
-    const TIME_KEYS = /^(lastSeenAt|lastRunAt|lastCheckAt|lastCheckedAt|lastTickAt|lastPollAt|updatedAt|at|sinceSnapshot|checkedAt|agyLastSeenAt|geminiAppLastSeenAt)$/;
-    const dropTimes = (v, depth = 0) => {
-      if (Array.isArray(v)) return v.map((x) => dropTimes(x, depth + 1));
-      if (!v || typeof v !== 'object' || depth > 6) return v;
-      const o = {};
-      for (const [k, x] of Object.entries(v)) {
-        if (k === 'lastSeenAt') o.online = isOn(x);
-        else if (!TIME_KEYS.test(k)) o[k] = dropTimes(x, depth + 1);
-      }
-      return o;
-    };
-    const hashInput = {
-      ...payload,
-      settings: payload.settings ? { ...payload.settings, opsWatchdog: dropTimes(payload.settings.opsWatchdog) } : payload.settings,
-      agentConnections: dropTimes(payload.agentConnections),
-      subscriptionSnapshots: dropTimes(payload.subscriptionSnapshots),
-      subscriptionUsage: dropTimes(payload.subscriptionUsage),
-      aiHealth: dropTimes(payload.aiHealth),
-      leadDesk: dropTimes(payload.leadDesk),
-      leadState: dropTimes(payload.leadState)
-    };
-    const etag = `W/"${crypto.createHash('sha256').update(JSON.stringify(hashInput)).digest('hex').slice(0, 16)}"`;
-    // 대역폭 4차(12/2): 구역별 해시. 업무·협업·결재는 '진행 중(~a)'과 '3일 지난 끝난 것(~o, 미리보기)'으로 나눔.
-    // 화면이 ?have=구역:해시,... 를 보내면 바뀐 구역만 돌려줌 (대부분 수십 KB). have가 없으면 전과 같이 전체.
-    const SPLIT = new Set(['tasks', 'outsourcing', 'approvals']);
-    const hashOf = (v) => crypto.createHash('sha256').update(JSON.stringify(v === undefined ? null : v)).digest('hex').slice(0, 12);
-    const sectionValues = {};
-    const sectionHashes = {};
-    for (const k of Object.keys(payload)) {
-      if (SPLIT.has(k) && Array.isArray(payload[k])) {
-        const arr = payload[k];
-        const hArr = Array.isArray(hashInput[k]) ? hashInput[k] : arr;
-        sectionValues[`${k}~a`] = arr.filter((x) => !x?._slim);
-        sectionValues[`${k}~o`] = arr.filter((x) => x?._slim);
-        sectionHashes[`${k}~a`] = hashOf(hArr.filter((x) => !x?._slim));
-        sectionHashes[`${k}~o`] = hashOf(hArr.filter((x) => x?._slim));
-      } else {
-        sectionValues[k] = payload[k];
-        sectionHashes[k] = hashOf(hashInput[k]);
-      }
-    }
+    // ETag·구역별 해시 계산은 POST 응답 변경분과 같은 함수로 (hub/state-sections.js)
+    // - 시각 기록만 바뀐 것은 변경으로 보지 않음, 업무·협업·결재는 진행 중(~a)/3일 지난 끝난 것(~o)으로 나눔
+    const { etag, sectionHashes, sectionValues } = computeStateSections(payload);
     const haveRaw = String(c.req.query('have') || '');
     if (haveRaw) {
-      const have = {};
-      for (const part of haveRaw.split(',')) {
-        const i = part.lastIndexOf(':');
-        if (i > 0) have[part.slice(0, i)] = part.slice(i + 1);
-      }
+      const have = parseHave(haveRaw);
       const changed = Object.keys(sectionHashes).filter((k) => have[k] !== sectionHashes[k]);
       const removed = Object.keys(have).filter((k) => !(k in sectionHashes));
       if (!changed.length && !removed.length) return c.body(null, 304, { ETag: etag, 'Cache-Control': 'no-cache' });

@@ -2988,6 +2988,28 @@ async function runTests() {
       await fetch(`${BASE}/api/settings`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ leadEngine: { projectReportVerify: true, templateCompletionReport: false }, leadDesk: { geminiAppFallback: false } }) });
     }
 
+    // 39. 대역폭(12/2): POST 응답 변경분(x-state-have) + 계측 표(/api/ops/bandwidth)
+    {
+      const full = await (await fetch(`${BASE}/api/state`)).json();
+      const have = Object.entries(full.__sectionHashes || {}).map(([k, h]) => `${k}:${h}`).join(',');
+      assert.ok(have.length > 0, 'state exposes section hashes');
+      const plainRes = await fetch(`${BASE}/api/settings`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) });
+      const plainText = await plainRes.text();
+      assert.ok(JSON.parse(plainText).state?.settings, 'without x-state-have the POST/PUT response keeps the full state (MCP·bots unchanged)');
+      const deltaRes = await fetch(`${BASE}/api/settings`, { method: 'PUT', headers: { 'Content-Type': 'application/json', 'x-state-have': have }, body: JSON.stringify({}) });
+      const deltaText = await deltaRes.text();
+      const deltaJson = JSON.parse(deltaText);
+      assert.equal(deltaJson.state?.__delta, true, 'with x-state-have the response state is a delta');
+      assert.equal(deltaJson.state?.partial, true, 'POST delta is partial (keeps sections it does not carry)');
+      assert.ok(deltaText.length < plainText.length / 2, `delta response is much smaller (${deltaText.length} vs ${plainText.length})`);
+      assert.ok(!('missions' in (deltaJson.state.sections || {})), 'unchanged sections are not resent');
+      const bwRep = await (await fetch(`${BASE}/api/ops/bandwidth?hours=2`)).json();
+      assert.ok(bwRep.totals.requests > 0 && Array.isArray(bwRep.top) && bwRep.top.length > 0, 'bandwidth report has rows');
+      assert.ok(bwRep.top.some((r) => r.group === 'GET /api/state'), 'state polling is grouped by route');
+      const st2 = await (await fetch(`${BASE}/api/state`)).json();
+      assert.equal(st2.opsBandwidth, undefined, 'raw bandwidth data is not sent to the screen');
+    }
+
     // Clean reset after tests
     await fetch(`${BASE}/api/reset`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: 'RESET-ALL-DATA' }) });
     console.log('✅ All AI CEO Hub E2E tests (REST + Continuous Project Loop + Team Lead Chat + Official MCP SDK + Async Pickle HTTPS Inbox + Heartbeat + Cascade Delete + Web Push + Telegram) passed!');

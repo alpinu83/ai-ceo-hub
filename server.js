@@ -30,6 +30,11 @@ import { registerShortsRoutes } from './src/routes/shorts.js';
 import { registerLeadDeskRoutes } from './src/routes/lead-desk.js';
 import { registerUsageRoutes } from './src/routes/usage.js';
 import { registerFactsRoutes } from './src/routes/facts.js';
+import { bandwidthMeter, bandwidthReport, installOutboundMeter, meterNodeResponse, startBandwidthPersistence } from './src/hub/bandwidth.js';
+import { postStateDelta } from './src/hub/state-sections.js';
+
+// 대역폭 계측: 서버가 밖으로 보내는 요청(백업·API)도 셈 (12/2)
+installOutboundMeter();
 
 // Every AI call (team work, team-lead chat, reports, planning) receives the CEO's global directives + company memory
 setCompanyContextProvider((missionId, opts) => buildCompanyContext(loadDb(), missionId, opts));
@@ -58,7 +63,9 @@ function matchesIfNoneMatch(headerVal, etagVal) {
 
 const app = new Hono();
 app.use('*', cors({ exposeHeaders: ['ETag'] }));
+app.use('*', bandwidthMeter()); // 압축 후 실제로 나간 바이트를 셈 (compress보다 바깥)
 app.use('*', compress());
+app.use('/api/*', postStateDelta()); // 화면이 x-state-have를 보내면 POST 응답의 전체 state 대신 변경분
 registerAuthRoutes(app);
 registerSystemRoutes(app);
 registerChatRoutes(app);
@@ -71,6 +78,9 @@ registerShortsRoutes(app);
 registerLeadDeskRoutes(app);
 registerUsageRoutes(app);
 registerFactsRoutes(app);
+
+// 대역폭 계측 결과: 최근 N시간(기본 24) 시간대별 합계 + 경로·클라이언트별 상위 (CEO 키 필요)
+app.get('/api/ops/bandwidth', (c) => c.json(bandwidthReport(Number(c.req.query('hours')) || 24)));
 
 // Static Frontend Assets (ETag + 304 revalidation to avoid re-sending unchanged bundles)
 app.get('*', (c) => {
@@ -112,6 +122,7 @@ const server = http.createServer(async (req, res) => {
   const urlObj = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
 
   if (urlObj.pathname === '/api/mcp') {
+    meterNodeResponse(req, res, `${req.method} /api/mcp`);
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Accept, Mcp-Session-Id, MCP-Protocol-Version, x-api-key');
@@ -164,6 +175,7 @@ initCloudPersistence()
   .finally(() => {
     server.listen(PORT, '0.0.0.0', () => {
       startBootBackupReconcile();
+      startBandwidthPersistence();
       const db = loadDb();
       importQuotaState(db.aiQuota); // 하루 한도 소진 기록 복원 (자정까지 해당 팀원 제외)
       ensureVapidKeys(db);
