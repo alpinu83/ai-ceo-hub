@@ -1298,6 +1298,90 @@ function renderQuickOrderTargets() {
   if ([...sel.options].some((o) => o.value === prev)) sel.value = prev;
 }
 
+// 홈 프로젝트·업무 줄: 지금 누가 무엇을 하는지, 멈췄는지 한 줄로 (12/2 대표님 요청)
+function agoText(iso) {
+  const t = Date.parse(iso || '');
+  if (!t) return '';
+  const min = Math.max(0, Math.round((Date.now() - t) / 60000));
+  if (min < 1) return '방금';
+  if (min < 60) return `${min}분`;
+  const h = Math.floor(min / 60);
+  if (h < 48) return `${h}시간`;
+  return `${Math.floor(h / 24)}일`;
+}
+const WORK_STALE_H = { running: 2, queued: 3, review_pending: 3, awaiting_bridge: 6, outsourced: 12, awaiting_approval: 24 };
+function missionWorkLine(m) {
+  const hoursSince = (iso) => (Date.parse(iso || '') ? (Date.now() - Date.parse(iso)) / 3600000 : 0);
+  const short = (s, n = 34) => {
+    const x = String(s || '').replace(/^\[[^\]]*\]\s*/, '').trim();
+    return x.length > n ? `${x.slice(0, n)}…` : x;
+  };
+  const who = (t) => displayAgentName(t.assigneeId, t).replace(/\s*\((API|OR)\)$/, '');
+  const open = (state.tasks || []).filter((t) => t.missionId === m.id && ['queued', 'running', 'awaiting_bridge', 'review_pending', 'outsourced', 'awaiting_approval', 'blocked'].includes(t.status));
+  const more = (n) => (n > 1 ? ` 외 ${n - 1}건` : '');
+  // 1) 대표님 결정이 필요한 것
+  const apr = (state.approvals || []).filter((a) => a.status === 'pending' && a.missionId === m.id);
+  if (apr.length) return { cls: 'badge-amber', label: '대표님 결정 대기', text: `${short(cleanInhouseCopy(apr[0].title), 40)} · ${agoText(apr[0].createdAt)}째${more(apr.length)}` };
+  if (m.mode === 'project' && /쇼츠|shorts/i.test(m.title)) {
+    const sh = state.shorts || {};
+    const fresh = (sh.candidates || []).filter((c) => c.status === 'new').length;
+    const busy = open.some((t) => t.shorts) || (sh.jobs || []).some((j) => j.missionId === m.id && ['queued', 'rendering'].includes(j.status));
+    if (fresh && !busy) return { cls: 'badge-amber', label: '대표님 결정 대기', text: `쇼츠로 만들 뉴스 고르기 (후보 ${fresh}건) · ${agoText(sh.lastCollectedAt)}째` };
+  }
+  // 2) 보류된 작업
+  const blocked = open.filter((t) => t.status === 'blocked');
+  if (blocked.length) return { cls: 'badge-red', label: '보류', text: `${who(blocked[0])}: ${short(blocked[0].title)}${blocked[0].blockedReason ? ` (${short(blocked[0].blockedReason, 30)})` : ''}${more(blocked.length)}` };
+  // 3) 진행 중인 작업 (오래 소식 없으면 멈춤 의심)
+  const working = open.filter((t) => t.status !== 'blocked').sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+  if (working.length) {
+    const stale = working.filter((t) => hoursSince(t.updatedAt || t.createdAt) >= (WORK_STALE_H[t.status] || 6));
+    if (stale.length === working.length) {
+      const t = stale[stale.length - 1];
+      return { cls: 'badge-red', label: '멈춤 의심', text: `${who(t)}: ${short(t.title)} · ${agoText(t.updatedAt || t.createdAt)}째 소식 없음${more(working.length)}` };
+    }
+    const t = working.find((x) => !stale.includes(x));
+    const verb = { running: '작업 중', queued: '시작 대기', awaiting_bridge: '전달됨', review_pending: '팀장 검수 중', outsourced: '개발팀 진행 중', awaiting_approval: '결재 대기' }[t.status] || '진행 중';
+    const label = ['queued'].includes(t.status) ? '대기' : '진행 중';
+    return { cls: label === '대기' ? 'badge-neutral' : 'badge-blue', label, text: `${who(t)}: ${short(t.title)} (${verb} · ${agoText(t.updatedAt || t.createdAt)} 전)${more(working.length)}${stale.length ? ` · 멈춤 의심 ${stale.length}건` : ''}` };
+  }
+  // 쇼츠 자동 제작기 (대본 승인 후 영상 제작·비공개 업로드)
+  const job = (state.shorts?.jobs || []).find((j) => j.missionId === m.id && ['queued', 'rendering'].includes(j.status));
+  if (job) {
+    const jt = short(job.script?.title || '새 쇼츠');
+    if (hoursSince(job.updatedAt || job.createdAt) >= 8) return { cls: 'badge-red', label: '멈춤 의심', text: `쇼츠 자동 제작기: ${jt} · ${agoText(job.updatedAt || job.createdAt)}째 제작 대기` };
+    return { cls: 'badge-blue', label: '진행 중', text: `쇼츠 자동 제작기: ${jt} (${job.status === 'rendering' ? '제작 중' : '제작 대기'} · ${agoText(job.createdAt)} 전)` };
+  }
+  // 4) 작업이 없을 때: 작전 계획 마일스톤 상태
+  const ms = (m.plan?.milestones || []).find((x) => !['done', 'cancelled'].includes(x.status));
+  const kst = (iso) => {
+    const d = new Date(Date.parse(iso) + 9 * 3600000);
+    return `${d.getUTCMonth() + 1}/${d.getUTCDate()} ${d.getUTCHours()}시`;
+  };
+  if (ms?.status === 'waiting' && ms.waitUntil && Date.parse(ms.waitUntil) > Date.now()) return { cls: 'badge-neutral', label: '기한 대기', text: `${short(ms.title)} · ${kst(ms.waitUntil)} 이후 판정` };
+  if (ms?.status === 'gate') return { cls: 'badge-amber', label: '대표님 결정 대기', text: short(ms.decision || ms.title, 40) };
+  if (ms?.status === 'blocked') return { cls: 'badge-red', label: '보류', text: short(ms.title) };
+  const last = state.leadState?.missions?.[m.id]?.lastActivityAt || m.updatedAt || m.createdAt;
+  if (m.mode === 'project' && ms) {
+    const idle = hoursSince(last);
+    return idle >= 6
+      ? { cls: 'badge-red', label: '멈춤', text: `배정된 작업 없음 · ${short(ms.title)} · ${agoText(last)}째 움직임 없음` }
+      : { cls: 'badge-neutral', label: '준비 중', text: `팀장이 다음 작업 정하는 중 · ${short(ms.title)}` };
+  }
+  return { cls: 'badge-neutral', label: '할 일 없음', text: last ? `마지막 활동 ${agoText(last)} 전` : '' };
+}
+
+function workLineHtml(m) {
+  let w;
+  try {
+    w = missionWorkLine(m);
+  } catch {
+    return '';
+  }
+  if (!w) return '';
+  const full = `${w.label} · ${w.text}`;
+  return `<span class="home-work-line" title="${esc(full)}" style="display:flex;align-items:center;gap:6px;flex:1 1 240px;min-width:0;font-size:12.5px;color:var(--ink-secondary);"><span class="badge ${w.cls}" style="flex:none;">${esc(w.label)}</span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;">${esc(w.text)}</span></span>`;
+}
+
 // v3: 홈 맨 위 '프로젝트 보고' — 프로젝트별 마지막 정기 보고 (팀장 작성 · Aside 검증)
 function renderHomeProjectReports() {
   const wrap = document.getElementById('home-project-reports');
@@ -1362,9 +1446,10 @@ function renderHomeView() {
         <span class="mono" style="color:var(--ink-muted);white-space:nowrap;">${done}/${tasks.length} · ${pct}%</span>
       </div>
       <div class="progress-track thin"><div class="progress-fill" style="width:${pct}%"></div></div>
-      <div class="home-item-actions">
+      <div class="home-item-actions" style="align-items:center;">
         <button type="button" class="btn btn-ghost btn-sm" data-open-mission-board="${esc(m.id)}">열기</button>
         <button type="button" class="btn btn-ghost btn-sm" data-jump-view="office">회의실</button>
+        ${workLineHtml(m)}
       </div>
     </div>`;
   };
