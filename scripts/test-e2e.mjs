@@ -2387,6 +2387,54 @@ async function runTests() {
       assert.equal(mockDb.outsourcing.length, 0, 'no outsourcing request should be created for Aside');
     }
 
+    // 33-1. 네이버 로그인 업무(블로그 관리·통계·애드포스트 등)도 Meta Muse 전담: Cue·피클로 배정·대체·교차 조사 금지, Muse가 못 하면 보류 (대표님 12/2 지시)
+    {
+      const { isNaverLoginTask, rebalanceAssignments, pickAlternateMember, pickBotOrDevMember, pickTwinBot } = await import('../src/lead-engine.js');
+      const { escalateTask } = await import('../src/hub/task-results.js');
+      assert.equal(isNaverLoginTask({ title: '네이버 애드포스트·블로그 방문량·쇼핑 커넥트 계정 접근 가능 여부 확인' }), true, 'AdPost/stat account check needs Naver login');
+      assert.equal(isNaverLoginTask({ title: '블로그 작업 지시서·원고 확인 및 네이버 블로그 편집 환경 점검' }), true, 'editor environment check needs Naver login');
+      assert.equal(isNaverLoginTask({ title: '네이버 블로그 신규 경제 글 2건 전체 공개 발행' }), true, 'publish is a Naver login task');
+      assert.equal(isNaverLoginTask({ title: '네이버 블로그 수익화 전략 리서치' }), false, 'public web research stays with research bots');
+      assert.equal(isNaverLoginTask({ title: '네이버 블로그 신규 글 2건 발행 상태 비로그인 검수' }), false, 'non-login review stays with Aside');
+      assert.equal(isNaverLoginTask({ title: '쇼츠 대본: 예산안 합의', description: '출처 네이버 뉴스 기사, 권한 남용 논란' }), false, 'news source mention is not a login task');
+      assert.equal(isNaverLoginTask({ title: '부동산 호가 조사', description: '네이버 로그인 후 관심 매물 호가를 확인' }), true, 'explicit Naver login in description routes to Muse');
+
+      const naverDb = {
+        agents: [
+          { id: 'agent_cue', name: 'Manus Cue', provider: 'manus', connectionMode: 'mcp', active: true },
+          { id: 'agent_pickle', name: '피클', provider: 'pickle', connectionMode: 'mcp', active: true },
+          { id: 'agent_muse', name: 'Meta Muse', provider: 'muse', connectionMode: 'mcp', active: true },
+          { id: 'agent_aside', name: 'Aside', provider: 'bridge', connectionMode: 'bridge', team: 'dev', active: true }
+        ],
+        tasks: [],
+        missions: [{ id: 'm_blog2', title: '네이버 블로그 운영', mode: 'project' }],
+        messages: [],
+        logs: [],
+        outsourcing: [],
+        settings: { outsourcing: { enabled: true } },
+        agentConnections: {}
+      };
+      const loginTask = { title: '네이버 애드포스트·블로그 방문량 계정 접근 확인', description: '로그인해서 확인', assigneeId: 'agent_cue' };
+      assert.equal(rebalanceAssignments(naverDb, [{ ...loginTask }]).tasks[0].assigneeId, 'agent_muse', 'rebalance must pin Naver login work to Meta Muse');
+      assert.equal(pickAlternateMember(naverDb, loginTask, ['agent_muse']), null, 'no alternate member for Naver login work');
+      assert.equal(pickBotOrDevMember(naverDb, loginTask, ['agent_muse'], { maxHours: 1e9 }), null, 'Cue/Pickle must not take over after Muse');
+      assert.equal(pickBotOrDevMember(naverDb, loginTask, [], { maxHours: 1e9 })?.id, 'agent_muse', 'Muse first for Naver login work');
+      assert.equal(pickTwinBot(naverDb, { ...loginTask, assigneeId: 'agent_muse' }), null, 'no twin copy for Naver login work');
+
+      const museTask = { id: 'tsk_nv_login', missionId: 'm_blog2', title: loginTask.title, description: loginTask.description, assigneeId: 'agent_muse', status: 'review_pending', triage: { retries: 1, tried: ['agent_muse'] } };
+      naverDb.tasks.push(museTask);
+      const blockRes = escalateTask(naverDb, museTask, naverDb.agents[2], naverDb.missions[0], 'Muse 앱에서 처리하지 못함');
+      assert.equal(blockRes.handled, true, 'escalation should be handled');
+      assert.equal(museTask.assigneeId, 'agent_muse', 'Naver login work must stay with Muse (not Cue/Pickle)');
+      assert.equal(museTask.status, 'blocked', 'Naver login work waits for Muse check instead of moving to another bot');
+      assert.equal(naverDb.outsourcing.length, 0, 'no collaboration request for Naver login work');
+
+      const cueTask = { id: 'tsk_nv_cue', missionId: 'm_blog2', title: '부동산 관심 매물 호가 확인', description: '매물 호가 확인', assigneeId: 'agent_cue', status: 'review_pending', triage: { retries: 1, tried: ['agent_cue'] } };
+      naverDb.tasks.push(cueTask);
+      escalateTask(naverDb, cueTask, naverDb.agents[0], naverDb.missions[0], '네이버 로그인이 필요해 진행 불가', { naverLogin: true });
+      assert.equal(cueTask.assigneeId, 'agent_muse', 'Naver login blocker reported by Cue goes to Muse');
+    }
+
     // 34. 팀장 보고·결재 위생(중복 취합·취소 마일스톤·금지 범위 제거 + 프로젝트 미완료 정확 집계) & 서버 자동 실시간 팩트체크
     {
       const { buildCompletionReport, buildMissionDigest } = await import('../src/lead-engine.js');
