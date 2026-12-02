@@ -7,7 +7,8 @@ import { getGithubRepoConfig } from '../it-devops.js';
 import { addLeadNote, getMissionGoal, getMissionScope, rememberFact } from '../lead-engine.js';
 import { applyApprovalDecisionInDb, autoStartLiveMissionTasks, createMissionInDb, updateMissionStatus } from '../hub/missions.js';
 import { handleCodeDecision, isCodeApproval, triggerItPrForMission } from '../hub/code-pipeline.js';
-import { correctMilestone, handleDeliverableReviewDecision, handleStageGateDecision, isOpsMission, opsCycle, replanMission } from '../hub/lead-ops.js';
+import { correctMilestone, handleDeliverableReviewDecision, handleStageGateDecision, isOpsMission, opsCycle, replanMission, requestOpsCycle } from '../hub/lead-ops.js';
+import { askOpinionPanel } from '../hub/opinion-panel.js';
 import { buildApprovalDeliverable } from '../hub/deliverables.js';
 import { isCeoRequest } from '../hub/outsourcing-bridge.js';
 import { notifyAllApprovalChannels } from '../hub/notify.js';
@@ -66,7 +67,7 @@ export function registerMissionsRoutes(app) {
     );
     saveDb(db);
     await flushCloudBackup(db);
-    if (nextMode === 'project') setTimeout(() => opsCycle(missionId).catch((err) => console.warn('ops cycle failed:', err.message)), 3000);
+    if (nextMode === 'project') requestOpsCycle(missionId, '프로젝트 전환', { immediate: true });
     return c.json({ mission, state: sanitizeStateForClient(db) });
   });
 
@@ -138,7 +139,7 @@ export function registerMissionsRoutes(app) {
     saveDb(db);
     await flushCloudBackup(db);
     if (nextMs && isOpsMission(mission)) {
-      setTimeout(() => opsCycle(mission.id).catch((err) => console.warn('ops cycle after milestone advance failed:', err.message)), 1000);
+      requestOpsCycle(mission.id, '단계 전환', { immediate: true });
     }
     return c.json({ ok: true, completed: ms, next: nextMs, state: sanitizeStateForClient(db) });
   });
@@ -158,6 +159,22 @@ export function registerMissionsRoutes(app) {
     saveDb(db);
     await flushCloudBackup(db);
     return c.json({ ok: true, milestone: res.milestone, state: sanitizeStateForClient(db) });
+  });
+
+  // 의견 패널: 같은 질문을 피클·Cue·부이·인스팅스에 동시에 묻고 팀장이 관점별로 취합 (대표님 직접 질문)
+  app.post('/api/missions/:id/opinion-panel', async (c) => {
+    if (!isCeoRequest(c)) return c.json({ error: 'CEO만 요청할 수 있습니다.' }, 401);
+    const body = await c.req.json().catch(() => ({}));
+    const question = String(body.question || '').trim();
+    if (!question) return c.json({ error: '물어볼 질문을 입력해 주세요.' }, 400);
+    const db = loadDb();
+    const mission = db.missions.find((m) => m.id === c.req.param('id'));
+    if (!mission) return c.json({ error: '미션을 찾을 수 없습니다.' }, 404);
+    const panel = askOpinionPanel(db, mission, question, { deadlineMin: Number(body.deadlineMin) || 120, source: 'ceo' });
+    if (!panel) return c.json({ error: '의견을 물을 수 있는 활성 패널 봇이 없습니다.' }, 400);
+    saveDb(db);
+    await flushCloudBackup(db);
+    return c.json({ ok: true, panel, state: sanitizeStateForClient(db) });
   });
 
   app.post('/api/missions/:id/run-all', async (c) => {
