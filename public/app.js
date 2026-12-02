@@ -2580,6 +2580,7 @@ function renderCeoActionBox(r, target) {
   const byLabel = OUT_WORKER_LABELS[a.by] || a.by || '개발팀 AI';
   const nextLabel = OUT_WORKER_LABELS[target] || target || byLabel;
   const otherWorkers = [
+    ...(r.kind === 'code' && !r.reviewStage ? [{ key: 'agy_aside', label: 'AGY 수정 + Aside 검수로 맡기기' }] : []),
     { key: 'antigravity', label: 'AGY(개발팀)로 이어서 진행' },
     { key: 'aside', label: 'Aside(개발팀)로 이어서 진행' },
     ...(OUT_WORKER_CAPS.gemini.includes(r.kind) ? [{ key: 'gemini', label: 'Gemini 앱으로 이어서 진행' }] : [])
@@ -2613,7 +2614,7 @@ function renderCeoActionBox(r, target) {
         </div>
         <div class="out-ceo-hint">${esc(view.afterDone || `위 일을 마치신 뒤 누르면 ${nextLabel}가 바로 이어서 확인·마무리합니다.`)}</div>
         <details class="out-ceo-other">
-          <summary>다른 AI에게 이어서 맡기기</summary>
+          <summary>담당 바꿔서 맡기기 (AGY · Aside${r.kind === 'code' && !r.reviewStage ? ' · AGY 수정 + Aside 검수' : ''})</summary>
           <div class="out-ceo-other-btns">
             ${otherWorkers
               .map((w) => `<button type="button" class="btn btn-ghost btn-sm" data-out-resume="${esc(r.id)}" data-out-resume-worker="${esc(w.key)}">${esc(w.label)}</button>`)
@@ -2648,8 +2649,8 @@ function outCardHtml(r) {
         </div>
         <div class="routine-actions">
           ${
-            open
-              ? `<select class="out-assign" data-out-assign="${esc(r.id)}" title="이 요청을 누구에게 맡길지">
+            open || r.status === 'needs_ceo'
+              ? `<select class="out-assign" data-out-assign="${esc(r.id)}" title="이 요청을 누구에게 맡길지 (대표님 확인 대기 중이면 대기를 풀고 바로 넘김)">
                   <option value="auto" ${!r.pinnedWorker ? 'selected' : ''}>대상: 자동</option>
                   <option value="aside" ${r.pinnedWorker === 'aside' ? 'selected' : ''}>대상: Aside</option>
                   <option value="antigravity" ${r.pinnedWorker === 'antigravity' && r.codeWorkflow !== 'agy_then_aside' ? 'selected' : ''}>대상: Antigravity</option>

@@ -807,6 +807,32 @@ async function runTests() {
     const out2Row = resumed.state.outsourcing.find((r) => r.id === out2.request.id);
     assert.equal(out2Row.status, 'open', 'resume should reopen the request');
     assert.equal(out2Row.pinnedWorker, 'aside', 'resume with worker should pin it');
+
+    // 대표님 확인 대기(needs_ceo) 카드에서 담당을 바로 바꾸면 대기가 풀리고 새 담당에게 넘어감 (사유에도 표시)
+    {
+      const holdReq = await (await fetch(`${BASE}/api/outsourcing`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: '담당 변경 테스트 코드 요청', kind: 'code', goal: '대표님 확인 대기 중 담당 변경 테스트입니다.' }) })).json();
+      const holdId = holdReq.request.id;
+      const askCeo = (worker) =>
+        fetch(`${BASE}/api/outsourcing/${holdId}/need-ceo?${tokQ}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ worker, action: '큰 코드 수정이라 담당 변경 필요' }) }).then((r) => r.json());
+      const readHold = async () => (await (await fetch(`${BASE}/api/outsourcing/${holdId}?${tokQ}`)).json()).request;
+      assert.equal((await askCeo('aside')).ok, true, 'need-ceo on code request should succeed');
+      const assignRes = await (await fetch(`${BASE}/api/outsourcing/${holdId}/assign`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ worker: 'agy_aside' }) })).json();
+      assert.equal(assignRes.ok, true, 'assign on needs_ceo request should succeed');
+      const afterAssign = await readHold();
+      assert.equal(afterAssign.status, 'open', 'assign must release the needs_ceo hold');
+      assert.ok(!afterAssign.ceoAction, 'assign must clear ceoAction');
+      assert.equal(afterAssign.pinnedWorker, 'antigravity', 'agy_aside pins Antigravity first');
+      assert.equal(afterAssign.codeWorkflow, 'agy_then_aside', 'agy_aside enables Aside review');
+      assert.ok(afterAssign.reason.startsWith('대표님 담당 지정: AGY 수정 + Aside 검수'), 'card reason should show the CEO pick');
+      assert.equal((await askCeo('antigravity')).ok, true, 'second need-ceo should succeed');
+      await fetch(`${BASE}/api/outsourcing/${holdId}/resume`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ worker: 'aside' }) });
+      const afterResume = await readHold();
+      assert.equal(afterResume.status, 'open', 'resume should reopen');
+      assert.equal(afterResume.pinnedWorker, 'aside', 'resume with worker should pin it');
+      assert.ok(afterResume.reason.startsWith('대표님 담당 지정: Aside'), 'resume pick should update reason');
+      assert.equal(afterResume.reason.split('처음 사유').length, 2, 'reason must keep one original reason without nesting');
+      await fetch(`${BASE}/api/outsourcing/${holdId}/cancel`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) });
+    }
     await fetch(`${BASE}/api/outsourcing/route`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ routing: 'auto' }) });
     // 역할 분담: 자문·리서치·문서는 Gemini 앱, 코드는 Antigravity. Gemini가 못 하는 일은 넘김
     const out3 = await (await fetch(`${BASE}/api/outsourcing`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: '경쟁 사이트 리서치', kind: 'research', goal: '경쟁 계산기 사이트 5곳의 기능과 광고 배치를 조사' }) })).json();

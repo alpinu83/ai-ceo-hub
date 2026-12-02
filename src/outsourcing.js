@@ -563,13 +563,8 @@ export async function requestCeoAction(id, { worker = '', action = '', detail = 
   return req;
 }
 
-/** 대표님이 처리한 뒤 재개: 다시 대기열로 (메모는 요청서 맥락에 덧붙임). worker를 주면 그 작업자로 지정 */
-export function resumeRequest(id, note = '', worker = '') {
-  const db = loadDb();
-  const req = findRequest(db, id);
-  if (!req) throw new Error(`협업 요청을 찾을 수 없습니다: ${id}`);
-  if (!['needs_ceo', 'open', 'claimed'].includes(req.status)) throw new Error(`${req.status} 상태라 재개할 수 없습니다.`);
-  const nowIso = new Date().toISOString();
+/** 대표님 확인 대기(needs_ceo)를 풀고 다시 대기열로 (재개·담당 변경 공통). 메모는 요청서 맥락에 덧붙임 */
+function releaseCeoHold(req, note, nowIso) {
   if (req.status === 'needs_ceo' && req.ceoAction) {
     req.context = `${req.context || ''}\n\n[대표님 처리 완료 ${nowIso.slice(5, 16)}] ${req.ceoAction.action}${note ? ` — ${note}` : ''}`.slice(0, 8000);
     req.lastCeoAction = { ...req.ceoAction, note: String(note || '').slice(0, 500) };
@@ -578,16 +573,41 @@ export function resumeRequest(id, note = '', worker = '') {
   req.status = 'open';
   req.claimedBy = '';
   req.leaseUntil = null;
-  if (worker && OUTSOURCE_WORKER_LABELS[worker]) req.pinnedWorker = worker === 'any' ? '' : worker;
-  req.updatedAt = nowIso;
   req.queuedAt = nowIso;
   req.skipWorkers = [];
   req.history.push({ at: nowIso, event: 'resumed', by: 'CEO' });
+}
+
+/** 대표님이 담당을 직접 정하면 카드 사유에도 바로 보이게 (처음 사유는 괄호로 보존) */
+function noteCeoPick(req, label) {
+  const prev = String(req.reason || '');
+  const original = prev.startsWith('대표님 담당 지정:') ? prev.match(/\(처음 사유: ([\s\S]*)\)$/)?.[1] || '' : prev.slice(0, 300);
+  req.reason = original ? `대표님 담당 지정: ${label} (처음 사유: ${original})` : `대표님 담당 지정: ${label}`;
+}
+
+/** 대표님이 처리한 뒤 재개: 다시 대기열로. worker를 주면 그 작업자로 지정 (agy_aside = AGY 수정 + Aside 검수) */
+export function resumeRequest(id, note = '', worker = '') {
+  const db = loadDb();
+  const req = findRequest(db, id);
+  if (!req) throw new Error(`협업 요청을 찾을 수 없습니다: ${id}`);
+  if (!['needs_ceo', 'open', 'claimed'].includes(req.status)) throw new Error(`${req.status} 상태라 재개할 수 없습니다.`);
+  if (worker === 'agy_aside' && req.kind !== 'code') throw new Error('AGY 수정 + Aside 검수는 코드 수정 요청에만 쓸 수 있습니다.');
+  const nowIso = new Date().toISOString();
+  releaseCeoHold(req, note, nowIso);
+  if (worker === 'agy_aside') {
+    req.pinnedWorker = 'antigravity';
+    req.codeWorkflow = 'agy_then_aside';
+    noteCeoPick(req, 'AGY 수정 + Aside 검수');
+  } else if (worker && OUTSOURCE_WORKER_LABELS[worker]) {
+    req.pinnedWorker = worker === 'any' ? '' : worker;
+    noteCeoPick(req, OUTSOURCE_WORKER_LABELS[worker]);
+  }
+  req.updatedAt = nowIso;
   saveDb(db);
   return req;
 }
 
-/** 요청별 작업자 지정(자동으로 되돌리려면 'auto'). 다른 작업자가 잡고 있으면 풀어서 바로 넘김 */
+/** 요청별 작업자 지정(자동으로 되돌리려면 'auto'). 다른 작업자가 잡고 있으면 풀어서 바로 넘기고, 대표님 확인 대기 중이면 대기를 풀고 새 담당에게 넘김 */
 export function assignRequest(id, worker = 'auto') {
   const db = loadDb();
   const req = findRequest(db, id);
@@ -600,6 +620,8 @@ export function assignRequest(id, worker = 'auto') {
     req.pinnedWorker = worker === 'auto' || worker === 'any' || !OUTSOURCE_WORKER_LABELS[worker] ? '' : worker;
     req.codeWorkflow = '';
   }
+  if (req.status === 'needs_ceo') releaseCeoHold(req, '대표님이 담당 변경', new Date().toISOString());
+  noteCeoPick(req, req.codeWorkflow === 'agy_then_aside' ? 'AGY 수정 + Aside 검수' : OUTSOURCE_WORKER_LABELS[req.pinnedWorker] || '자동');
   const target = resolveTarget(db.settings, req);
   if (req.status === 'claimed' && req.claimedBy && req.claimedBy !== target) {
     req.status = 'open';
