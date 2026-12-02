@@ -9,7 +9,7 @@ import { getGithubRepoConfig } from '../it-devops.js';
 import { sendTelegramReport, sendTelegramText } from '../telegram.js';
 import { setTaskResultHandler } from '../mcp.js';
 import { CEO_ADMIN_KEY, safeEqual } from '../routes/auth.js';
-import { applyPrFieldsToApproval, createItPrApproval, deployLabelFor, maybeScheduleCodeBundle, setCodeStatus } from './code-pipeline.js';
+import { applyPrFieldsToApproval, createItPrApproval, deployLabelFor, maybeScheduleCodeBundle, plainChangeNotes, setCodeStatus } from './code-pipeline.js';
 import { autoStartLiveMissionTasks, leadSay, updateMissionStatus } from './missions.js';
 import { checkInboxToken } from './agent-inbox.js';
 import { notifyAllApprovalChannels, sendApprovalNotifications } from './notify.js';
@@ -113,6 +113,8 @@ export async function approvalFromExternalPr(db, req, mission) {
       .map((f) => `파일: ${f.filename} (+${f.additions}/-${f.deletions})\n${String(f.patch || '').slice(0, 1500)}`)
       .join('\n\n')
       .slice(0, 12000),
+    changeNotes: plainChangeNotes(pr.body),
+    lineStats: `+${files.reduce((s, f) => s + (f.additions || 0), 0)}/-${files.reduce((s, f) => s + (f.deletions || 0), 0)}줄`,
     audit: {
       passed: !reviewExhausted,
       riskLevel: reviewExhausted ? 'high' : 'medium',

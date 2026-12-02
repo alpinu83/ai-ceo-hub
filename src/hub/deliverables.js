@@ -355,7 +355,8 @@ export function buildApprovalDeliverable(db, aprId) {
   const code = [];
   if (apr.prUrl) code.push(`**PR:** ${apr.prUrl}`);
   if (apr.branchName || apr.branch) code.push(`**브랜치:** ${apr.branchName || apr.branch}`);
-  if (apr.diffSummary) code.push(`**변경 요약:**\n${clip(asText(apr.diffSummary), 6000)}`);
+  // 12/2 대표님: 코드 diff 대신 무엇이 바뀌는지 설명만 (코드는 PR 링크에서)
+  if (Array.isArray(apr.changeNotes) && apr.changeNotes.length) code.push(`**무엇이 바뀌나:**\n${apr.changeNotes.map((n) => `- ${clip(asText(n), 200)}`).join('\n')}`);
   if (Array.isArray(apr.changedFiles) && apr.changedFiles.length) code.push(`**바뀐 파일:**\n${fileList(apr.changedFiles)}`);
   if (code.length) sections.push({ heading: '코드 변경', body: code.join('\n\n') });
 
