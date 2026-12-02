@@ -26,13 +26,21 @@ export async function runWithConcurrency(items, limit, fn) {
   await Promise.all(workers);
 }
 
+/** 프로젝트(운영형)에 아직 끝나지 않은 계획 마일스톤이 있는지 (완료·범위 제외가 아닌 것) */
+export function hasOpenMilestones(mission) {
+  if (!mission || mission.mode !== 'project' || mission.isRoutineHub) return false;
+  return (mission.plan?.milestones || []).some((ms) => !['done', 'cancelled'].includes(ms.status));
+}
+
 export function updateMissionStatus(db, missionId) {
   const mission = db.missions.find((m) => m.id === missionId);
   if (!mission) return;
   const tasks = db.tasks.filter((t) => t.missionId === missionId);
   if (tasks.length === 0) return;
   if (tasks.every((t) => t.status === 'completed')) {
-    mission.status = 'completed';
+    // 계획 마일스톤이 남은 프로젝트는 지금 있는 업무가 다 끝나도 '완료'로 닫지 않음.
+    // 닫히면 홈·빠른 지시 대상·자동 재개 감시에서 모두 빠짐 (12/2 부동산 Search 사고)
+    mission.status = hasOpenMilestones(mission) ? 'in_progress' : 'completed';
   } else if (tasks.some((t) => t.status === 'awaiting_approval')) {
     mission.status = 'waiting_approval';
   } else {
