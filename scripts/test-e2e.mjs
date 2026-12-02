@@ -2723,7 +2723,7 @@ async function runTests() {
       assert.equal(pr.consultVerdict('판정: 이견 — 클릭 수가 1주 전 값'), 'disagree');
       assert.equal(pr.consultVerdict('판정: 동의'), 'agree');
       const txt = pr.formatProjectReport({ title: '테스트 프로젝트' }, { headline: '클릭 4회(11/29 기준)', numbers: [{ label: '클릭', value: '4', asOf: '11/29' }], done: ['제목 개선'], issues: [], next: ['설명 개선'], ceoDecisions: [] }, '2026-12-02 08:30');
-      assert.ok(txt.includes('12/2 08:30') && txt.includes('클릭: 4') && !txt.includes('대표님 결정 필요'), 'report formatting');
+      assert.ok(txt.includes('12/2 08:30') && txt.includes('클릭 **4**') && !txt.includes('대표님 결정 필요'), 'report formatting');
 
       const le = await import('../src/lead-engine.js');
       assert.equal(le.LEAD_ENGINE_DEFAULTS.templateCompletionReport, false, 'template completion report is off by default');
