@@ -4066,6 +4066,11 @@ function switchView(viewName) {
     if (state) renderCommandView();
     refreshIcons();
   }
+  // 회의실은 열 때 지금 고른 채널로 다시 그림 (전에는 마지막에 그린 채널이 그대로 남음)
+  if (viewName === 'office' && state) {
+    renderOfficeView();
+    refreshIcons();
+  }
   closeMobileSidebar();
   closeParticipantsDrawer();
   renderChrome();
