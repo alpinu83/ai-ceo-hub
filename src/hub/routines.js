@@ -18,7 +18,7 @@ import { currentMilestone, isOpsMission, opsCycle, requestOpsCycle, runLeadFollo
 import { runOpinionPanels } from './opinion-panel.js';
 import { outsourceTask, supersedeAssignment } from './task-results.js';
 import { outsourcingWatch } from './outsourcing-bridge.js';
-import { collectSystemAuditTelemetry, runSystemAudit } from './system-audit.js';
+import { collectSystemAuditTelemetry, runAsideSystemCheck } from './system-audit.js';
 import { shortsLeadTick } from './shorts-lead.js';
 import { kickShortsFactory } from './shorts.js';
 
@@ -165,9 +165,10 @@ export async function runRoutine(routineId, { slotKeys = [], manual = false } = 
     let anomalies = [];
     let telegramHtml = '';
     if (r.kind === 'system_audit') {
-      const auditRes = await runSystemAudit({ manual });
-      status = auditRes.status === 'pending' ? 'pending' : auditRes.ok ? (auditRes.audit?.healthStatus === 'healthy' ? 'ok' : 'warning') : 'error';
-      result = auditRes.result || auditRes.error || '전사 시스템 회고를 요청했습니다.';
+      const slotKey = slotKeys[0] ? `aside_check:routine:${slotKeys[0]}` : '';
+      const auditRes = await runAsideSystemCheck({ auditKey: slotKey, manual, windowHours: 24, trigger: manual ? 'manual' : 'routine' });
+      status = auditRes.status === 'pending' ? 'pending' : auditRes.ok ? 'ok' : 'error';
+      result = auditRes.result || auditRes.error || 'Aside 정기 시스템 점검을 실행했습니다.';
     } else if (r.kind === 'ops_check' || r.kind === 'briefing') {
       const ops = await performOpsCheck(loadDb());
       anomalies = ops.anomalies;
@@ -478,7 +479,7 @@ export async function runWatchdog() {
   } catch (err) {
     console.warn('outsourcing watch failed:', err.message);
   }
-  // 선제 팀장 시스템 감사: 구조적 정체(멈춘 프로젝트·2h+ 미착수 협업·쇼츠 제작 정체·무관 작업 혼입)가 감지되면 6시간 쿨다운으로 팀장이 먼저 진단·개선 제안
+  // 선제 Aside 시스템 점검: 구조적 정체(멈춘 프로젝트·2h+ 미착수 협업·쇼츠 제작 정체·무관 작업 혼입)가 감지되면 6시간 쿨다운으로 Aside가 직접 실측·조치
   if (!process.env.CI) {
     try {
       const freshAuditDb = loadDb();
@@ -489,8 +490,8 @@ export async function runWatchdog() {
       if (structuralStalls > 0 && !recentAudit) {
         const kp = kstParts();
         const slot = Math.floor(Number(kp.time.slice(0, 2)) / 6);
-        runSystemAudit({ auditKey: `system_audit:stall:${kp.date}:${slot}`, windowHours: 24 }).catch((err) =>
-          console.warn('proactive stall audit failed:', err.message)
+        runAsideSystemCheck({ auditKey: `aside_check:stall:${kp.date}:${slot}`, windowHours: 24, trigger: 'proactive_stall' }).catch((err) =>
+          console.warn('proactive aside check failed:', err.message)
         );
       }
     } catch {

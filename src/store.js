@@ -638,8 +638,17 @@ export function loadDb() {
     }
     if (Array.isArray(parsed.routines)) {
       parsed.routines.forEach((r) => {
-        if (r && typeof r.description === 'string' && /AGY\s*Hydrogen/i.test(r.description)) {
+        if (!r) return;
+        if (typeof r.description === 'string' && /AGY\s*Hydrogen/i.test(r.description)) {
           r.description = r.description.replace(/AGY\s*Hydrogen/gi, 'AGY Neon');
+        }
+        if (r.id === 'rtn_lead_system_audit' && r.kind === 'system_audit' && /^총괄 팀장 일일 시스템/.test(String(r.title || ''))) {
+          r.title = 'Aside 정기 시스템·업무 건강 점검 및 자동 조치';
+          r.description =
+            '매일 오전 10시·오후 5시·밤 9시에 멈춘 프로젝트·장기 미착수 협업·봇 정체·무관 작업 혼입 등 이상 신호를 점검합니다. 이상이 0건이면 실행하지 않고, 이상이 있을 때만 Aside가 라이브 DB·최신 코드를 직접 대조해 상태 꼬임은 즉시 정리하고 코드 버그는 바로 수정 PR로 올립니다.';
+          if (Array.isArray(r.times) && r.times.length === 1 && r.times[0] === '21:00') {
+            r.times = ['10:00', '17:00', '21:00'];
+          }
         }
       });
     }

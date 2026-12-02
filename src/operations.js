@@ -108,10 +108,10 @@ export function buildDefaultRoutines(missions = []) {
       ...base,
       id: 'rtn_lead_system_audit',
       kind: 'system_audit',
-      title: '총괄 팀장 일일 시스템·운영 회고 및 개선 제안',
+      title: 'Aside 정기 시스템·업무 건강 점검 및 자동 조치',
       description:
-        '전사 봇 정체·반복 반려·도구 한계·배정 불일치·대표님 수동 개입 이력을 총괄 팀장(AGY Neon)이 스스로 회고해 회사 기억에 교훈을 학습하고, 코드·규칙 개선안을 대표님 결재함으로 선제 제안합니다.',
-      times: ['21:00'],
+        '매일 오전 10시·오후 5시·밤 9시에 멈춘 프로젝트·장기 미착수 협업·봇 정체·무관 작업 혼입 등 이상 신호를 점검합니다. 이상이 0건이면 실행하지 않고, 이상이 있을 때만 Aside가 라이브 DB·최신 코드를 직접 대조해 상태 꼬임은 즉시 정리하고 코드 버그는 바로 수정 PR로 올립니다.',
+      times: ['10:00', '17:00', '21:00'],
       days: [],
       notify: 'anomaly'
     }

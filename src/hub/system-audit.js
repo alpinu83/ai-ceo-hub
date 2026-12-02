@@ -750,3 +750,109 @@ export async function handleSystemImprovementDecision(apr, decision, ceoNote = '
   await flushCloudBackup(db);
   return { ok: true, db };
 }
+
+/**
+ * Aside 정기 시스템·업무 건강 점검 및 자동 조치:
+ * - 이상 신호가 0건이면(수동 실행 제외) 작업을 만들지 않아 사용량 0원.
+ * - 이상이 있을 때만 Aside(pinnedWorker: 'aside')에게 1건 배정해 라이브 DB·최신 코드·Actions를 직접 대조 후
+ *   상태 꼬임은 즉시 정리하고, 실제 코드 버그는 제안 카드 대신 바로 수정 PR로 올리게 함.
+ */
+export async function runAsideSystemCheck({ auditKey = '', manual = false, windowHours = 24, trigger = 'routine', db: injectedDb = null } = {}) {
+  const db = injectedDb || loadDb();
+  if (!Array.isArray(db.systemAudits)) db.systemAudits = [];
+  const kp = kstParts();
+  const key = String(auditKey || '').trim() || `aside_check:${trigger}:${kp.date}:${manual ? Date.now().toString(36) : kp.time.slice(0, 2)}`;
+  const telemetry = collectSystemAuditTelemetry(db, { windowHours });
+  const hasIssue = telemetry.anomalyScore > 0;
+
+  if (!hasIssue && !manual) {
+    appendLog(db, 'Aside 정기 점검', `이상 신호 0건 — 전사 업무·시스템 정상 가동 중 (${key}, 작업 미생성)`, 'info');
+    if (!injectedDb) saveDb(db);
+    return {
+      ok: true,
+      status: 'healthy',
+      skipped: true,
+      auditKey: key,
+      telemetry,
+      result: '이상 신호 0건 — 전사 업무·시스템이 정상 가동 중이어서 별도 점검 작업을 생성하지 않았습니다.'
+    };
+  }
+
+  // 이미 진행 중인 정기 시스템 점검 요청이 있으면 중복 생성 방지
+  const existing = (db.outsourcing || []).find(
+    (r) =>
+      r &&
+      ['open', 'claimed', 'needs_ceo'].includes(r.status) &&
+      (r.systemCheckKey === key || /^\[정기 시스템 점검\]/.test(String(r.title || '')))
+  );
+  if (existing) {
+    return {
+      ok: true,
+      status: 'pending',
+      deduplicated: true,
+      requestId: existing.id,
+      auditKey: key,
+      telemetry,
+      result: `이미 진행 중인 Aside 정기 시스템 점검 요청(${existing.id})이 있어 중복 생성을 건너뛰었습니다.`
+    };
+  }
+
+  const hubMission = findHubMission(db);
+  const title = `[정기 시스템 점검] 전사 업무·시스템 이상 ${telemetry.anomalyScore}건 실측 및 조치 (${kp.date} ${kp.time})`;
+  const goal = [
+    `정기 시스템·업무 건강 점검(${trigger})에서 이상 신호 ${telemetry.anomalyScore}건이 감지됐습니다.`,
+    'Aside가 실제 라이브 DB(/api/state)·최신 origin/main 코드·GitHub Actions 상태를 직접 대조해 확인·조치해 주세요.',
+    '',
+    '## 처리 원칙 (추측성 제안 카드 금지)',
+    '1. 먼저 아래 텔레메트리를 실제 라이브 DB·최신 코드와 대조해 오탐·이미 해결된 건은 걸러내세요.',
+    '2. 단순 상태 꼬임(오판 waiting 마일스톤, 무관 프로젝트 유령 작업, 멈춘 opsCycle, 정체된 배정)은 Aside가 직접 정리·재개하고 결과만 간결히 보고하세요.',
+    '3. 실제 코드 버그가 확인되면 별도 [시스템 개선 제안] 결재 카드를 올리지 말고, 바로 alpinu83/ai-ceo-hub 수정 PR을 열어 npm test 통과 후 대표님 결재함에 올리세요.',
+    '4. 대표님 권한·설정이 꼭 필요한 사안(예: GitHub 토큰 403, 계정 로그인)은 코드 수정 대신 request_ceo_action으로 대표님이 하실 1줄 조치만 안내하세요.',
+    '',
+    '## 자동 집계 텔레메트리',
+    telemetry.summaryMarkdown
+  ].join('\n');
+
+  const { request, created } = createOutsourcingRequest(db, {
+    kind: 'task',
+    worker: 'aside',
+    pinnedWorker: 'aside',
+    missionId: hubMission?.id || '',
+    repo: 'alpinu83/ai-ceo-hub',
+    branch: 'main',
+    siteUrl: 'https://ai-ceo-hub.onrender.com',
+    title: title.slice(0, 120),
+    goal,
+    reason: `정기 시스템·업무 점검(${trigger}) 이상 ${telemetry.anomalyScore}건 → Aside 직접 실측·조치`,
+    createdBy: 'system'
+  });
+  request.systemCheckKey = key;
+
+  const nowIso = new Date().toISOString();
+  db.systemAudits.unshift({
+    id: uid('aud'),
+    auditKey: key,
+    mode: 'aside_check',
+    manual: Boolean(manual),
+    // 'pending'이면 lead-desk-bridge가 팀장 회고 대기로 보고 resumeSystemAudit(AGY 회고)를 다시 돌리므로 별도 상태 사용
+    status: 'assigned',
+    outsourceId: request.id,
+    anomalyScore: telemetry.anomalyScore,
+    createdAt: nowIso,
+    updatedAt: nowIso
+  });
+  db.systemAudits = db.systemAudits.slice(0, 30);
+
+  if (created) notifyOutsourceCreated(db, request);
+  appendLog(db, 'Aside 정기 점검', `이상 신호 ${telemetry.anomalyScore}건 감지 → Aside 점검·조치 배정 (${request.id})`, 'info');
+  saveDb(db);
+  await flushCloudBackup(db);
+  return {
+    ok: true,
+    status: 'pending',
+    requestId: request.id,
+    auditKey: key,
+    telemetry,
+    result: `이상 신호 ${telemetry.anomalyScore}건이 감지되어 Aside 점검·조치 작업(${request.id})을 배정했습니다.`
+  };
+}

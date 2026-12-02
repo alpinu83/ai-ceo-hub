@@ -3178,6 +3178,37 @@ async function runTests() {
       assert.ok(tel.summaryMarkdown.includes('선제 감지') && tel.summaryMarkdown.includes('HTTP 403'), 'summaryMarkdown must highlight all proactive stall findings');
     }
 
+    // 41-aside. Aside 정기 시스템·업무 건강 점검 루틴(10:00/17:00/21:00 · 이상 시 Aside 직행 · 중복 방지 · 정상 시 0원 스킵)
+    {
+      const stBefore = await (await fetch(`${BASE}/api/state`)).json();
+      const sysRoutine = (stBefore.routines || []).find((r) => r.id === 'rtn_lead_system_audit');
+      assert.ok(sysRoutine, 'default rtn_lead_system_audit must exist');
+      assert.deepEqual(sysRoutine.times, ['10:00', '17:00', '21:00'], 'Aside system health check schedule should be 10:00/17:00/21:00');
+      assert.ok(sysRoutine.title.includes('Aside'), 'routine title should reflect Aside ownership');
+
+      const run1 = await (await fetch(`${BASE}/api/routines/rtn_lead_system_audit/run`, { method: 'POST' })).json();
+      assert.equal(run1.ok, true, 'manual Aside system check run must succeed');
+      const asideChecks1 = (run1.state?.outsourcing || []).filter((r) => /^\[정기 시스템 점검\]/.test(r.title || ''));
+      assert.equal(asideChecks1.length, 1, 'manual run must create exactly 1 Aside system check request');
+      assert.equal(asideChecks1[0].pinnedWorker, 'aside', 'system check request must be pinned to Aside');
+      assert.equal(asideChecks1[0].repo, 'alpinu83/ai-ceo-hub');
+      assert.ok((asideChecks1[0].goal || '').includes('추측성 제안 카드 금지'), 'goal must instruct Aside to fix/PR directly instead of guess proposals');
+
+      const run2 = await (await fetch(`${BASE}/api/routines/rtn_lead_system_audit/run`, { method: 'POST' })).json();
+      assert.equal(run2.ok, true);
+      const asideChecks2 = (run2.state?.outsourcing || []).filter((r) => /^\[정기 시스템 점검\]/.test(r.title || ''));
+      assert.equal(asideChecks2.length, 1, 'second run while active must deduplicate without creating duplicate requests');
+
+      // 깨끗한 상태(이상 0건)에서는 자동 실행 시 작업을 생성하지 않음(사용량 0원)
+      const { runAsideSystemCheck } = await import('../src/hub/system-audit.js');
+      const cleanDb = { agents: [], missions: [], tasks: [], approvals: [], leadJobs: [], outsourcing: [], logs: [], memory: { facts: [] }, settings: {} };
+      const healthyRes = await runAsideSystemCheck({ auditKey: 'aside_check:healthy_test', manual: false, windowHours: 24, db: cleanDb });
+      assert.equal(healthyRes.ok, true);
+      assert.equal(healthyRes.status, 'healthy');
+      assert.equal(healthyRes.skipped, true, 'scheduled Aside check must skip with 0 cost when anomalyScore is 0');
+      assert.equal(cleanDb.outsourcing.length, 0, 'no outsourcing request should be created when healthy');
+    }
+
     // Clean reset after tests
     await fetch(`${BASE}/api/reset`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: 'RESET-ALL-DATA' }) });
     console.log('✅ All AI CEO Hub E2E tests (REST + Continuous Project Loop + Team Lead Chat + Official MCP SDK + Async Pickle HTTPS Inbox + Heartbeat + Cascade Delete + Web Push + Telegram) passed!');
