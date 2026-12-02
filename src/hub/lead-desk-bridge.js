@@ -10,6 +10,7 @@ import { buildDispatchPrompt } from '../orchestrator.js';
 import { DEV_TEAM, dispatchDevTeamTask } from './dev-policy.js';
 import { leadSay } from './missions.js';
 import { resumeSystemAudit } from './system-audit.js';
+import { resumeProjectReport } from './project-report.js';
 
 const STALE_BRIDGE_MS = 45 * 60 * 1000; // 오프라인 봇이 45분 동안 가져가지 않으면 즉시 재배정
 const STUCK_BRIDGE_MS = 2 * 3600 * 1000; // 접속은 하는데 2시간째 처리 안 하면 즉시 재배정
@@ -99,6 +100,7 @@ export async function resumeReviewTask(taskId) {
 setLeadJobHandler(async ({ purpose, refs = {} }) => {
   if (purpose === 'review' && refs.taskId) return resumeReviewTask(refs.taskId);
   if (purpose === 'system_audit' && refs.auditKey) return resumeSystemAudit(refs.auditKey);
+  if (purpose === 'report' && refs.missionId && refs.reportSlot) return resumeProjectReport(refs.missionId, refs.reportSlot);
   if (refs.missionId) return opsCycle(refs.missionId, refs.fillIdle?.length ? { fillIdle: refs.fillIdle, fillSlot: refs.fillSlot } : {});
   return null;
 });

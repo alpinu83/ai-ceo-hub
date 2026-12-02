@@ -2690,6 +2690,70 @@ async function runTests() {
       assert.equal(typeof grounding.saysNothingToDo, 'function');
     }
 
+    // 35. v3 사실 시트·목표 자동 갱신·정기 보고 (1-D·1-E)
+    {
+      const facts = await import('../src/hub/facts.js');
+      const fm = { id: 'm_f1', siteUrl: 'https://korea-tax-cal.com', goal: { metric: '서치콘솔 28일 검색 클릭', target: 300, current: 1 } };
+      facts.upsertMissionMetrics(fm, [{ key: 'sc_clicks_28d', label: '검색 클릭(28일)', value: 4, unit: '회', asOf: '2026-11-29T15:00:00Z', source: 'Search Console' }]);
+      assert.equal(facts.applyGoalFromFacts(fm), true, 'goal current auto-updates from the linked metric');
+      assert.equal(fm.goal.metricKey, 'sc_clicks_28d', 'site click goal links to Search Console clicks by default');
+      assert.equal(fm.goal.current, 4);
+      facts.upsertMissionMetrics(fm, [{ key: 'sc_clicks_28d', value: 2, asOf: '2026-11-20T00:00:00Z' }]);
+      assert.equal(fm.facts.metrics.find((x) => x.key === 'sc_clicks_28d').value, 4, 'an older value does not overwrite a newer one');
+      const manual = { id: 'm_f2', siteUrl: 'https://a.example', goal: { metric: '클릭', metricKey: '' }, facts: { metrics: [{ key: 'sc_clicks_28d', value: 9, asOf: new Date().toISOString() }] } };
+      assert.equal(facts.applyGoalFromFacts(manual), false, 'explicitly unlinked goal stays manual');
+      const rss = '<rss><channel><item><title><![CDATA[글 A]]></title><link>https://blog.naver.com/x/1?fromRss=true</link><pubDate>Wed, 02 Dec 2026 09:29:24 +0900</pubDate></item><item><title>글 B</title><link>https://blog.naver.com/x/2</link><pubDate>Mon, 23 Nov 2026 10:00:00 +0900</pubDate></item></channel></rss>';
+      const parsed = facts.parseNaverRss(rss, new Date('2026-12-02T03:00:00Z'));
+      assert.equal(parsed.postsToday, 1, 'posts today (KST)');
+      assert.equal(parsed.posts7d, 1);
+      assert.equal(parsed.latest[0].url, 'https://blog.naver.com/x/1');
+      const sheetText = facts.factsSheetText(facts.buildProjectFacts({ tasks: [], memory: { facts: [] } }, fm));
+      assert.ok(/사실 시트/.test(sheetText) && /검색 클릭\(28일\): 4/.test(sheetText), 'facts sheet text shows the metric with its time');
+
+      const pr = await import('../src/hub/project-report.js');
+      assert.equal(pr.reportSlotKey(['08:30', '19:30'], new Date('2026-12-01T23:40:00Z')), '2026-12-02 08:30', '08:40 KST → 08:30 slot');
+      assert.equal(pr.reportSlotKey(['08:30', '19:30'], new Date('2026-12-02T03:00:00Z')), null, '12:00 KST → no report slot');
+      assert.equal(pr.reportSlotKey(['23:30'], new Date('2026-12-02T15:10:00Z')), '2026-12-02 23:30', 'slot across midnight');
+      assert.deepEqual(pr.normalizeReportTimes(['9:00', '25:00']), ['08:30', '19:30'], 'invalid times fall back to defaults');
+      assert.equal(pr.isReportDue(null, '2026-12-02 08:30'), true);
+      assert.equal(pr.isReportDue({ slot: '2026-12-02 08:30', status: 'sent' }, '2026-12-02 08:30'), false, 'one report per mission per slot');
+      assert.equal(pr.isReportDue({ slot: '2026-12-02 08:30', status: 'writing' }, '2026-12-02 08:30'), true, 'pending lead answer is retried');
+      assert.equal(pr.isReportDue({ slot: '2026-12-02 08:30', status: 'sent' }, '2026-12-02 19:30'), true);
+      assert.equal(pr.isReportDue(null, null), false);
+      assert.equal(pr.consultVerdict('판정: 이견 — 클릭 수가 1주 전 값'), 'disagree');
+      assert.equal(pr.consultVerdict('판정: 동의'), 'agree');
+      const txt = pr.formatProjectReport({ title: '테스트 프로젝트' }, { headline: '클릭 4회(11/29 기준)', numbers: [{ label: '클릭', value: '4', asOf: '11/29' }], done: ['제목 개선'], issues: [], next: ['설명 개선'], ceoDecisions: [] }, '2026-12-02 08:30');
+      assert.ok(txt.includes('12/2 08:30') && txt.includes('클릭: 4') && !txt.includes('대표님 결정 필요'), 'report formatting');
+
+      const le = await import('../src/lead-engine.js');
+      assert.equal(le.LEAD_ENGINE_DEFAULTS.templateCompletionReport, false, 'template completion report is off by default');
+      assert.equal(le.getLeadSettings({}).templateCompletionReport, false);
+      assert.equal(le.getMissionGoal({ goal: { metric: 'x', metricKey: 'app_dau' } }).metricKey, 'app_dau', 'goal keeps its metric key');
+
+      // 실측치 입력·조회 API
+      const fmRes = await (
+        await fetch(`${BASE}/api/missions`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: 'CI 사실 시트 검증', domain: 'business', costPolicy: 'balanced', directive: 'CI 사실 시트 검증용 앱 지표 측정 (자동 테스트)' }) })
+      ).json();
+      const fmid = fmRes.mission.id;
+      const bad = await fetch(`${BASE}/api/facts/${fmid}/metrics`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) });
+      assert.equal(bad.status, 400, 'metrics array is required');
+      const ing = await (
+        await fetch(`${BASE}/api/facts/${fmid}/metrics`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ source: '앱인토스 콘솔', goalMetricKey: 'app_dau', metrics: [{ key: 'app_dau', label: 'DAU', value: 12, unit: '명', asOf: '2026-12-02T01:00:00Z' }, { key: '', value: 1 }] })
+        })
+      ).json();
+      assert.equal(ing.accepted, 1, 'invalid metric rows are skipped');
+      assert.equal(ing.goalUpdated, true, 'goal linked by goalMetricKey is updated');
+      assert.equal(ing.goal.current, 12);
+      const got = await (await fetch(`${BASE}/api/facts/${fmid}`)).json();
+      assert.equal(got.sheet.metrics[0].key, 'app_dau');
+      assert.ok(/DAU: 12 명/.test(got.text), 'facts text via GET');
+      const nf = await fetch(`${BASE}/api/facts/nope/metrics`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ metrics: [{ key: 'a', value: 1 }] }) });
+      assert.equal(nf.status, 404);
+    }
+
     // Clean reset after tests
     await fetch(`${BASE}/api/reset`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: 'RESET-ALL-DATA' }) });
     console.log('✅ All AI CEO Hub E2E tests (REST + Continuous Project Loop + Team Lead Chat + Official MCP SDK + Async Pickle HTTPS Inbox + Heartbeat + Cascade Delete + Web Push + Telegram) passed!');

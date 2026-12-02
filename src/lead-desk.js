@@ -291,7 +291,8 @@ const PURPOSE_LABELS = {
   review: '결과물 검수',
   plan: '작전 계획 수립',
   milestone: '마일스톤 판정·작업 계획',
-  system_audit: '전사 시스템·운영 회고 및 개선 제안'
+  system_audit: '전사 시스템·운영 회고 및 개선 제안',
+  report: '프로젝트 정기 보고 작성'
 };
 
 export function summarizeLeadJob(j) {

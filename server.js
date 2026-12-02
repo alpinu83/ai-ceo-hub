@@ -29,6 +29,7 @@ import { registerSettingsRoutes } from './src/routes/settings.js';
 import { registerShortsRoutes } from './src/routes/shorts.js';
 import { registerLeadDeskRoutes } from './src/routes/lead-desk.js';
 import { registerUsageRoutes } from './src/routes/usage.js';
+import { registerFactsRoutes } from './src/routes/facts.js';
 
 // Every AI call (team work, team-lead chat, reports, planning) receives the CEO's global directives + company memory
 setCompanyContextProvider((missionId, opts) => buildCompanyContext(loadDb(), missionId, opts));
@@ -69,6 +70,7 @@ registerSettingsRoutes(app);
 registerShortsRoutes(app);
 registerLeadDeskRoutes(app);
 registerUsageRoutes(app);
+registerFactsRoutes(app);
 
 // Static Frontend Assets (ETag + 304 revalidation to avoid re-sending unchanged bundles)
 app.get('*', (c) => {

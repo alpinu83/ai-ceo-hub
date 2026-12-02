@@ -1,5 +1,6 @@
 // hub/routines.js: server.js에서 분리 (공유 로직)
 import { leadDeskTick } from './lead-desk-bridge.js';
+import { refreshProjectFacts, runProjectReports } from './project-report.js';
 import { maybeSendInboxDigest } from './ceo-inbox.js';
 import { appendLog, flushCloudBackup, getCloudPersistenceStatus, loadDb, saveDb, uid } from '../store.js';
 import { buildDailyBriefing, buildDefaultRoutines, dueSlotKeys, kstParts, normalizeDays, normalizeTimes, runOpsCheck } from '../operations.js';
@@ -448,6 +449,9 @@ export async function opsTick() {
     } catch (err) {
       console.warn('shorts lead tick failed:', err.message);
     }
+    // v3: 프로젝트 실측치 갱신(6시간마다) + 설정 시각 정기 보고
+    await refreshProjectFacts().catch((err) => console.warn('facts refresh failed:', err.message));
+    await runProjectReports().catch((err) => console.warn('project reports failed:', err.message));
     await flushTelegramQueue();
     await maybeSendInboxDigest().catch((err) => console.warn('inbox digest failed:', err.message));
     const leadCfg = getLeadSettings(loadDb().settings);
