@@ -14,12 +14,13 @@ import { autoStartLiveMissionTasks, isCeoStopNote, leadSay, updateMissionStatus 
 import { flushTelegramQueue, notifyTelegramAnomaly } from './notify.js';
 import { DEV_TEAM, dispatchDevTeamTask } from './dev-policy.js';
 import { getMissionRepoCfg, isCodeTask } from './code-pipeline.js';
-import { isOpsMission, opsCycle, requestOpsCycle, runLeadFollowUp, runPendingOpsCycles } from './lead-ops.js';
+import { currentMilestone, isOpsMission, opsCycle, requestOpsCycle, runLeadFollowUp, runPendingOpsCycles, unstickStaleWaitingMilestone } from './lead-ops.js';
 import { runOpinionPanels } from './opinion-panel.js';
 import { outsourceTask, supersedeAssignment } from './task-results.js';
 import { outsourcingWatch } from './outsourcing-bridge.js';
-import { runSystemAudit } from './system-audit.js';
+import { collectSystemAuditTelemetry, runSystemAudit } from './system-audit.js';
 import { shortsLeadTick } from './shorts-lead.js';
+import { kickShortsFactory } from './shorts.js';
 
 // ================================================================
 // 회사 운영 엔진: 루틴(정기) 업무 · 정기 점검 · 자동 복구(워치독) · 일일 마감 보고
@@ -334,9 +335,55 @@ export async function runWatchdog() {
     }
   }
 
-  // 작전 계획을 아직 못 세운(AI 한도 등) 프로젝트는 운영 사이클 재시도
-  const duePlan = db.missions.filter((m) => isOpsMission(m) && !m.plan?.milestones?.length && !db.tasks.some((t) => t.missionId === m.id && ['queued', 'running'].includes(t.status)));
-  for (const m of duePlan) actions.push(`작전 계획 재시도 "${m.title}"`);
+  // 작전 계획을 아직 못 세웠거나, 오판 waiting에 갇혔거나, 진행 작업·결재 없이 유휴 정지된 프로젝트는 자동 복구
+  const duePlan = [];
+  for (const m of db.missions) {
+    if (!isOpsMission(m) || m.status === 'completed') continue;
+    const unstuck = unstickStaleWaitingMilestone(db, m, now);
+    if (unstuck) {
+      duePlan.push({ m, reason: '오판 기한 대기 자동 해제' });
+      actions.push(`오판 기한 대기 자동 해제 "${m.title}" (${unstuck.title})`);
+      continue;
+    }
+    const hasOpenTask = db.tasks.some(
+      (t) =>
+        t.missionId === m.id &&
+        ['queued', 'running', 'awaiting_bridge', 'awaiting_approval', 'outsourced', 'review_pending'].includes(t.status)
+    );
+    const hasPendingApr = (db.approvals || []).some((a) => a.missionId === m.id && a.status === 'pending');
+    const hasOpenLeadJob = (db.leadJobs || []).some((j) => ['open', 'claimed'].includes(j.status) && j.missionId === m.id);
+    if (!m.plan?.milestones?.length && !hasOpenTask) {
+      duePlan.push({ m, reason: '계획 재시도' });
+      actions.push(`작전 계획 재시도 "${m.title}"`);
+      continue;
+    }
+    if (hasOpenTask || hasPendingApr || hasOpenLeadJob) continue;
+    const ms = currentMilestone(m.plan);
+    const lastPlanMin = ageMin(db.leadState?.missions?.[m.id]?.lastPlanAt || m.updatedAt || m.createdAt);
+    if (m.plan?.needsReplan && lastPlanMin >= 10) {
+      duePlan.push({ m, reason: '재계획 자동 재시도' });
+      actions.push(`재계획 자동 재시도 "${m.title}"`);
+    } else if (ms && ['todo', 'doing'].includes(ms.status) && lastPlanMin >= 15) {
+      duePlan.push({ m, reason: '유휴 프로젝트 자동 재개' });
+      actions.push(`유휴 프로젝트 자동 재개 "${m.title}"`);
+    }
+  }
+
+  // 쇼츠 자동 제작기 대기열이 15분 넘게 멈춰 있으면 즉시 workflow_dispatch 재시도 (GitHub 크론 지연 보완)
+  let shouldKickShorts = false;
+  if (db.shorts && Array.isArray(db.shorts.jobs)) {
+    const staleQueued = db.shorts.jobs.filter(
+      (j) =>
+        j?.status === 'queued' &&
+        (!j.retryAfter || Date.parse(j.retryAfter) <= now) &&
+        ageMin(j.updatedAt || j.createdAt) >= 15
+    );
+    if (staleQueued.length && now - Date.parse(db.shorts.lastKickAt || 0) >= 20 * 60 * 1000) {
+      db.shorts.lastKickAt = nowIso;
+      shouldKickShorts = true;
+      actions.push(`쇼츠 제작기 즉시 호출 재시도 (대기 ${staleQueued.length}건)`);
+    }
+  }
 
   const cooling = new Set(getAiProviderHealth().cooldowns.map((c) => c.provider));
   const allAiCooling = ['gemini', 'groq', 'openrouter'].every((p) => cooling.has(p));
@@ -408,12 +455,47 @@ export async function runWatchdog() {
   if (actions.length) flushCloudBackup(db).catch(() => {});
   for (const missionId of relaunch) autoStartLiveMissionTasks(missionId).catch(() => {});
   if (!allAiCooling) {
-  for (const m of duePlan) requestOpsCycle(m.id, '계획 재시도');
+    for (const item of duePlan) requestOpsCycle(item.m.id, item.reason);
+  }
+  if (shouldKickShorts && !process.env.CI) {
+    kickShortsFactory(db.settings)
+      .then((res) => {
+        const fresh = loadDb();
+        if (!fresh.shorts) return;
+        if (res.ok) {
+          delete fresh.shorts.lastKickError;
+          appendLog(fresh, '쇼츠 제작', '대기열 15분+ 감지로 make-shorts.yml 즉시 실행 호출 성공', 'info');
+        } else if (!res.skipped) {
+          fresh.shorts.lastKickError = `HTTP ${res.status || res.error || 'unknown'}`;
+          appendLog(fresh, '쇼츠 제작', `make-shorts.yml 즉시 호출 실패(${fresh.shorts.lastKickError}) — GitHub 토큰의 shorts-factory Actions(workflow) 권한 확인 필요`, 'warning');
+        }
+        saveDb(fresh);
+      })
+      .catch(() => {});
   }
   try {
     await outsourcingWatch();
   } catch (err) {
     console.warn('outsourcing watch failed:', err.message);
+  }
+  // 선제 팀장 시스템 감사: 구조적 정체(멈춘 프로젝트·2h+ 미착수 협업·쇼츠 제작 정체·무관 작업 혼입)가 감지되면 6시간 쿨다운으로 팀장이 먼저 진단·개선 제안
+  if (!process.env.CI) {
+    try {
+      const freshAuditDb = loadDb();
+      const tel = collectSystemAuditTelemetry(freshAuditDb, { windowHours: 24, now: Date.now() });
+      const structuralStalls =
+        tel.stalledProjects.length + tel.stalledOutsourcing.length + tel.shortsQueueStalls.length + tel.crossProjectTasks.length;
+      const recentAudit = (freshAuditDb.systemAudits || []).some((a) => Date.now() - Date.parse(a.createdAt || 0) < 6 * 3600 * 1000);
+      if (structuralStalls > 0 && !recentAudit) {
+        const kp = kstParts();
+        const slot = Math.floor(Number(kp.time.slice(0, 2)) / 6);
+        runSystemAudit({ auditKey: `system_audit:stall:${kp.date}:${slot}`, windowHours: 24 }).catch((err) =>
+          console.warn('proactive stall audit failed:', err.message)
+        );
+      }
+    } catch {
+      // non-fatal
+    }
   }
   if (exhausted.length) {
     notifyTelegramAnomaly(db.settings, '자동 재시도 한계 도달', `${exhausted.slice(0, 3).join(', ')} — AI 엔진 한도나 지시 내용을 확인해 주세요.`);
@@ -461,10 +543,10 @@ export async function opsTick() {
     if (leadCfg.enabled && Date.now() - lastLeadFollowUpAt > followEveryMs) {
       lastLeadFollowUpAt = Date.now();
       await runLeadFollowUp();
-    // v3 2단계: 모아 둔 팀장 판단 요청 실행 + 의견 패널 취합
+    }
+    // v3 2단계: 모아 둔 팀장 판단 요청 실행 + 의견 패널 취합 (매 1분 틱 실행)
     await runPendingOpsCycles().catch((err) => console.warn('ops cycles failed:', err.message));
     await runOpinionPanels().catch((err) => console.warn('opinion panels failed:', err.message));
-    }
   } catch (err) {
     console.warn('ops tick error:', err.message);
   } finally {

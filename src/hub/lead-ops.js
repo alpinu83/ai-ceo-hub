@@ -512,8 +512,11 @@ export function correctMilestone(db, missionId, milestoneId, { status, note = ''
     const due = waitUntil ? new Date(waitUntil) : milestoneDueAt(ms);
     if (!due || Number.isNaN(due.getTime())) return { error: '대기 상태에는 기한(waitUntil)이 필요합니다.' };
     ms.waitUntil = due.toISOString();
+    if (waitUntil) ms.manualWaitUntil = true;
+    else delete ms.manualWaitUntil;
   } else {
     delete ms.waitUntil;
+    delete ms.manualWaitUntil;
   }
   if (status === 'done' || status === 'cancelled') ms.doneAt = new Date().toISOString();
   else delete ms.doneAt;
@@ -523,6 +526,25 @@ export function correctMilestone(db, missionId, milestoneId, { status, note = ''
   appendLog(db, 'CEO', `[${m.title}] 마일스톤 정정: "${ms.title}" ${prev} → ${status}${note ? ` (${String(note).slice(0, 120)})` : ''}`, 'info');
   rememberFact(db, { kind: 'decision', missionId: m.id, pinned: true, text: `[마일스톤 정정] ${ms.title}: ${prev} → ${status}${note ? ` — ${String(note).slice(0, 200)}` : ''}`, source: 'milestone_correct' });
   return { ok: true, mission: m, milestone: ms };
+}
+
+/**
+ * 과거 기한 파서 오판(예: 괄호 속 제안 날짜)으로 waiting에 잘못 갇힌 마일스톤을 자동 해제합니다.
+ * 대표님이 직접 기한을 지정한 경우(manualWaitUntil)나 실제 유효 기한이 있는 마일스톤은 유지합니다.
+ */
+export function unstickStaleWaitingMilestone(db, mission, now = Date.now()) {
+  const ms = currentMilestone(mission?.plan);
+  if (!ms || ms.status !== 'waiting' || !ms.waitUntil) return null;
+  if (Date.parse(ms.waitUntil) <= now) return null;
+  if (ms.manualWaitUntil) return null;
+  // 아직 오지 않은 완료 기준 날짜가 있을 때만 대기 유지 (이미 지난 날짜(예: "2026-12-01 10:21 수집 뉴스")는 대기 근거가 아님)
+  if (milestoneNotDueYet(ms, new Date(now))) return null;
+  const oldWait = ms.waitUntil;
+  delete ms.waitUntil;
+  ms.status = 'todo';
+  ms.rounds = 0;
+  appendLog(db, '자동 복구', `[${mission.title}] 유효 기한 없는 대기 마일스톤 자동 해제: "${ms.title}" (기존 대기 ${oldWait.slice(0, 10)})`, 'info');
+  return ms;
 }
 
 /** 관문 결재 처리: 승인=마일스톤 통과 후 다음 진행 / 수정=메모 반영해 계획 수정 / 반려=마일스톤 보류 후 재계획 */
@@ -1017,6 +1039,7 @@ export async function opsCycle(missionId, { depth = 0, fillIdle = null, fillSlot
       return reached ? null : opsCycle(missionId, { depth: depth + 1 });
     }
     if (ms.status === 'gate' || ms.status === 'blocked') return null; // 대표님 결정 대기
+    unstickStaleWaitingMilestone(db, m);
     if (ms.status === 'waiting' && ms.waitUntil && Date.parse(ms.waitUntil) > Date.now()) return null; // 완료 기준 날짜 대기 (그 전에는 판정·관문 상신 안 함)
     // 핵심 마일스톤 작업만 진행 차단으로 카운트 (곁가지 idle_fill · 트윈 복제 작업이 전체 마일스톤을 붙잡지 못하게 차단)
     const openTasks = db.tasks.filter(

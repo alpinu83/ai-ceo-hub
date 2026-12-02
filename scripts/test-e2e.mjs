@@ -3010,6 +3010,174 @@ async function runTests() {
       assert.equal(st2.opsBandwidth, undefined, 'raw bandwidth data is not sent to the screen');
     }
 
+    // 40. 자가 복구·팀장 선제 감지(12/2): 오판 waiting 자동 해제 · 오프라인 고정 협업 자동 이관 · 정체 4종 선제 감사 텔레메트리
+    {
+      const now = Date.parse('2026-12-02T09:30:00Z');
+      const { unstickStaleWaitingMilestone } = await import('../src/hub/lead-ops.js');
+      const mockDb = { logs: [] };
+      const falseWaitMission = {
+        id: 'm_false_wait',
+        title: '유튜브 쇼츠',
+        mode: 'project',
+        status: 'in_progress',
+        plan: {
+          milestones: [
+            {
+              id: 'ms1',
+              title: '숫자 목표 확정 및 주제 선정',
+              doneWhen: '구독자 중간 목표 확정 (제안: 구독자 14명→12/15까지 40명)',
+              status: 'waiting',
+              waitUntil: '2026-12-16T01:00:00.000Z'
+            }
+          ]
+        }
+      };
+      const unstuck = unstickStaleWaitingMilestone(mockDb, falseWaitMission, now);
+      assert.ok(unstuck && falseWaitMission.plan.milestones[0].status === 'todo' && !falseWaitMission.plan.milestones[0].waitUntil, 'false parenthetical waiting milestone must auto-unstick to todo');
+
+      // 라이브 12/2 실제 문구: 괄호 밖에 이미 지난 날짜("2026-12-01 10:21 수집")가 있어도 미래 기한이 없으면 해제돼야 함
+      const liveFalseWait = {
+        id: 'm_live_false_wait',
+        title: '유튜브 쇼츠',
+        mode: 'project',
+        status: 'in_progress',
+        plan: {
+          milestones: [
+            {
+              id: 'ms_live',
+              title: '숫자 목표 확정 및 12/01 신규 쇼츠 주제 선정',
+              doneWhen: '구국열사(@구국열사) 숫자 목표(제안: 구독자 14명→12/15까지 40명) 확정 및 2026-12-01 10:21 수집 뉴스 후보 10건 중 기완료·중복 제외 신규 제작 주제 1~2건 대표님 선택 완료',
+              status: 'waiting',
+              waitUntil: '2026-12-16T01:00:00.000Z'
+            }
+          ]
+        }
+      };
+      assert.ok(unstickStaleWaitingMilestone(mockDb, liveFalseWait, now) && liveFalseWait.plan.milestones[0].status === 'todo', 'waiting with only past dates outside parentheses must auto-unstick');
+
+      const realWaitMission = {
+        id: 'm_real_wait',
+        title: '대표님 돈벌어다주기',
+        mode: 'project',
+        status: 'in_progress',
+        plan: {
+          milestones: [
+            {
+              id: 'ms_real',
+              title: '14일 수익 측정',
+              doneWhen: '12/14까지 14일 데이터 수집 완료',
+              status: 'waiting',
+              waitUntil: '2026-12-15T01:00:00.000Z'
+            }
+          ]
+        }
+      };
+      assert.equal(unstickStaleWaitingMilestone(mockDb, realWaitMission, now), null, 'real dated waiting milestone must remain waiting');
+
+      const manualWaitMission = {
+        id: 'm_manual_wait',
+        title: '수동 대기',
+        mode: 'project',
+        status: 'in_progress',
+        plan: {
+          milestones: [
+            {
+              id: 'ms_man',
+              title: '대표님 수동 대기',
+              doneWhen: '추후 확인',
+              status: 'waiting',
+              waitUntil: '2026-12-15T01:00:00.000Z',
+              manualWaitUntil: true
+            }
+          ]
+        }
+      };
+      assert.equal(unstickStaleWaitingMilestone(mockDb, manualWaitMission, now), null, 'CEO manualWaitUntil milestone must not be auto-cleared');
+
+      // 40b. 오프라인 pinnedWorker 2h+ 미착수 → 온라인 대체 개발자 자동 이관
+      const { autoFallbackStalledPinned } = await import('../src/hub/outsourcing-bridge.js');
+      const fbDb = {
+        logs: [],
+        agentConnections: {
+          'worker:antigravity': { lastSeenAt: new Date(now - 3 * 3600 * 1000).toISOString() },
+          'worker:aside': { lastSeenAt: new Date(now - 2 * 60 * 1000).toISOString() }
+        },
+        outsourcing: [
+          {
+            id: 'OUT-STALL-1',
+            kind: 'code',
+            status: 'open',
+            worker: 'antigravity',
+            pinnedWorker: 'antigravity',
+            codeWorkflow: 'agy_then_aside',
+            reviewStage: '',
+            title: 'kr-calc-hub 연말정산 반영',
+            createdAt: new Date(now - 4 * 3600 * 1000).toISOString(),
+            updatedAt: new Date(now - 4 * 3600 * 1000).toISOString(),
+            history: []
+          },
+          {
+            id: 'OUT-REWORK-1',
+            kind: 'code',
+            status: 'open',
+            worker: 'antigravity',
+            pinnedWorker: 'antigravity',
+            reviewStage: 'agy_rework',
+            title: 'PR 재작업은 브랜치 전담이라 유지',
+            createdAt: new Date(now - 4 * 3600 * 1000).toISOString(),
+            updatedAt: new Date(now - 4 * 3600 * 1000).toISOString(),
+            history: []
+          }
+        ]
+      };
+      const moved = autoFallbackStalledPinned(fbDb, now);
+      assert.equal(moved.length, 1, 'only non-reviewStage stalled pinned request should fallback');
+      assert.equal(moved[0].id, 'OUT-STALL-1');
+      assert.equal(moved[0].to, 'aside');
+      assert.equal(fbDb.outsourcing[0].pinnedWorker, 'aside');
+      assert.equal(fbDb.outsourcing[0].codeWorkflow, '', 'aside fallback clears agy_then_aside');
+      assert.equal(fbDb.outsourcing[1].pinnedWorker, 'antigravity', 'agy_rework must stay pinned');
+
+      // 40c. 팀장 선제 감지 텔레메트리: 멈춘 프로젝트·미착수 협업·쇼츠 제작 정체·무관 작업 혼입 4종 모두 포착
+      const { collectSystemAuditTelemetry } = await import('../src/hub/system-audit.js');
+      const tel = collectSystemAuditTelemetry(
+        {
+          agents: [],
+          missions: [
+            {
+              id: 'm_shorts',
+              title: '유튜브 쇼츠',
+              mode: 'project',
+              status: 'in_progress',
+              updatedAt: new Date(now - 5 * 3600 * 1000).toISOString(),
+              plan: { milestones: [{ id: 'ms1', title: '신규 제작', doneWhen: '업로드', status: 'todo' }] }
+            },
+            { id: 'm_re', title: '부동산 Search', mode: 'project', status: 'in_progress', directive: '대치동 매입 후보지' }
+          ],
+          tasks: [
+            { id: 't_ghost', missionId: 'm_re', title: '네이버 블로그 관리 및 발행 권한 확인', status: 'awaiting_bridge', assigneeId: 'agent_muse' }
+          ],
+          approvals: [],
+          leadJobs: [],
+          outsourcing: [
+            { id: 'OUT-9H', title: 'kr-calc-hub 배포', status: 'open', pinnedWorker: 'antigravity', updatedAt: new Date(now - 9 * 3600 * 1000).toISOString() }
+          ],
+          shorts: {
+            lastKickError: 'HTTP 403',
+            jobs: [{ id: 'sj_1', status: 'queued', script: { title: '속보 쇼츠' }, updatedAt: new Date(now - 3 * 3600 * 1000).toISOString() }]
+          },
+          leadState: { missions: { m_shorts: { lastPlanAt: new Date(now - 4 * 3600 * 1000).toISOString() } } },
+          memory: { facts: [] }
+        },
+        { windowHours: 24, now }
+      );
+      assert.equal(tel.stalledProjects.length, 1, 'stalled idle project must be detected');
+      assert.equal(tel.stalledOutsourcing.length, 1, '2h+ open outsourcing must be detected');
+      assert.equal(tel.shortsQueueStalls.length, 1, '1h+ queued shorts job must be detected');
+      assert.equal(tel.crossProjectTasks.length, 1, 'blog task inside real-estate project must be detected');
+      assert.ok(tel.summaryMarkdown.includes('선제 감지') && tel.summaryMarkdown.includes('HTTP 403'), 'summaryMarkdown must highlight all proactive stall findings');
+    }
+
     // Clean reset after tests
     await fetch(`${BASE}/api/reset`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: 'RESET-ALL-DATA' }) });
     console.log('✅ All AI CEO Hub E2E tests (REST + Continuous Project Loop + Team Lead Chat + Official MCP SDK + Async Pickle HTTPS Inbox + Heartbeat + Cascade Delete + Web Push + Telegram) passed!');
