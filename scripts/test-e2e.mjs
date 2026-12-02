@@ -2586,10 +2586,10 @@ async function runTests() {
       ).json();
       assert.equal(askRes.replies.length, 1, 'one lead placeholder reply');
       assert.equal(askRes.replies[0].statusText, 'AGY 팀장에게 전달', 'lead reply is handed to AGY instead of an API answer');
-      const chatJobs = await (await fetch(`${BASE}/api/lead-jobs`)).json();
+      const chatJobs = await (await fetch(`${BASE}/api/lead-jobs?token=${encodeURIComponent(mcpToken)}`)).json();
       const chatJob = (chatJobs.jobs || chatJobs || []).find?.((j) => j.purpose === 'chat');
       assert.ok(chatJob, 'a chat job is queued for AGY');
-      const subRes = await fetch(`${BASE}/api/lead-jobs/${chatJob.id}/submit`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ worker: 'agy_lead', result: { reply: '테스트 답변입니다.' } }) });
+      const subRes = await fetch(`${BASE}/api/lead-jobs/${chatJob.id}/submit?token=${encodeURIComponent(mcpToken)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ worker: 'agy_lead', result: { reply: '테스트 답변입니다.' } }) });
       assert.equal(subRes.status, 200, 'AGY can submit a chat answer');
       await new Promise((r) => setTimeout(r, 800));
       const afterChat = await (await fetch(`${BASE}/api/state`)).json();
