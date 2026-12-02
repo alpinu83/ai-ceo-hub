@@ -1960,8 +1960,12 @@ function renderMissionReportAndFlow(mission, lead, tasks) {
   const approvalTasks = tasks.filter((t) => t.requiresApproval || t.status === 'awaiting_approval');
   const pendingApprovalCount = approvalTasks.filter((t) => t.status === 'awaiting_approval').length;
 
-  const pillHtml = tasks
-    .map((t) => {
+  // 12/2 대표님: 지난 완료 작업이 수십 장 깔려 지금 일이 안 보임 → 진행 중·최근 이틀 작업만 펼치고, 나머지는 접어 둠
+  const OPEN_ST = ['queued', 'running', 'awaiting_bridge', 'review_pending', 'outsourced', 'awaiting_approval', 'blocked'];
+  const isRecentTask = (t) => Date.now() - Date.parse(t.updatedAt || t.createdAt || 0) < 2 * 24 * 3600000;
+  const nowTasks = tasks.filter((t) => OPEN_ST.includes(t.status) || isRecentTask(t)).sort((a, b) => Number(OPEN_ST.includes(b.status)) - Number(OPEN_ST.includes(a.status)));
+  const oldTasks = tasks.filter((t) => !nowTasks.includes(t));
+  const pillOf = (t) => {
       const ag = getAgent(t.assigneeId) || state.agents[0];
       const st = STATUS_META[t.status] || { label: t.status };
       return `<button type="button" class="flow-pill" data-open-drawer="${esc(t.id)}">
@@ -1975,8 +1979,11 @@ function renderMissionReportAndFlow(mission, lead, tasks) {
           <span class="flow-pill-task">${esc(t.title)}</span>
         </span>
       </button>`;
-    })
-    .join('');
+  };
+  const pillHtml = nowTasks.map(pillOf).join('') || '<div class="routine-sub">지금 진행 중이거나 최근 이틀 안에 움직인 작업이 없습니다.</div>';
+  const oldHtml = oldTasks.length
+    ? `<details style="margin-top:10px;"><summary style="cursor:pointer;font-size:13px;color:var(--ink-secondary);">지난 작업 ${oldTasks.length}건 펼치기 (이틀 넘게 지난 완료·반려 기록)</summary><div class="flow-pill-grid" style="margin-top:8px;">${oldTasks.map(pillOf).join('')}</div></details>`
+    : '';
 
   const flowHtml = `<div class="flow-pipeline">
     <div class="flow-step">
@@ -1984,17 +1991,18 @@ function renderMissionReportAndFlow(mission, lead, tasks) {
         <span class="flow-step-kicker">STEP 1 · 지시 &amp; 총괄</span>
         <span class="badge badge-green">팀장 전결 자동 추진</span>
       </div>
-      <div class="flow-step-title">${esc(state.settings.ceoName || '대표님')} (CEO) → ${esc(lead?.name || 'Gemini 4 Hydrogen')} (총괄 팀장)</div>
+      <div class="flow-step-title">${esc(state.settings.ceoName || '대표님')} (CEO) → ${esc(lead?.id ? displayAgentName(lead.id) : activeLeadDisplayName())}</div>
     </div>
 
     <div class="flow-arrow">↓</div>
 
     <div class="flow-step">
       <div class="flow-step-head">
-        <span class="flow-step-kicker">STEP 2 · 팀장 분배 &amp; 실무 (${tasks.length}건)</span>
+        <span class="flow-step-kicker">STEP 2 · 팀장 분배 &amp; 실무 (진행·최근 ${nowTasks.length}건 / 전체 ${tasks.length}건)</span>
         <span class="form-hint" style="margin:0;">항목 클릭 시 결과 확인</span>
       </div>
       <div class="flow-pill-grid">${pillHtml}</div>
+      ${oldHtml}
     </div>
 
     <div class="flow-arrow">↓</div>
