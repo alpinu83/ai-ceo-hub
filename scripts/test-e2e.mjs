@@ -3321,6 +3321,61 @@ async function runTests() {
       assert.ok(lateLast.text.startsWith('⚠️ Aside 검증 이견:'), 'late disagree must prepend warning line to lastReport.text');
     }
 
+    // 43. 푸시 배지 아이콘(C· 96x96 PNG · sw.js 캐시 버스터) & Aside 이견 회사 기억(교훈) 자동 저장·다음 보고 프롬프트 주입
+    {
+      const badgeBuf = Buffer.from(await (await fetch(`${BASE}/icons/badge-96.png`)).arrayBuffer());
+      assert.equal(badgeBuf.subarray(0, 8).toString('hex'), '89504e470d0a1a0a', 'badge-96.png must be a valid PNG');
+      assert.equal(badgeBuf.readUInt32BE(16), 96, 'badge-96.png width must be 96');
+      assert.equal(badgeBuf.readUInt32BE(20), 96, 'badge-96.png height must be 96');
+      const swSrc = await (await fetch(`${BASE}/sw.js`)).text();
+      assert.ok(swSrc.includes('./icons/badge-96.png?v='), 'sw.js must cache-bust badge-96.png so Android refreshes the status bar icon');
+
+      const { deliverProjectReport, directivesText } = await import('../src/hub/project-report.js');
+      const lessonDb = {
+        agents: [],
+        missions: [{ id: 'm_lsn', title: '교훈 검증 프로젝트', mode: 'project' }],
+        messages: [],
+        logs: [],
+        settings: {},
+        memory: { facts: [] },
+        leadState: {
+          missions: {
+            m_lsn: {
+              projectReport: { slot: '2026-12-02 19:30', text: '**교훈 프로젝트**\n본문', status: 'pending' }
+            }
+          }
+        }
+      };
+      // 정상 이견 → 회사 기억 교훈 자동 저장 + 다음 보고 지침 텍스트 주입
+      deliverProjectReport(lessonDb, lessonDb.missions[0], {
+        consult: { summary: '판정: 이견 — 자연 유입은 1건이 아니라 0건입니다.' }
+      });
+      const savedLessons = (lessonDb.memory.facts || []).filter((f) => f.kind === 'lesson' && f.source === 'project_report_verify');
+      assert.equal(savedLessons.length, 1, 'disagree report must record 1 lesson fact in company memory');
+      assert.ok(savedLessons[0].text.includes('자연 유입은 1건이 아니라 0건'), 'lesson text must capture Aside disagree note');
+      const nextDir = directivesText(lessonDb, lessonDb.missions[0]);
+      assert.ok(nextDir.includes('직전 보고 검증 교훈') && nextDir.includes('자연 유입은 1건이 아니라 0건'), 'directivesText must inject saved verify lesson into next report prompt');
+
+      // 동의 판정에서는 교훈을 추가하지 않음
+      lessonDb.leadState.missions.m_lsn.projectReport = { slot: '2026-12-03 08:30', text: '**교훈 프로젝트**\n다음 본문', status: 'pending' };
+      deliverProjectReport(lessonDb, lessonDb.missions[0], { consult: { summary: '판정: 동의 — 모든 수치 일치' } });
+      assert.equal(
+        (lessonDb.memory.facts || []).filter((f) => f.kind === 'lesson' && f.source === 'project_report_verify').length,
+        1,
+        'agree verdict must NOT add a lesson fact'
+      );
+
+      // 30분 선발송 후 지연 이견에서도 교훈 자동 저장
+      lessonDb.leadState.missions.m_lsn.projectReport = { slot: '2026-12-03 19:30', text: '**교훈 프로젝트**\n지연 본문', status: 'pending' };
+      deliverProjectReport(lessonDb, lessonDb.missions[0], { timedOut: true });
+      deliverProjectReport(lessonDb, lessonDb.missions[0], {
+        consult: { summary: '판정: 이견 — 수동 색인 2차는 아직 미실행 상태입니다.' }
+      });
+      const afterLate = (lessonDb.memory.facts || []).filter((f) => f.kind === 'lesson' && f.source === 'project_report_verify');
+      assert.equal(afterLate.length, 2, 'late disagree must also record a lesson fact');
+      assert.ok(directivesText(lessonDb, lessonDb.missions[0]).includes('수동 색인 2차는 아직 미실행'), 'late lesson must appear in next directivesText');
+    }
+
     // Clean reset after tests
     await fetch(`${BASE}/api/reset`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: 'RESET-ALL-DATA' }) });
     console.log('✅ All AI CEO Hub E2E tests (REST + Continuous Project Loop + Team Lead Chat + Official MCP SDK + Async Pickle HTTPS Inbox + Heartbeat + Cascade Delete + Web Push + Telegram) passed!');

@@ -160,7 +160,7 @@ export async function handleOutsourceSubmitted(id) {
   const nowIso = new Date().toISOString();
   try {
     if (req.kind === 'consult' && req.projectReportSlot) {
-      // v3 정기 보고 검증: 검증 결과를 보고 맨 위에 붙여 발송 (별도 '검토 의견 도착' 메시지·기억 기록 없음)
+      // v3 정기 보고 검증: 검증 결과를 보고 맨 위에 붙여 발송 (이견 시 deliverProjectReport에서 회사 기억 교훈 자동 기록)
       onReportConsultSubmitted(db, req);
       req.status = 'accepted';
     } else if (req.kind === 'consult') {
