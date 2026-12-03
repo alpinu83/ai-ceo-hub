@@ -1533,6 +1533,21 @@ function agoText(iso) {
   return `${Math.floor(h / 24)}일`;
 }
 const WORK_STALE_H = { running: 2, queued: 3, review_pending: 3, awaiting_bridge: 6, outsourced: 12, awaiting_approval: 24 };
+/** 업무 기한(ms): dueAt, 없으면 제목의 "18시 전"·"18:00까지"를 만든 날(한국 시간) 기준으로 */
+function taskDeadlineMs(t) {
+  const due = Date.parse(t?.dueAt || '');
+  if (due) return due;
+  const m = /(\d{1,2})\s*시\s*(?:전|까지)|(\d{1,2}):(\d{2})\s*(?:전|까지)/.exec(String(t?.title || ''));
+  if (!m) return NaN;
+  const hh = Number(m[1] ?? m[2]);
+  const mm = Number(m[3] || 0);
+  if (hh > 24 || mm > 59) return NaN;
+  const KST = 9 * 3600000;
+  const base = Date.parse(t.createdAt || '') || Date.now();
+  let d = Math.floor((base + KST) / 86400000) * 86400000 - KST + hh * 3600000 + mm * 60000;
+  if (d < base) d += 86400000;
+  return d;
+}
 function missionWorkLine(m) {
   const hoursSince = (iso) => (Date.parse(iso || '') ? (Date.now() - Date.parse(iso)) / 3600000 : 0);
   const short = (s, n = 34) => {
@@ -1557,7 +1572,11 @@ function missionWorkLine(m) {
   // 3) 진행 중인 작업 (오래 소식 없으면 멈춤 의심)
   const working = open.filter((t) => t.status !== 'blocked').sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
   if (working.length) {
-    const stale = working.filter((t) => hoursSince(t.updatedAt || t.createdAt) >= (WORK_STALE_H[t.status] || 6));
+    // 12/3: 기한(제목의 "18시 전"·dueAt)이 남았거나, 봇에게 전달된 일인데 그 봇이 최근 1시간 안에 업무함을 확인했으면 멈춤으로 보지 않음
+    //       (Muse가 14시 일정으로 작업 중인데 6시간 지났다고 '멈춤 의심'으로 뜨던 문제)
+    const nowMs = Date.now();
+    const botSeenRecently = (t) => t.status === 'awaiting_bridge' && nowMs - (Date.parse(state.agentConnections?.[t.assigneeId]?.lastSeenAt || '') || 0) < 3600000;
+    const stale = working.filter((t) => hoursSince(t.updatedAt || t.createdAt) >= (WORK_STALE_H[t.status] || 6) && !(taskDeadlineMs(t) > nowMs) && !botSeenRecently(t));
     if (stale.length === working.length) {
       const t = stale[stale.length - 1];
       return { cls: 'badge-red', label: '멈춤 의심', text: `${who(t)}: ${short(t.title)} · ${agoText(t.updatedAt || t.createdAt)}째 소식 없음${more(working.length)}` };
@@ -1565,7 +1584,10 @@ function missionWorkLine(m) {
     const t = working.find((x) => !stale.includes(x));
     const verb = { running: '작업 중', queued: '시작 대기', awaiting_bridge: '전달됨', review_pending: '팀장 검수 중', outsourced: '개발팀 진행 중', awaiting_approval: '결재 대기' }[t.status] || '진행 중';
     const label = ['queued'].includes(t.status) ? '대기' : '진행 중';
-    return { cls: label === '대기' ? 'badge-neutral' : 'badge-blue', label, text: `${who(t)}: ${short(t.title)} (${verb} · ${agoText(t.updatedAt || t.createdAt)} 전)${more(working.length)}${stale.length ? ` · 멈춤 의심 ${stale.length}건` : ''}` };
+    const dl = taskDeadlineMs(t);
+    const seenAt = t.status === 'awaiting_bridge' ? state.agentConnections?.[t.assigneeId]?.lastSeenAt : '';
+    const extra = dl > nowMs ? ` · 기한 ${new Date(dl).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Seoul' })}` : seenAt && nowMs - Date.parse(seenAt) < 3600000 ? ` · 업무함 확인 ${agoText(seenAt)} 전` : '';
+    return { cls: label === '대기' ? 'badge-neutral' : 'badge-blue', label, text: `${who(t)}: ${short(t.title)} (${verb} · ${agoText(t.updatedAt || t.createdAt)} 전${extra})${more(working.length)}${stale.length ? ` · 멈춤 의심 ${stale.length}건` : ''}` };
   }
   // 쇼츠 자동 제작기 (대본 승인 후 영상 제작·비공개 업로드)
   const job = (state.shorts?.jobs || []).find((j) => j.missionId === m.id && ['queued', 'rendering'].includes(j.status));
