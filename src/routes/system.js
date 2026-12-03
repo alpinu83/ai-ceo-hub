@@ -30,6 +30,10 @@ export const EXPORT_FILES = {
   render: { file: 'render.yaml', mime: 'text/yaml; charset=utf-8' }
 };
 
+// 12/2판 화면(?have=) 변경분 응답 간격 (브라우저별)
+const LEGACY_DELTA_MS = 10 * 60 * 1000;
+const legacyDeltaAt = new Map();
+
 export function registerSystemRoutes(app) {
   // Health Check (for Railway, Render, Docker)
   // 12/3: 배포는 매일 자정 한 번 + 설정의 "지금 배포"(대표님 수동). 백업은 하루 1회(배포 종료 직전 또는 자정)
@@ -167,6 +171,17 @@ export function registerSystemRoutes(app) {
       const changed = Object.keys(sectionHashes).filter((k) => have[k] !== sectionHashes[k]);
       const removed = Object.keys(have).filter((k) => !(k in sectionHashes));
       if (!changed.length && !removed.length) return c.body(null, 304, { ETag: etag, 'Cache-Control': 'no-cache' });
+      // 12/3: 새로고침 안 한 12/2판 화면(휴대폰 등)이 1분마다 바뀐 구역 전체(회당 최대 1MB 이상)를 받던 문제 →
+      //       같은 브라우저에는 10분에 한 번만 변경분을 주고 그 사이는 304 (화면은 최대 10분 늦게 갱신, 새로고침하면 새 방식으로 전환)
+      const ua = c.req.header('user-agent') || '';
+      if (!c.req.header('x-client') && /Mozilla/i.test(ua)) {
+        const ip = String(c.req.header('x-forwarded-for') || '').split(',')[0].trim();
+        const key = `${ip}|${ua.slice(0, 120)}`;
+        const last = legacyDeltaAt.get(key) || 0;
+        if (Date.now() - last < LEGACY_DELTA_MS) return c.body(null, 304, { 'Cache-Control': 'no-cache' });
+        legacyDeltaAt.set(key, Date.now());
+        if (legacyDeltaAt.size > 200) legacyDeltaAt.delete(legacyDeltaAt.keys().next().value);
+      }
       const sections = {};
       for (const k of changed) sections[k] = sectionValues[k];
       c.header('ETag', etag);
