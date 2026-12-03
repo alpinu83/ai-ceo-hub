@@ -14,7 +14,7 @@ import { autoStartLiveMissionTasks, hasOpenMilestones, isCeoStopNote, leadSay, u
 import { flushTelegramQueue, notifyTelegramAnomaly } from './notify.js';
 import { DEV_TEAM, dispatchDevTeamTask } from './dev-policy.js';
 import { getMissionRepoCfg, isCodeTask } from './code-pipeline.js';
-import { currentMilestone, isOpsMission, opsCycle, requestOpsCycle, runLeadFollowUp, runPendingOpsCycles, unstickStaleWaitingMilestone } from './lead-ops.js';
+import { currentMilestone, isOpsMission, isWaitingMilestoneExpired, opsCycle, requestOpsCycle, runLeadFollowUp, runPendingOpsCycles, unstickStaleWaitingMilestone } from './lead-ops.js';
 import { runOpinionPanels } from './opinion-panel.js';
 import { outsourceTask, supersedeAssignment } from './task-results.js';
 import { outsourcingWatch } from './outsourcing-bridge.js';
@@ -375,6 +375,10 @@ export async function runWatchdog() {
     } else if (ms && ['todo', 'doing'].includes(ms.status) && lastPlanMin >= 15) {
       duePlan.push({ m, reason: '유휴 프로젝트 자동 재개' });
       actions.push(`유휴 프로젝트 자동 재개 "${m.title}"`);
+    } else if (isWaitingMilestoneExpired(m, now) && lastPlanMin >= 15) {
+      // 대기 기한이 지난 waiting 마일스톤: 다시 판정하지 않으면 프로젝트가 계속 멈춰 있음 (12/3 쇼츠 13:00 대기 후 4시간+ 정지)
+      duePlan.push({ m, reason: '대기 기한 경과 자동 재개' });
+      actions.push(`대기 기한 경과 자동 재개 "${m.title}" (${ms.title})`);
     }
   }
 

@@ -597,6 +597,17 @@ export function unstickStaleWaitingMilestone(db, mission, now = Date.now()) {
   return ms;
 }
 
+/**
+ * 대기 기한(waitUntil)이 이미 지난 waiting 마일스톤인지 판단합니다.
+ * 팀장·대표님이 정한 대기 시각이 지나면 감시기가 운영 사이클을 다시 돌려 판정해야 합니다(그대로 두면 프로젝트가 멈춤).
+ */
+export function isWaitingMilestoneExpired(mission, now = Date.now()) {
+  const ms = currentMilestone(mission?.plan);
+  if (!ms || ms.status !== 'waiting' || !ms.waitUntil) return false;
+  const due = Date.parse(ms.waitUntil);
+  return Number.isFinite(due) && due <= now;
+}
+
 /** 관문 결재 처리: 승인=마일스톤 통과 후 다음 진행 / 수정=메모 반영해 계획 수정 / 반려=마일스톤 보류 후 재계획 */
 export async function handleStageGateDecision(apr, decision, note = '') {
   if (!apr || apr.kind !== 'stage_gate') return null;
