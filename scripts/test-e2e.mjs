@@ -2586,6 +2586,10 @@ async function runTests() {
       assert.deepEqual(detectQuickOrderIntent('네이버 블로그 글 오류 수정해줘'), { mode: 'project_task', devAction: '' });
       // 대표님 실제 원문("확인" 뒤에 '해' 없음)도 개발팀 점검으로
       assert.deepEqual(detectQuickOrderIntent('Agy hydrogen 팀장이 아직도 일하는건지 확인 (Agy neon)으로 다 바뀌어야 함'), { mode: 'system_dev', devAction: 'inspect' });
+      // 12/3: 새 프로젝트 생성 지시는 본문에 '절대·금지'가 있어도 고정 지침이 아니라 프로젝트 생성으로
+      assert.deepEqual(detectQuickOrderIntent('Trip.com 어필리에이트 프로젝트 생성\n[신규 프로젝트 생성 지시: 트립닷컴 어필리에이트]\n- 허위·과장 문구 사용 절대 금지'), { mode: 'new_project', devAction: '' });
+      assert.notEqual(detectQuickOrderIntent('프로젝트 생성은 보류해').mode, 'new_project');
+      assert.notEqual(detectQuickOrderIntent('앞으로 앱인토스 업무는 별도 프로젝트로 분리하고 여기서는 다루지 말 것').mode, 'new_project');
 
       // 37b. PC 감시기 폴링 시 ?model=gemini-4-neon 실시간 기록 및 상태 노출
       const pollRes = await (await fetch(`${BASE}/api/lead-jobs?worker=agy_lead&model=gemini-4-neon&${tokQ}`)).json();
