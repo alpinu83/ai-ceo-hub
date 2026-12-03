@@ -321,9 +321,14 @@ const SYSTEM_INSPECT_RE = /(확인해|확인\s*(?:좀|부탁|바람|요망|필�
 const SYSTEM_CODE_FIX_RE = /(고쳐|수정해|바꿔|개선해|추가해|제거해|없애|해결해|안\s*보이|잘려|넘쳐|버그|오류|이상하게)/i;
 const QUICK_PURE_QUESTION_RE = /(진행\s*상황|현황|몇\s*개|몇\s*건|어때|어떻게\s*됐|뭐야|무슨\s*모델|알려\s*줘|[?？]\s*$)/;
 const QUICK_ACTION_VERB_RE = /(해줘|해주세요|해라|하자|해봐|진행|수정|고쳐|바꿔|확인해|점검해|추가|삭제|취소|중단|올려|발행|게시|넘겨)/;
+// 12/3: "Trip.com 어필리에이트 프로젝트 생성 … 허위 문구 절대 금지 …"처럼 새 프로젝트를 만들라는 지시가
+// 본문의 '절대·금지' 때문에 영구 고정 지침(회사 기억)으로만 저장되고 프로젝트는 생기지 않던 문제 → 지침보다 먼저 가려냄
+const NEW_PROJECT_RE = /(?:신규|새)\s*프로젝트\s*(?:를\s*)?(?:생성|개설|만들|시작)|프로젝트\s*(?:를\s*)?(?:생성|개설)/;
+const NEW_PROJECT_NEG_RE = /(?:생성|개설|만들|시작)(?:은|는)?\s*(?:하지\s*마|하지\s*말|지\s*마|지\s*말|보류|취소|금지)/;
 
 /**
- * 바로 지시 의도 4종 분류:
+ * 바로 지시 의도 5종 분류:
+ * - new_project: 새 프로젝트 생성 지시 ("○○ 프로젝트 생성", "신규 프로젝트 생성 지시") → 프로젝트 바로 생성 (본문에 '절대·금지'가 있어도 지침으로 빼지 않음)
  * - policy: 영구·반복 지침 ("앞으로 ~", "절대 ~ 금지", "기억해 ~") → 고정 지침 저장
  * - system_dev: CEO Office 시스템·감시기·UI·팀장 모델 점검/수정 → 개발팀(Aside/AGY) 직행 (고정 지침 미저장)
  * - question: 단순 질문·현황 확인 → 사실 답변만 (고정 지침·작업 미생성)
@@ -332,6 +337,7 @@ const QUICK_ACTION_VERB_RE = /(해줘|해주세요|해라|하자|해봐|진행|�
 export function detectQuickOrderIntent(text = '', { hasExplicitMission = false } = {}) {
   const t = String(text || '').trim();
   if (!t) return { mode: 'question', devAction: '' };
+  if (!hasExplicitMission && NEW_PROJECT_RE.test(t) && !NEW_PROJECT_NEG_RE.test(t)) return { mode: 'new_project', devAction: '' };
   const isSystemDev =
     !hasExplicitMission &&
     SYSTEM_DEV_TOPIC_RE.test(t) &&
@@ -384,6 +390,28 @@ function resolveQuickOrderMission(db, text) {
   return null;
 }
 
+/** 바로 지시로 새 프로젝트(또는 단발 업무)를 만들고 팀장 작전 계획을 시작 */
+async function createQuickOrderProject(text) {
+  // 12/2: "프로젝트명 [부동산 Search] ..."처럼 새 일을 지시했는데 "프로젝트를 골라 다시 지시"로 돌려보내던 문제 → 새 업무로 등록
+  const named = text.match(/프로젝트\s*(?:명|이름)?\s*[:：]?\s*\[([^\]\n]{2,40})\]/) || text.match(/^\s*\[([^\]\n]{2,40})\]/);
+  // 12/3: 첫 줄이 "Trip.com 어필리에이트 프로젝트 생성"이면 "Trip.com 어필리에이트"를 프로젝트 이름으로
+  const firstLine = String(text.split('\n')[0] || '').replace(/\s*(?:신규|새)?\s*프로젝트\s*(?:를\s*)?(?:생성|개설)?\s*(?:지시|해줘|하자|요청)?\s*$/, '').trim();
+  const lineTitle = !named && /프로젝트/.test(String(text.split('\n')[0] || '')) && firstLine.length >= 2 && firstLine.length <= 40 ? firstLine : '';
+  const asProject = /프로젝트/.test(text);
+  const lifeTopic = /(부동산|이사|아파트|전세|매매|대출|육아|여행|건강|병원|가족)/.test(text);
+  const created = await createMissionInDb({ title: named ? named[1].trim() : lineTitle, directive: text, domain: lifeTopic ? 'life' : 'business', mode: asProject ? 'project' : 'one_off' });
+  const logDb = loadDb();
+  appendLog(logDb, '바로 지시', `새 ${asProject ? '프로젝트' : '업무'} 등록: ${created.mission.title}`, 'info');
+  saveDb(logDb);
+  return {
+    mode: 'project_task',
+    note: `새 ${asProject ? '프로젝트' : '업무'} "${created.mission.title}"로 등록했습니다${created.tasks.length ? ` (작업 ${created.tasks.length}개 배정)` : ' (팀장이 작전 계획을 세웁니다)'}.`,
+    missionId: created.mission.id,
+    taskIds: created.tasks.map((t) => t.id),
+    startMissionId: created.mission.id
+  };
+}
+
 export async function intakeChatDirective(text, missionId, { quickOrder = false } = {}) {
   const db = loadDb();
   const hasExplicitMission = Boolean(missionId && db.missions.some((m) => m.id === missionId));
@@ -401,6 +429,7 @@ export async function intakeChatDirective(text, missionId, { quickOrder = false 
         note: '영구 고정 지침(회사 기억)에 반영했습니다. 앞으로 모든 프로젝트·팀장 판단에 적용됩니다.'
       };
     }
+    if (intent.mode === 'new_project' && !hasExplicitMission) return createQuickOrderProject(text);
     if (intent.mode === 'question' && !hasExplicitMission) {
       return {
         mode: 'question',
@@ -511,21 +540,7 @@ export async function intakeChatDirective(text, missionId, { quickOrder = false 
         note: '전체 시스템 고정 지침(회사 기억)에 반영했습니다 (별도 업무 미생성).'
       };
     }
-    // 12/2: "프로젝트명 [부동산 Search] ..."처럼 새 일을 지시했는데 "프로젝트를 골라 다시 지시"로 돌려보내던 문제 → 새 업무로 등록
-    const named = text.match(/프로젝트\s*(?:명|이름)?\s*[:：]?\s*\[([^\]\n]{2,40})\]/) || text.match(/^\s*\[([^\]\n]{2,40})\]/);
-    const asProject = /프로젝트/.test(text);
-    const lifeTopic = /(부동산|이사|아파트|전세|매매|대출|육아|여행|건강|병원|가족)/.test(text);
-    const created = await createMissionInDb({ title: named ? named[1].trim() : '', directive: text, domain: lifeTopic ? 'life' : 'business', mode: asProject ? 'project' : 'one_off' });
-    const logDb = loadDb();
-    appendLog(logDb, '바로 지시', `새 ${asProject ? '프로젝트' : '업무'} 등록: ${created.mission.title}`, 'info');
-    saveDb(logDb);
-    return {
-      mode: 'project_task',
-      note: `새 ${asProject ? '프로젝트' : '업무'} "${created.mission.title}"로 등록했습니다${created.tasks.length ? ` (작업 ${created.tasks.length}개 배정)` : ' (팀장이 작전 계획을 세웁니다)'}.`,
-      missionId: created.mission.id,
-      taskIds: created.tasks.map((t) => t.id),
-      startMissionId: created.mission.id
-    };
+    return createQuickOrderProject(text);
   }
 
   // No project selected (일반 회의실/텔레그램 전체 채널): new work item, decomposed and auto-run
