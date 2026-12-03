@@ -222,6 +222,16 @@ export function mcpSubmissionBlock(task, submitter) {
   return `이 업무(${task.id})는 ${submitter}에게 배정된 업무가 아닙니다.`;
 }
 
+/**
+ * MCP 접속 기록: 에이전트 ID가 있으면 그 이름으로, 없으면 'mcp:anonymous'에 따로 남김.
+ * 'mcp:anonymous'는 봇 접속(배정·연결 판단)에 쓰지 않고, 이름 없이 들어온 조회가 있었는지 확인하는 용도.
+ */
+export function recordMcpHeartbeat(db, agentId, action) {
+  const id = String(agentId || '').trim();
+  if (id) recordAgentHeartbeat(db, id, action);
+  else recordAgentHeartbeat(db, 'mcp:anonymous', `${action} (agent_id 없음)`);
+}
+
 export function setTaskResultHandler(fn) {
   taskResultHandler = typeof fn === 'function' ? fn : null;
 }
@@ -234,11 +244,15 @@ export function createCeoMcpServer() {
 
   server.tool(
     'get_company_brief',
-    '현재 CEO Office의 활성 미션, 조직도 및 대기 중인 결재 수를 조회합니다.',
-    {},
-    async () => {
+    '현재 CEO Office의 활성 미션, 조직도 및 대기 중인 결재 수를 조회합니다. 봇 팀원은 agent_id(예: agent_muse)를 넣어야 접속 기록이 본인 이름으로 남습니다.',
+    {
+      agent_id: z.string().optional().describe('조회하는 에이전트 ID (예: agent_muse). 넣지 않으면 이름 없는 MCP 접속으로만 기록')
+    },
+    async ({ agent_id = '' } = {}) => {
       const db = loadDb();
-      recordAgentHeartbeat(db, 'agent_muse', 'MCP brief');
+      // 12/3: 예전에는 누가 호출하든 Meta Muse 접속으로 기록해, 다른 MCP 호출이 Muse 접속처럼 보이고
+      // Muse 본인의 업무 조회 여부를 판단할 수 없었음 → 호출자 ID가 있을 때만 그 이름으로 기록
+      recordMcpHeartbeat(db, agent_id, 'MCP brief');
       saveDb(db);
       const { shortsContextForTasks } = await loadShortsHelpers();
       const openTasks = db.tasks.filter((t) => t.status !== 'completed' && t.status !== 'rejected');
@@ -278,15 +292,15 @@ export function createCeoMcpServer() {
     'list_my_tasks',
     '특정 AI 에이전트에게 배정된 업무 목록과 지시서를 조회합니다.',
     {
-      agent_id: z.string().optional().describe('에이전트 ID (예: agent_muse, agent_cue, agent_claude)'),
+      agent_id: z.string().optional().describe('에이전트 ID (예: agent_muse, agent_cue, agent_claude). 꼭 넣으세요: 없으면 모든 팀원의 업무가 섞여 오고 접속 기록도 본인 이름으로 남지 않습니다'),
       include_completed: z.boolean().optional().describe('완료된 업무 포함 여부')
     },
     async ({ agent_id, include_completed = false }) => {
       const db = loadDb();
-      if (agent_id) {
-        recordAgentHeartbeat(db, agent_id, 'MCP tasks');
-        saveDb(db);
-      }
+      // agent_id 없는 조회는 봇 접속(배정 판단용)으로 치지 않고 'mcp:anonymous'에 따로 남김
+      // → "봇이 대기열을 안 봤다"와 "봇이 agent_id 없이 봤다"를 구분할 수 있게 (12/3 Muse 판단 오류 재발 방지)
+      recordMcpHeartbeat(db, agent_id, 'MCP tasks');
+      saveDb(db);
       const tasks = db.tasks.filter((t) => {
         if (agent_id && t.assigneeId !== agent_id) return false;
         if (!include_completed && t.status === 'completed') return false;
