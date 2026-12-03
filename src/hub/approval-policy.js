@@ -26,7 +26,7 @@ export function isPublishTask(task = {}) {
   if (hasCategory(task) || task?.publish === false) return false;
   if (isNaverBlogPublishTask(task)) return true;
   const title = String(task?.title || '');
-  if (/(검수|검증|분석|측정|원고\s*(작성|초안)|기획|조사|보고서|팀장\s*취합)/.test(title)) return false;
+  if (/(검수|검증|분석|측정|점검|오류|대기열|버그|원인|원고\s*(작성|초안)|기획|조사|보고서|팀장\s*취합)/.test(title)) return false;
   return PUBLISH_RE.test(title);
 }
 
