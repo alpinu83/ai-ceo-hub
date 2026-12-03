@@ -3,7 +3,8 @@ services:
     name: ai-ceo-hub
     runtime: docker
     plan: free
-    autoDeploy: true
+    # 12/3: 머지마다 배포하지 않음. 매일 자정(한국 시간) 서버가 Deploy Hook으로 배포 + 설정의 "지금 배포" (src/hub/deploy-schedule.js)
+    autoDeploy: false
     healthCheckPath: /api/health
     envVars:
       - key: PORT
@@ -27,4 +28,7 @@ services:
       - key: GIST_BACKUP_ID
         sync: false
       - key: CEO_ADMIN_KEY
+        sync: false
+      # 12/3: 자정 정기 배포·설정의 "지금 배포"가 쓰는 Render Deploy Hook (비밀값, 대시보드에서만 입력)
+      - key: RENDER_DEPLOY_HOOK_URL
         sync: false

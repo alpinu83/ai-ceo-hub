@@ -33,6 +33,7 @@ import { registerFactsRoutes } from './src/routes/facts.js';
 import { bandwidthMeter, bandwidthReport, installOutboundMeter, meterNodeResponse, startBandwidthPersistence } from './src/hub/bandwidth.js';
 import { postStatePolicy } from './src/hub/state-sections.js';
 import { pruneStaleHeavyFields } from './src/store.js';
+import { startDeployScheduler } from './src/hub/deploy-schedule.js';
 
 // 대역폭 계측: 서버가 밖으로 보내는 요청(백업·API)도 셈 (12/2)
 installOutboundMeter();
@@ -205,6 +206,8 @@ initCloudPersistence()
       };
       setTimeout(pruneTick, 120000).unref?.();
       setInterval(pruneTick, 6 * 3600 * 1000).unref?.();
+      // 12/3: 배포는 매일 자정(한국 시간) 한 번, 배포할 게 없으면 하루 1회 백업 (hub/deploy-schedule.js)
+      startDeployScheduler();
       const db = loadDb();
       importQuotaState(db.aiQuota); // 하루 한도 소진 기록 복원 (자정까지 해당 팀원 제외)
       ensureVapidKeys(db);
