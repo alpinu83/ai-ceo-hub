@@ -1,4 +1,4 @@
-// v2026-12-02 badge-c-logo
+// v2026-12-03 sync-message
 // Network-First PWA Service Worker + Native Web Push Notification Handler for CEO Office
 
 self.addEventListener('install', (event) => {
@@ -71,7 +71,8 @@ self.addEventListener('notificationclick', (event) => {
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientsList) => {
       for (const client of clientsList) {
         if (client.url.startsWith(baseUrl) && 'focus' in client) {
-          client.navigate(targetUrl).catch(() => {});
+          // 12/3 대역폭: 열린 창을 새로고침하지 않고(전체 상태를 다시 받지 않음) 화면 전환만 요청 → 앱이 바뀐 것만 동기화
+          client.postMessage({ type: 'ceo-open', url: targetUrl, view: event.notification.data?.view || '' });
           return client.focus();
         }
       }

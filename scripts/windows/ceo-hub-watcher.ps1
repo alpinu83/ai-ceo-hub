@@ -1,6 +1,7 @@
 <#
   CEO Hub -> Aside watcher
   - Checks the CEO Office outsourcing queue every minute (plain HTTP, no AI cost).
+  - Bandwidth (Render 5GB/month): gzip replies + ETag/If-None-Match (unchanged queue = empty 304 reply, last reply reused).
   - When a request assigned to Aside is open, starts an Aside CLI task right away.
   - The Aside task follows the existing routine instructions (pdhjTu9y7wp80X31):
     claim -> work -> submit, or need-ceo when the CEO's hand is required.
@@ -99,8 +100,41 @@ function Find-SessionIdInOutput([string]$path) {
   return ''
 }
 
+# Last reply of the queue check (ETag + parsed JSON): an unchanged queue comes back as an empty 304 and this copy is reused
+$script:QueueEtag = ''
+$script:QueueData = $null
+
 function Get-OpenRequests([string]$key) {
-  $r = Invoke-RestMethod -Uri "$Hub/api/outsourcing?worker=$Worker" -Headers @{ 'x-ceo-key' = $key } -TimeoutSec 120
+  # HttpWebRequest instead of Invoke-RestMethod: gzip + ETag, and explicit UTF-8 decoding (PS 5.1)
+  $req = [System.Net.HttpWebRequest]::Create("$Hub/api/outsourcing?worker=$Worker")
+  $req.Method = 'GET'
+  $req.Timeout = 120000
+  $req.ReadWriteTimeout = 120000
+  $req.Accept = 'application/json'
+  $req.UserAgent = 'ceo-hub-watcher-aside'
+  $req.AutomaticDecompression = [System.Net.DecompressionMethods]::GZip -bor [System.Net.DecompressionMethods]::Deflate
+  $req.Headers.Add('x-ceo-key', $key)
+  if ($script:QueueEtag -and ($null -ne $script:QueueData)) { $req.Headers.Add('If-None-Match', $script:QueueEtag) }
+  $r = $null
+  try {
+    $res = $req.GetResponse()
+    try {
+      $rd = New-Object System.IO.StreamReader($res.GetResponseStream(), [System.Text.Encoding]::UTF8)
+      try { $r = $rd.ReadToEnd() | ConvertFrom-Json } finally { $rd.Dispose() }
+      $script:QueueEtag = [string]$res.Headers['ETag']
+      $script:QueueData = $r
+    } finally { $res.Close() }
+  } catch [System.Net.WebException] {
+    $wr = $_.Exception.Response
+    if ($wr -and ([int]$wr.StatusCode -eq 304) -and ($null -ne $script:QueueData)) {
+      # .NET Framework raises 304 Not Modified as a WebException: nothing changed since the last check
+      try { $wr.Close() } catch { }
+      $r = $script:QueueData
+    } else {
+      # rethrow the WebException itself so -Install can still read .Response.StatusCode (401/403 = wrong key)
+      throw $_.Exception
+    }
+  }
   @($r.requests | Where-Object { $_.status -eq 'open' })
 }
 

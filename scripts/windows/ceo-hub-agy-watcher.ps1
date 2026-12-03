@@ -3,6 +3,7 @@
   CEO Hub <-> Local Antigravity (agy) Real-Time Watcher
   - Parity with Aside's ceo-hub-watcher.ps1 (no CEO Hub server changes / no SSE)
   - Polls GET /api/outsourcing?worker=antigravity every 60s (pure HTTP, 0 AI cost)
+  - Bandwidth (Render 5GB/month): gzip responses + ETag/If-None-Match (unchanged list = empty 304 reply, last list reused)
   - Decrypts MCP token via Windows DPAPI (CurrentUser scope only)
   - Invokes Antigravity CLI (%LOCALAPPDATA%\agy\bin\agy.exe) in headless auto mode
   - Supports optional per-kind/effort model overrides in config.json with safe fallback
@@ -184,6 +185,8 @@ function Send-AgyUsageSnapshot([hashtable]$Body) {
   $req.Method = 'POST'
   $req.Timeout = 10000
   $req.ReadWriteTimeout = 10000
+  $req.AutomaticDecompression = [System.Net.DecompressionMethods]::GZip -bor [System.Net.DecompressionMethods]::Deflate
+  $req.UserAgent = 'ceo-hub-agy-watcher'
   $req.Accept = 'application/json'
   $req.ContentType = 'application/json; charset=utf-8'
   $req.Headers.Add('Authorization', "Bearer $($script:UsageToken)")
@@ -283,6 +286,8 @@ function Send-WatcherStatus([bool]$Ok, [string]$Action, [string]$ErrorText, [str
     $req.Method = 'POST'
     $req.Timeout = 10000
     $req.ReadWriteTimeout = 10000
+    $req.AutomaticDecompression = [System.Net.DecompressionMethods]::GZip -bor [System.Net.DecompressionMethods]::Deflate
+    $req.UserAgent = 'ceo-hub-agy-watcher'
     $req.Accept = 'application/json'
     $req.ContentType = 'application/json; charset=utf-8'
     $req.Headers.Add('Authorization', "Bearer $($script:UsageToken)")
@@ -310,6 +315,8 @@ function Prefetch-Packets([string]$WorkDir, [string[]]$Ids, [hashtable]$Headers)
       $req.Method = 'GET'
       $req.Timeout = 15000
       $req.ReadWriteTimeout = 15000
+      $req.AutomaticDecompression = [System.Net.DecompressionMethods]::GZip -bor [System.Net.DecompressionMethods]::Deflate
+      $req.UserAgent = 'ceo-hub-agy-watcher'
       foreach ($k in $Headers.Keys) {
         if ($k -eq 'Accept') { $req.Accept = 'text/plain, text/markdown, application/json' }
         else { $req.Headers.Add($k, $Headers[$k]) }
@@ -340,7 +347,7 @@ function Invoke-AgyRun([string]$AgyExe, [string]$WorkDir, [object[]]$Requests, [
   $idList = $ids -join ', '
   $modelSlug = Select-ModelForRequests -Cfg $Cfg -Requests $Requests
   $packetPaths = @(Prefetch-Packets -WorkDir $WorkDir -Ids $ids -Headers $Headers)
-  $packetHint = if ($packetPaths.Count -gt 0) { " Local packet file(s) prefetched via HTTP at: $($packetPaths -join '; '). Read the local packet file(s) first; use ceo-office MCP (or the HTTPS API fallback in the packet if MCP is unavailable) to claim and submit." } else { '' }
+  $packetHint = if ($packetPaths.Count -gt 0) { " Local packet file(s) prefetched via HTTP at: $($packetPaths -join '; '). Read the local packet file(s) first; use ceo-office MCP (or the HTTPS API fallback in the packet if MCP is unavailable) to claim and submit. The packet is already on disk, so claim with brief=true and the server will not send it again (HTTPS claim JSON body: worker antigravity and brief true; MCP claim_outsourcing_request: add brief true only if that tool lists a brief argument)." } else { '' }
 
   # Pure ASCII prompt avoids Windows PowerShell 5.1 UTF-8-without-BOM encoding issues;
   # agy.exe reads the Korean ceo-outsourcing SKILL.md and repo AGENTS.md directly in UTF-8.
@@ -416,21 +423,43 @@ function Invoke-AgyRun([string]$AgyExe, [string]$WorkDir, [object[]]$Requests, [
   }
 }
 
+# ETag cache per URL (poll + post-run check share one URL): an unchanged reply is an empty 304 and the last parsed copy is reused
+$script:EtagCache = @{}
+
 function Invoke-Utf8JsonGet([string]$Uri, [hashtable]$Headers) {
   $req = [System.Net.HttpWebRequest]::Create($Uri)
   $req.Method = 'GET'
   $req.Timeout = 15000
   $req.ReadWriteTimeout = 15000
+  # Sends Accept-Encoding: gzip, deflate and decompresses transparently (CEO Hub gzips JSON)
+  $req.AutomaticDecompression = [System.Net.DecompressionMethods]::GZip -bor [System.Net.DecompressionMethods]::Deflate
+  $req.UserAgent = 'ceo-hub-agy-watcher'
   foreach ($k in $Headers.Keys) {
     if ($k -eq 'Accept') { $req.Accept = $Headers[$k] }
     else { $req.Headers.Add($k, $Headers[$k]) }
   }
-  $res = $req.GetResponse()
+  $cached = $script:EtagCache[$Uri]
+  if ($cached -and $cached.ETag) { $req.Headers.Add('If-None-Match', [string]$cached.ETag) }
   try {
+    $res = $req.GetResponse()
+  } catch [System.Net.WebException] {
+    # .NET Framework (PS 5.1) raises 304 Not Modified as a WebException: nothing changed, reuse the last reply for this URL
+    $wr = $_.Exception.Response
+    if ($wr -and ([int]$wr.StatusCode -eq 304) -and $cached) {
+      try { $wr.Close() } catch { }
+      return $cached.Data
+    }
+    throw
+  }
+  try {
+    if (([int]$res.StatusCode -eq 304) -and $cached) { return $cached.Data }
+    $etag = [string]$res.Headers['ETag']
     $reader = New-Object System.IO.StreamReader($res.GetResponseStream(), [System.Text.Encoding]::UTF8)
     try {
       $raw = $reader.ReadToEnd()
-      return ($raw | ConvertFrom-Json)
+      $data = ($raw | ConvertFrom-Json)
+      if ($etag) { $script:EtagCache[$Uri] = @{ ETag = $etag; Data = $data } } else { $script:EtagCache.Remove($Uri) }
+      return $data
     } finally {
       $reader.Dispose()
     }

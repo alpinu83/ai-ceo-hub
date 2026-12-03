@@ -8,6 +8,47 @@ import { ROOT_DIR } from '../hub/env.js';
 import { getMissionRepoCfg, isCodeTask } from '../hub/code-pipeline.js';
 import { isCeoRequest, outsourceAuthOk, requestConsultForApproval, updateOutsourceRouting } from '../hub/outsourcing-bridge.js';
 import { notifyOutsourceCreated, outsourceTask } from '../hub/task-results.js';
+import crypto from 'node:crypto';
+
+// ---- 대역폭(12/3): PC 감시기 폴링 공용 도우미 (routes/lead-desk.js도 사용) ----
+// 감시기는 1분마다 목록을 묻는데 대부분 바뀐 게 없음 → ETag/304로 본문 없이 답하고,
+// 근무 시각(lastSeenAt)만 바뀐 폴링은 디스크 저장을 5분에 한 번으로 몰아서 함.
+// loadDb()는 메모리 캐시를 그대로 돌려주므로 근무 판정(3분 기준)·화면은 매 폴링 최신 시각을 봄.
+const HEARTBEAT_SAVE_MS = 5 * 60 * 1000;
+const heartbeatSavedAt = new Map();
+
+/** 접속 기록에서 시각(lastSeenAt)을 뺀 나머지 (이게 바뀌면 바로 저장) */
+export function heartbeatSignature(conn) {
+  const { lastSeenAt, ...rest } = conn && typeof conn === 'object' ? conn : {};
+  return JSON.stringify(rest);
+}
+
+/** 폴링 뒤 저장: 시각 말고 바뀐 게 있거나(changed) 마지막 저장이 5분 넘었을 때만 saveDb */
+export function saveAfterPoll(db, key, { changed = false } = {}) {
+  const now = Date.now();
+  if (!changed && now - (heartbeatSavedAt.get(key) || 0) < HEARTBEAT_SAVE_MS) return false;
+  saveDb(db);
+  heartbeatSavedAt.set(key, now);
+  return true;
+}
+
+/** 조건부 GET: stable(폴링마다 바뀌는 시각을 뺀 값)으로 ETag를 만들고, If-None-Match가 같으면 304(본문 없음) */
+export function jsonWithEtag(c, body, stable = body) {
+  const etag = `W/"${crypto.createHash('sha256').update(JSON.stringify(stable)).digest('hex').slice(0, 16)}"`;
+  const inm = c.req.header('if-none-match') || '';
+  const norm = (s) => String(s || '').trim().replace(/^W\//i, '');
+  if (inm && inm.split(',').some((p) => p.trim() === '*' || norm(p) === norm(etag))) {
+    return c.body(null, 304, { ETag: etag, 'Cache-Control': 'no-cache' });
+  }
+  c.header('ETag', etag);
+  c.header('Cache-Control', 'no-cache');
+  return c.json(body);
+}
+
+/** claim 응답에서 요청서(packet) 전문 생략: ?brief=1 또는 본문 {"brief":true} (요청서를 이미 받은 작업자용) */
+export function wantsBrief(c, body = {}) {
+  return /^(1|true|yes)$/i.test(String(c.req.query('brief') ?? body?.brief ?? ''));
+}
 
 
 export function registerOutsourcingRoutes(app) {
@@ -20,13 +61,17 @@ export function registerOutsourcingRoutes(app) {
     const effort = String(c.req.query('effort') || '');
     const list = listRequests(db, { status, worker, effort });
     // 작업자 감시기가 자기 몫을 조회하면 근무 신호로 기록 (기존 오류 상태는 보존하고 성공 실행/claim 시에만 해제)
+    // 메모리에는 매번 기록하고, 디스크 저장은 시각 말고 바뀐 게 있을 때나 5분에 한 번만 (saveAfterPoll)
     if (['aside', 'antigravity', 'gemini'].includes(worker)) {
       if (!db.agentConnections || typeof db.agentConnections !== 'object') db.agentConnections = {};
-      const prev = db.agentConnections[`worker:${worker}`] || {};
-      db.agentConnections[`worker:${worker}`] = { ...prev, lastSeenAt: new Date().toISOString(), lastAction: 'poll' };
-      saveDb(db);
+      const key = `worker:${worker}`;
+      const prev = db.agentConnections[key] || {};
+      const next = { ...prev, lastSeenAt: new Date().toISOString(), lastAction: 'poll' };
+      db.agentConnections[key] = next;
+      saveAfterPoll(db, key, { changed: heartbeatSignature(prev) !== heartbeatSignature(next) });
     }
-    return c.json({
+    // 응답 본문에는 폴링마다 바뀌는 시각이 없음 → 본문 전체로 ETag (담당 넘김 시각이 지나 target이 바뀌면 새 ETag)
+    return jsonWithEtag(c, {
       count: list.length,
       routing: describeRouting(db.settings),
       requests: list.map((r) => ({ ...summarizeRequest(r), target: resolveTarget(db.settings, r) })),
@@ -274,6 +319,8 @@ export function registerOutsourcingRoutes(app) {
         freshDb.agentConnections[`worker:${worker}`] = { ...prev, lastSeenAt: new Date().toISOString(), lastAction: 'claim', lastError: '', lastErrorAt: '', lastErrorAction: '' };
         saveDb(freshDb);
       }
+      // 요청서를 이미 받아 둔 작업자(감시기 선다운로드·요청서 안의 HTTPS 안내)는 brief로 전문 재전송 생략
+      if (wantsBrief(c, body)) return c.json({ ok: true, request: summarizeRequest(req), brief: true });
       return c.json({ ok: true, request: summarizeRequest(req), packet: buildPacket(freshDb, req) });
     } catch (err) {
       return c.json({ ok: false, error: err.message }, 409);

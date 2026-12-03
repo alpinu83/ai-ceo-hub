@@ -128,6 +128,9 @@ function Send-UsageSnapshot([hashtable]$Auth, [string]$BaseUrl, [hashtable]$Body
   $req.Method = 'POST'
   $req.Timeout = 20000
   $req.ReadWriteTimeout = 20000
+  # gzip/deflate: the hub reply is compressed on the wire (Render bandwidth); .NET decompresses transparently
+  $req.AutomaticDecompression = [System.Net.DecompressionMethods]::GZip -bor [System.Net.DecompressionMethods]::Deflate
+  $req.UserAgent = 'ceo-hub-usage-reporter'
   $req.Accept = 'application/json'
   $req.ContentType = 'application/json; charset=utf-8'
   $req.Headers.Add($Auth.Header, $Auth.Value)

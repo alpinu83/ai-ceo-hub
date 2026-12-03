@@ -1,4 +1,9 @@
-import { standaloneApi } from './standalone-runtime.js';
+// 12/3 대역폭: 단독(오프라인) 모드에서만 쓰는 파일이라 필요할 때만 불러옴 (서버 연결 시 매번 받지 않음)
+let standaloneApiImpl = null;
+async function standaloneApi(url, options) {
+  if (!standaloneApiImpl) standaloneApiImpl = (await import('./standalone-runtime.js')).standaloneApi;
+  return standaloneApiImpl(url, options);
+}
 
 const PRESETS = {
   business: {
@@ -526,6 +531,187 @@ function mergeStateDelta(base, delta) {
   return next;
 }
 
+// ---- 12/3 대역폭: 항목 단위 동기화(POST /api/state/sync) + 기기 캐시(IndexedDB) ----
+// 화면이 가진 {구역: 해시}·{컬렉션: {id: 해시}}를 보내면(요청 본문은 과금 안 됨) 서버는 바뀐 항목만 돌려줌.
+// 목록 항목은 긴 본문이 300자 미리보기(_slim)라, 서랍·결재 상세·결과 보기를 열 때 /api/items로 전문을 받음.
+const SYNC_CACHE_KEY = 'sync-cache';
+const SYNC_CACHE_VERSION = 'v1-20261203';
+let syncMeta = { sections: {}, items: {}, orders: {} };
+let syncInFlight = null;
+let syncUnsupported = false;
+let lastSyncAt = 0;
+const LIGHT_SECTIONS = new Set(['subscriptionUsage', 'agentConnections', 'leadDesk', 'aiHealth', 'cloudBackup']);
+
+function idbOpen() {
+  return new Promise((resolve, reject) => {
+    if (!('indexedDB' in window)) return reject(new Error('no indexedDB'));
+    const req = indexedDB.open('ceo-office', 1);
+    req.onupgradeneeded = () => req.result.createObjectStore('kv');
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+async function idbGet(key) {
+  try {
+    const db = await idbOpen();
+    return await new Promise((resolve) => {
+      const rq = db.transaction('kv', 'readonly').objectStore('kv').get(key);
+      rq.onsuccess = () => resolve(rq.result || null);
+      rq.onerror = () => resolve(null);
+    });
+  } catch {
+    return null;
+  }
+}
+async function idbSet(key, value) {
+  try {
+    const db = await idbOpen();
+    await new Promise((resolve) => {
+      const tx = db.transaction('kv', 'readwrite');
+      tx.objectStore('kv').put(value, key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch {
+    // 캐시 저장 실패는 무시 (다음 열 때 전체를 한 번 받을 뿐)
+  }
+}
+let syncCacheTimer = null;
+function scheduleSaveSyncCache() {
+  if (runtimeMode !== 'server' || !state) return;
+  clearTimeout(syncCacheTimer);
+  syncCacheTimer = setTimeout(() => {
+    idbSet(SYNC_CACHE_KEY, { v: SYNC_CACHE_VERSION, base: apiBase || location.origin, savedAt: Date.now(), state, meta: syncMeta });
+  }, 3000);
+}
+
+/** 서버 변경분을 현재 상태에 합침 (새 객체 반환) */
+function applySyncResponse(base, res) {
+  const next = { ...(base || {}) };
+  for (const [k, v] of Object.entries(res.sections || {})) next[k] = v;
+  for (const k of res.removedSections || []) {
+    delete next[k];
+    delete syncMeta.sections[k];
+  }
+  Object.assign(syncMeta.sections, res.sectionHashes || {});
+  for (const [col, entry] of Object.entries(res.items || {})) {
+    const hashes = syncMeta.items[col] || (syncMeta.items[col] = {});
+    const cur = Array.isArray(next[col]) ? next[col] : [];
+    const map = new Map(cur.filter((x) => x && x.id !== undefined && x.id !== null).map((x) => [String(x.id), x]));
+    for (const it of entry.upsert || []) {
+      const { _h, ...item } = it;
+      const id = String(item.id);
+      map.set(id, item);
+      hashes[id] = _h;
+      fullItemCache.delete(`${col}:${id}`);
+    }
+    for (const rid of entry.remove || []) {
+      const id = String(rid);
+      map.delete(id);
+      delete hashes[id];
+      fullItemCache.delete(`${col}:${id}`);
+    }
+    if (Array.isArray(entry.order)) {
+      next[col] = entry.order.map((id) => map.get(String(id))).filter(Boolean);
+      syncMeta.orders[col] = entry.oh;
+    } else {
+      next[col] = cur.map((x) => (x && x.id !== undefined && x.id !== null ? map.get(String(x.id)) : x)).filter(Boolean);
+    }
+  }
+  return next;
+}
+
+/** 바뀐 것만 받아 화면 상태를 최신으로. render=false면 상태만 갱신 (호출한 쪽이 그림) */
+async function syncNow({ render = true, force = false } = {}) {
+  if (runtimeMode !== 'server' || syncUnsupported) {
+    const full = await api('/api/state');
+    if (full) state = full;
+    return state;
+  }
+  if (syncInFlight) {
+    if (!force) return syncInFlight;
+    // 저장·결재 직후: 진행 중인 조회가 그 변경 전 상태일 수 있어 끝난 뒤 한 번 더 받음
+    await syncInFlight.catch(() => {});
+    if (syncInFlight) await syncInFlight.catch(() => {});
+  }
+  syncInFlight = (async () => {
+    try {
+      const res = await api('/api/state/sync', { method: 'POST', body: JSON.stringify({ v: 1, sections: syncMeta.sections, items: syncMeta.items, orders: syncMeta.orders }), _sync: true });
+      lastSyncAt = Date.now();
+      if (!res || !res.sync || !res.changed) return state;
+      const prev = state;
+      state = applySyncResponse(state, res);
+      scheduleSaveSyncCache();
+      if (render && prev) afterSyncRender(prev, res);
+      return state;
+    } catch (err) {
+      if (/\(404\)|지원하지 않는|Not Found/i.test(String(err?.message || ''))) {
+        syncUnsupported = true;
+        const full = await api('/api/state');
+        if (full) state = full;
+        return state;
+      }
+      throw err;
+    } finally {
+      syncInFlight = null;
+    }
+  })();
+  return syncInFlight;
+}
+
+function afterSyncRender(prev, res) {
+  const heavy = Object.keys(res.items || {}).length > 0 || Object.keys(res.sections || {}).some((k) => !LIGHT_SECTIONS.has(k)) || (res.removedSections || []).length > 0;
+  if (heavy) {
+    renderAll();
+    const prevLen = (prev?.messages || []).length;
+    const msgs = state?.messages || [];
+    if (msgs.length > prevLen && prevLen > 0) {
+      const latest = msgs[msgs.length - 1];
+      if (latest?.senderName) toast(`${latest.senderName} 님의 새 보고가 도착했습니다.`);
+    }
+  } else {
+    renderUsageWidget();
+  }
+}
+
+// 조회 주기: 사용 중 2분, 5분간 입력 없으면 10분, 30분이면 멈춤(클릭·키·포커스 시 바로 재개).
+// Aside 브라우저 탭은 뒤에 있어도 document.hidden=false라 숨김 감지만으로는 멈추지 않음 (12/3 확인)
+const SYNC_ACTIVE_MS = 2 * 60 * 1000;
+const SYNC_IDLE_MS = 10 * 60 * 1000;
+const IDLE_AFTER_MS = 5 * 60 * 1000;
+const STOP_AFTER_MS = 30 * 60 * 1000;
+let lastUserActivityAt = Date.now();
+let syncTimer = null;
+function scheduleSync(delayMs) {
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(pollSync, Math.max(0, delayMs));
+}
+async function pollSync() {
+  syncTimer = null;
+  if (runtimeMode !== 'server') return;
+  const idle = Date.now() - lastUserActivityAt;
+  if (idle > STOP_AFTER_MS || document.hidden) return; // 멈춤: 다음 입력·포커스 때 재개
+  const activeTag = document.activeElement?.tagName;
+  if (isPlayingLiveSession || isVoiceListening() || activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') {
+    scheduleSync(30000);
+    return;
+  }
+  try {
+    await syncNow();
+  } catch {
+    // 일시적인 네트워크 오류는 무시
+  }
+  scheduleSync(Date.now() - lastUserActivityAt > IDLE_AFTER_MS ? SYNC_IDLE_MS : SYNC_ACTIVE_MS);
+}
+function markUserActivity() {
+  const now = Date.now();
+  const wasStopped = !syncTimer || now - lastUserActivityAt > STOP_AFTER_MS;
+  lastUserActivityAt = now;
+  if (runtimeMode !== 'server' || !state) return;
+  if (now - lastSyncAt > SYNC_ACTIVE_MS) scheduleSync(300);
+  else if (wasStopped) scheduleSync(SYNC_ACTIVE_MS - (now - lastSyncAt));
+}
+
 async function api(url, options = {}) {
   if (runtimeMode === 'standalone') {
     return standaloneApi(url, options);
@@ -537,14 +723,15 @@ async function api(url, options = {}) {
       : url;
   const adminKey = localStorage.getItem('ceoAdminKey') || '';
   const method = String(options.method || 'GET').toUpperCase();
-  // 대역폭(12/2): POST·PATCH 등은 가진 구역 해시를 보내 응답 state를 변경분으로 받음
-  const haveHdr = method !== 'GET' && stateSectionHashes && state ? stateHaveParam() : '';
+  const { _sync: isSyncCall, _keyRetried: _kr, ...fetchOpts } = options;
+  // 12/3 대역폭: 저장·결재 같은 요청의 응답에는 전체 상태를 받지 않음(x-state: sync) → 응답 뒤 바뀐 것만 동기화
   const res = await fetch(targetUrl, {
-    ...options,
+    ...fetchOpts,
     headers: {
       'Content-Type': 'application/json',
+      'x-client': 'app',
       ...(adminKey ? { 'x-ceo-key': adminKey } : {}),
-      ...(haveHdr ? { 'x-state-have': haveHdr } : {}),
+      ...(method !== 'GET' && !isSyncCall ? { 'x-state': 'sync' } : {}),
       ...(options.headers || {})
     }
   });
@@ -566,6 +753,15 @@ async function api(url, options = {}) {
     const d = data.state;
     data.state = mergeStateDelta(state, d);
     stateSectionHashes = { ...(stateSectionHashes || {}), ...(d.hashes || {}) };
+  }
+  // 응답에서 상태를 뺐으면(stateOmitted) 바뀐 것만 받아 합친 뒤 data.state로 돌려줌 (호출부의 state = res.state 그대로 동작)
+  if (data && typeof data === 'object' && !Array.isArray(data) && data.stateOmitted && !isSyncCall && runtimeMode === 'server') {
+    try {
+      await syncNow({ render: false, force: true });
+    } catch {
+      // 동기화 실패 시 다음 조회 때 반영
+    }
+    data.state = state;
   }
   return data;
 }
@@ -2009,7 +2205,10 @@ function renderUnifiedTasksView(tasks, mission = null) {
   return `${filterBar}<div class="task-stack">${cards}</div>`;
 }
 
-function renderMissionReportAndFlow(mission, lead, tasks) {
+function renderMissionReportAndFlow(missionIn, lead, tasks) {
+  // 12/3 대역폭: 목록의 미션은 보고서·이전 단계 이력이 미리보기라, 보고서 화면을 열 때 전문을 받음
+  if (missionIn?._slim && (currentView === 'projects' || currentView === 'missions')) loadFullItems('missions', [missionIn], () => { if (missionViewMode === 'report' && selectedMissionId === missionIn.id) renderCommandView(); });
+  const mission = fullOf('missions', missionIn);
   const approvalTasks = tasks.filter((t) => t.requiresApproval || t.status === 'awaiting_approval');
   const pendingApprovalCount = approvalTasks.filter((t) => t.status === 'awaiting_approval').length;
 
@@ -2186,7 +2385,8 @@ function approvalChecklistForView(apr) {
   const doneKeys = new Set();
   const ids = new Set([apr.taskId, ...(Array.isArray(apr.taskIds) ? apr.taskIds : [])].filter(Boolean));
   for (const id of ids) {
-    const t = (state.tasks || []).find((x) => x.id === id);
+    const t = fullOf('tasks', (state.tasks || []).find((x) => x.id === id));
+    if (t?._slim && currentView === 'approvals') loadFullItems('tasks', [t], () => { if (selectedApprovalId === apr.id) renderApprovalsView(); });
     for (const line of String(t?.output || '').split('\n')) {
       const m = line.trim().match(CEO_CK_DONE_RE);
       const k = m ? ceoCkKey(m[1].replace(/[*_`]/g, '')) : '';
@@ -2285,7 +2485,9 @@ function renderApprovalsView() {
 
   const detailPane = document.getElementById('approval-detail-pane');
   const apr = fullOf('approvals', state.approvals.find((a) => a.id === selectedApprovalId));
-  if (apr?._slim) loadFullItems('approvals', [apr], () => { if (selectedApprovalId === apr.id) renderApprovalsView(); });
+  // 12/3: 결재함이 실제로 열려 있을 때만 전문을 받음 (홈만 봐도 숨은 결재함이 /api/items를 부르던 문제)
+  const aprViewOpen = currentView === 'approvals';
+  if (apr?._slim && aprViewOpen) loadFullItems('approvals', [apr], () => { if (selectedApprovalId === apr.id) renderApprovalsView(); });
   if (!apr) {
     detailPane.innerHTML = '<div class="empty-state">좌측에서 결재 안건을 선택하면 상세 결재 상신서가 표시됩니다.</div>';
     return;
@@ -2294,7 +2496,9 @@ function renderApprovalsView() {
   const ag = getAgent(apr.agentId);
   const msn = state.missions.find((m) => m.id === apr.missionId);
   const msnKind = msn?.mode === 'project' ? '프로젝트' : '일반 업무';
-  const task = state.tasks.find((t) => t.id === apr.taskId);
+  const taskRaw = state.tasks.find((t) => t.id === apr.taskId);
+  if (taskRaw?._slim && aprViewOpen) loadFullItems('tasks', [taskRaw], () => { if (selectedApprovalId === apr.id) renderApprovalsView(); });
+  const task = fullOf('tasks', taskRaw);
   const stampLabels = {
     pending: { text: 'CEO 결재 대기', cls: 'pending' },
     approved: { text: 'CEO 승인 확정', cls: 'approved' },
@@ -2418,7 +2622,7 @@ function renderApprovalsView() {
         for (const d of msn.deliverables.slice(0, 6)) if (d?.taskId) idSet.add(d.taskId);
       }
       const rawAttached = [...idSet].map((id) => state.tasks.find((t) => t.id === id)).filter(Boolean);
-      if (rawAttached.some((t) => t._slim && !fullItemCache.has(`tasks:${t.id}`))) loadFullItems('tasks', rawAttached, () => { if (selectedApprovalId === apr.id) renderApprovalsView(); });
+      if (aprViewOpen && rawAttached.some((t) => t._slim && !fullItemCache.has(`tasks:${t.id}`))) loadFullItems('tasks', rawAttached, () => { if (selectedApprovalId === apr.id) renderApprovalsView(); });
       const attachedTasks = rawAttached.map((t) => fullOf('tasks', t)).filter((t) => t && String(t.output || '').trim());
       // 연결된 성과품이 없으면 첨부 영역 자체를 숨김 (결재 본문·팀장 보고서·PR 정보만으로 충분)
       if (attachedTasks.length === 0) return '';
@@ -2869,10 +3073,12 @@ function renderCeoActionBox(r, target) {
     </div>`;
 }
 
+// 12/3 대역폭: 협업 결과 문서는 목록에 미리보기만 → '결과 보기'를 펼칠 때 전문을 받음 (펼친 상태는 다시 그려도 유지)
+const outResultOpen = new Set();
 function outCardHtml(r) {
   const [cls, label] = OUT_STATUS[r.status] || ['badge-neutral', r.status];
   const mission = state.missions.find((m) => m.id === r.missionId);
-  const res = r.result;
+  const res = outResultOpen.has(r.id) ? fullOf('outsourcing', r).result : r.result;
   const open = ['open', 'claimed'].includes(r.status);
   const target = outTargetClient(r);
   return `<div class="sheet out-card ${r.status === 'needs_ceo' ? 'out-card-ceo' : ''}">
@@ -2924,7 +3130,7 @@ function outCardHtml(r) {
       }
       ${
         res
-          ? `<details class="routine-result"><summary>결과 보기${res.prUrl ? ' · PR 있음' : ''}</summary>
+          ? `<details class="routine-result" data-out-result="${esc(r.id)}" ${outResultOpen.has(r.id) ? 'open' : ''}><summary>결과 보기${res.prUrl ? ' · PR 있음' : ''}</summary>
               ${res.prUrl ? `<a class="btn btn-ghost btn-sm" href="${esc(res.prUrl)}" target="_blank" rel="noreferrer">PR 보기 ↗</a>` : ''}
               ${res.summary ? `<p class="routine-desc"><strong>요약</strong> ${esc(res.summary)}</p>` : ''}
               <div class="markdown-body">${renderMarkdown(res.document || '')}</div>
@@ -2933,6 +3139,24 @@ function outCardHtml(r) {
       }
     </div>`;
 }
+
+document.addEventListener(
+  'toggle',
+  (e) => {
+    const el = e.target;
+    if (!(el instanceof HTMLDetailsElement) || !el.dataset.outResult) return;
+    const id = el.dataset.outResult;
+    if (!el.open) {
+      outResultOpen.delete(id);
+      return;
+    }
+    outResultOpen.add(id);
+    const r = (state?.outsourcing || []).find((x) => x.id === id);
+    if (r?._slim && !fullItemCache.has(`outsourcing:${id}`)) loadFullItems('outsourcing', [r], () => renderOutsourcingView());
+    else if (r) renderOutsourcingView();
+  },
+  true
+);
 
 /** 외부 협업 화면: 협업 중인 일과 완료된 일만 */
 function renderOutsourcingView() {
@@ -4138,6 +4362,11 @@ function switchView(viewName) {
     renderOfficeView();
     refreshIcons();
   }
+  // 12/3: 결재함은 열 때 다시 그림 (숨겨진 상태에서는 원문을 미리 받지 않으므로, 열 때 선택된 안건의 전문을 받음)
+  if (viewName === 'approvals' && state) {
+    renderApprovalsView();
+    refreshIcons();
+  }
   closeMobileSidebar();
   closeParticipantsDrawer();
   renderChrome();
@@ -5284,15 +5513,23 @@ function bindEvents() {
       return;
     }
 
-    if (target.id === 'btn-copy-final-report') {
-      const m = state.missions.find((x) => x.id === selectedMissionId);
-      if (m?.finalReport) copyText(m.finalReport, '임원 보고서를 복사했습니다.');
-      return;
-    }
-
-    if (target.id === 'btn-download-final-report') {
-      const m = state.missions.find((x) => x.id === selectedMissionId);
-      if (m?.finalReport) downloadFile(`${m.id}-executive-brief.md`, m.finalReport);
+    if (target.id === 'btn-copy-final-report' || target.id === 'btn-download-final-report') {
+      const lite = state.missions.find((x) => x.id === selectedMissionId);
+      let m = fullOf('missions', lite);
+      if (m?._slim) {
+        try {
+          const got = await api(`/api/items/missions/${encodeURIComponent(m.id)}`);
+          if (got?.item) {
+            fullItemCache.set(`missions:${m.id}`, got.item);
+            m = got.item;
+          }
+        } catch {
+          // 미리보기로라도 진행
+        }
+      }
+      if (!m?.finalReport) return;
+      if (target.id === 'btn-copy-final-report') copyText(m.finalReport, '임원 보고서를 복사했습니다.');
+      else downloadFile(`${m.id}-executive-brief.md`, m.finalReport);
       return;
     }
 
@@ -6092,59 +6329,36 @@ async function init() {
   try {
     await detectRuntime();
     await consumeLoginLinkFromHash();
-    state = await api('/api/state');
-    if (state?.__sectionHashes) stateSectionHashes = state.__sectionHashes;
+    // 12/3 대역폭: 이 기기에 저장해 둔 마지막 화면 상태를 먼저 쓰고, 서버에서는 바뀐 것만 받음 (전에는 열 때마다 전체 약 1.7MB)
+    if (runtimeMode === 'server' && localStorage.getItem('ceoAdminKey')) {
+      const cache = await idbGet(SYNC_CACHE_KEY);
+      if (cache && cache.v === SYNC_CACHE_VERSION && cache.base === (apiBase || location.origin) && cache.state && cache.meta) {
+        state = cache.state;
+        syncMeta = { sections: cache.meta.sections || {}, items: cache.meta.items || {}, orders: cache.meta.orders || {} };
+      }
+    }
+    if (runtimeMode === 'server') {
+      try {
+        await syncNow({ render: false });
+      } catch (err) {
+        if (!state) throw err;
+      }
+    }
+    if (!state) state = await api('/api/state');
     selectedMissionId = state.missions[0]?.id || null;
     officeMissionFilter = state.missions[0]?.id || 'all';
     const policyEl = document.getElementById('input-cost-policy');
     if (policyEl) policyEl.value = state.settings.defaultCostPolicy || 'free_first';
     renderAll();
 
-    // Auto-sync live server state (ETag 304 conditional polling — 0 bytes when unchanged)
+    // 12/3 대역폭: 바뀐 항목만 받는 조회를 사용 중 2분 · 한가하면 10분 · 30분 무입력이면 멈춤 (입력·포커스 시 재개)
     if (runtimeMode === 'server') {
-      const syncState = async () => {
-        if (isPlayingLiveSession || document.hidden || isVoiceListening()) return;
-        const activeTag = document.activeElement?.tagName;
-        if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') return;
-        try {
-          const haveQ = stateHaveParam();
-          const got = await api(haveQ ? `/api/state?have=${encodeURIComponent(haveQ)}` : '/api/state', lastStateEtag ? { headers: { 'If-None-Match': lastStateEtag } } : {});
-          if (!got) return; // HTTP 304 Not Modified
-          let fresh = got;
-          if (got.__delta) {
-            fresh = mergeStateDelta(state, got);
-            stateSectionHashes = got.hashes || stateSectionHashes;
-          } else if (got.__sectionHashes) {
-            stateSectionHashes = got.__sectionHashes;
-          }
-          const prevSig = `${(state?.messages || []).length}|${(state?.tasks || []).map((t) => t.status).join(',')}|${(state?.approvals || []).filter((a) => a.status === 'pending').length}|${(state?.logs || []).length}|${(state?.missions || []).map((m) => (m.finalReport || '').length).join(',')}`;
-          const newSig = `${(fresh?.messages || []).length}|${(fresh?.tasks || []).map((t) => t.status).join(',')}|${(fresh?.approvals || []).filter((a) => a.status === 'pending').length}|${(fresh?.logs || []).length}|${(fresh?.missions || []).map((m) => (m.finalReport || '').length).join(',')}`;
-          if (newSig !== prevSig) {
-            const prevMsgLen = (state?.messages || []).length;
-            const newMsgLen = (fresh?.messages || []).length;
-            state = fresh;
-            renderAll();
-            if (newMsgLen > prevMsgLen) {
-              const latest = fresh.messages[fresh.messages.length - 1];
-              toast(`${latest.senderName} 님의 새 보고가 도착했습니다.`);
-            }
-          } else if (got.__delta) {
-            // 바뀐 구역만 받은 경우: 화면 전체를 다시 그리진 않되 상태는 최신으로 (다음 조회 때 같은 구역을 다시 받지 않으므로)
-            state = fresh;
-            renderUsageWidget();
-          } else if (fresh?.subscriptionUsage && state) {
-            // 다른 변화가 없어도 AI 사용량 위젯(접속·건수)은 변경된 200 응답에서 갱신
-            state.subscriptionUsage = fresh.subscriptionUsage;
-            renderUsageWidget();
-          }
-        } catch {
-          // ignore transient network glitches
-        }
-      };
-      setInterval(syncState, 60000); // 대역폭 절약 (Render 무료 월 5GB): 15초 → 60초
+      for (const ev of ['pointerdown', 'keydown', 'wheel', 'touchstart']) window.addEventListener(ev, markUserActivity, { passive: true, capture: true });
+      window.addEventListener('focus', markUserActivity);
       document.addEventListener('visibilitychange', () => {
-        if (!document.hidden) syncState();
+        if (!document.hidden) markUserActivity();
       });
+      scheduleSync(SYNC_ACTIVE_MS);
     }
   } catch (err) {
     toast(`초기 데이터 로드 실패: ${err.message}`, true);
@@ -6221,7 +6435,7 @@ async function toggleWebPush() {
         body: JSON.stringify({ endpoint: existing.endpoint })
       }).catch(() => {});
       await existing.unsubscribe();
-      state = await api('/api/state').catch(() => state);
+      await syncNow({ render: false }).catch(() => {});
       await refreshPushUi();
       toast('이 기기의 푸시 알림을 껐습니다.');
       return;
@@ -6248,7 +6462,7 @@ async function toggleWebPush() {
       })
     });
 
-    state = await api('/api/state').catch(() => state);
+    await syncNow({ render: false }).catch(() => {});
     await refreshPushUi();
     toast('푸시 알림이 켜졌습니다! 결재 요청·업무 완료 시 바로 알림이 옵니다.');
   } catch (err) {
@@ -6306,6 +6520,22 @@ function setupPwa() {
       if (btn) btn.disabled = false;
     }
   });
+
+  // 12/3 대역폭: 알림을 눌렀을 때 이미 열린 창은 새로고침(전체 상태 다시 받기) 대신 메시지로 화면만 바꾸고 바뀐 것만 동기화
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.addEventListener('message', (e) => {
+      const msg = e.data || {};
+      if (msg.type !== 'ceo-open') return;
+      try {
+        const v = new URL(msg.url || './', location.href).searchParams.get('view') || msg.view;
+        if (v && VIEW_META[v]) switchView(v);
+      } catch {
+        // ignore
+      }
+      markUserActivity();
+      syncNow().catch(() => {});
+    });
+  }
 
   // Jump directly to requested view when opened from a push notification tap (?view=approvals / ?view=missions)
   const urlView = new URLSearchParams(window.location.search).get('view');

@@ -5,6 +5,7 @@ import { renderSkills, selectSkills } from '../skills.js';
 import { checkInboxToken, handleAgentInboxReply, resolveInboxAgent } from '../hub/agent-inbox.js';
 import { buildAgentRecentFeedback, taskFeedbackSummary } from '../hub/deliverables.js';
 import { shortsContextForTasks, withShortsCandidates } from '../hub/lead-ops.js';
+import { botCanActOnTask, clipBotText } from '../mcp.js';
 
 
 export function registerAgentInboxRoutes(app) {
@@ -33,17 +34,21 @@ export function registerAgentInboxRoutes(app) {
       .filter((t) => t.assigneeId === agent.id && t.status !== 'completed' && t.status !== 'rejected')
       .map((t) => {
         const fb = taskFeedbackSummary(db, t);
+        // 12/3 대역폭: 제출 후 팀장 검수·CEO 결재를 기다리는 업무는 지시서를 다시 보내지 않고 설명도 앞부분만 (MCP list_my_tasks와 같은 규칙)
+        // 필드는 남기고 값만 비움(봇 호환). 보완 요청이 오면 revise_and_resubmit으로 바뀌어 지시서가 다시 붙음
+        const open = botCanActOnTask(t, fb);
         return {
           id: t.id,
           missionId: t.missionId,
           missionTitle: missionTitleById[t.missionId] || '',
           title: t.title,
-          description: t.description,
+          description: open ? t.description : clipBotText(t.description),
           status: t.status,
           requiresApproval: t.requiresApproval,
           estimatedCostKRW: t.estimatedCostKRW,
           // 쇼츠 프로젝트 업무는 지시서에 최신 뉴스 후보(RSS 링크)가 빠져 있으면 응답에 덧붙임
-          dispatchPrompt: withShortsCandidates(db, t),
+          dispatchPrompt: open ? withShortsCandidates(db, t) : '',
+          ...(open ? {} : { dispatchPromptOmitted: true }),
           needsRevision: fb.needsRevision,
           revisionRound: fb.revisionRound,
           actionRequired: fb.actionRequired,
@@ -58,8 +63,10 @@ export function registerAgentInboxRoutes(app) {
         };
       });
 
-    // 회사 맥락 + (쇼츠 업무가 있으면) 최신 쇼츠 뉴스 후보 목록
-    const companyContext = [buildCompanyContext(db, pendingTasks[0]?.missionId || '', { compact: true }), shortsContextForTasks(db, pendingTasks)]
+    // 지금 손댈 수 있는 업무 (지시서·스킬 가이드·쇼츠 후보는 이 업무 기준)
+    const actionableTasks = pendingTasks.filter((t) => !t.dispatchPromptOmitted);
+    // 회사 맥락 + (손댈 수 있는 쇼츠 업무가 있으면) 최신 쇼츠 뉴스 후보 목록
+    const companyContext = [buildCompanyContext(db, pendingTasks[0]?.missionId || '', { compact: true }), shortsContextForTasks(db, actionableTasks)]
       .filter(Boolean)
       .join('\n\n');
 
@@ -160,7 +167,7 @@ export function registerAgentInboxRoutes(app) {
       globalDirectives: db.settings.globalDirectives || '',
       companyContext,
       // 봇 팀원도 내부 AI와 같은 스킬(절차·점검표)을 따르도록 업무별 가이드 제공
-      skillGuides: pendingTasks.slice(0, 5).map((t) => ({
+      skillGuides: actionableTasks.slice(0, 5).map((t) => ({
         taskId: t.id,
         guide: renderSkills(selectSkills({ agent, task: t, purpose: 'task', settings: db.settings }), { compact: true })
       })),

@@ -24,8 +24,8 @@ export function registerUsageRoutes(app) {
     if (!ceo && !outsourceAuthOk(c, db, body)) return c.json({ error: '인증 필요 (x-ceo-key 또는 ?token=MCP토큰)' }, 401);
     try {
       const snapshot = saveUsageSnapshot(db, stripAuthFields(body), ceo ? 'CEO' : String(body.by || body.worker || 'worker'));
+      // 12/3 대역폭: 사용량 보고(5~10분마다)로 클라우드 백업을 재촉하지 않음 (백업 변경 판정에서도 사용량 기록은 제외)
       saveDb(db);
-      await flushCloudBackup(db);
       return c.json({ ok: true, snapshot, usage: computeSubscriptionUsage(db), state: ceo ? sanitizeStateForClient(db) : undefined });
     } catch (err) {
       return c.json({ error: err.message }, err.status || 500);

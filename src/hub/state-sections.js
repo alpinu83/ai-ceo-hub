@@ -1,5 +1,6 @@
 // hub/state-sections.js: 화면용 상태의 구역별 해시·변경분 (GET /api/state와 POST 응답이 같은 계산을 씀)
 import crypto from 'node:crypto';
+import { liteItemForList } from '../store.js';
 
 // 감시·접속·사용량 보고의 '시각 기록'만 바뀐 것은 변경으로 보지 않음 (접속 중 여부만 봄)
 const ONLINE_MS = 5 * 60 * 1000;
@@ -65,16 +66,81 @@ export function parseHave(raw = '') {
   return have;
 }
 
+// ---- 12/3 대역폭: 항목 단위 동기화 (POST /api/state/sync) ----
+// 구역 단위(12/2)는 작업 1건만 바뀌어도 작업 목록 전체(gzip 약 485KB)를 다시 보냈음.
+// 이제 화면은 컬렉션마다 {id: 해시}를 요청 본문으로 보내고(들어오는 트래픽은 무료), 서버는 바뀐 항목·지운 id·순서가 바뀐 경우의 id 목록만 돌려줌.
+export const SYNC_COLLECTIONS = ['tasks', 'outsourcing', 'approvals', 'missions', 'messages', 'logs', 'routines', 'agents', 'leadJobs'];
+const LITE_KINDS = new Set(['tasks', 'outsourcing', 'approvals', 'missions']);
+const hasId = (x) => Boolean(x) && typeof x === 'object' && (typeof x.id === 'string' || typeof x.id === 'number');
+
+
+/** payload(화면용 상태) + 화면이 가진 해시 → 바뀐 것만 */
+export function buildStateSync(payload = {}, req = {}) {
+  const haveSec = req && typeof req.sections === 'object' && req.sections ? req.sections : {};
+  const haveItems = req && typeof req.items === 'object' && req.items ? req.items : {};
+  const haveOrders = req && typeof req.orders === 'object' && req.orders ? req.orders : {};
+  const itemCols = SYNC_COLLECTIONS.filter((k) => Array.isArray(payload[k]) && payload[k].every(hasId));
+  const nonCol = {};
+  for (const k of Object.keys(payload)) if (!itemCols.includes(k) && !k.startsWith('__')) nonCol[k] = payload[k];
+  const { sectionHashes, sectionValues } = computeStateSections(nonCol);
+  const sections = {};
+  const changedHashes = {};
+  for (const [k, h] of Object.entries(sectionHashes)) {
+    if (haveSec[k] !== h) {
+      sections[k] = sectionValues[k];
+      changedHashes[k] = h;
+    }
+  }
+  const removedSections = Object.keys(haveSec).filter((k) => !(k in sectionHashes));
+  let changed = Object.keys(sections).length + removedSections.length;
+  const items = {};
+  const sizes = {};
+  for (const col of itemCols) {
+    const have = haveItems[col] && typeof haveItems[col] === 'object' ? haveItems[col] : {};
+    const seen = new Set();
+    const ids = [];
+    const upsert = [];
+    for (const raw of payload[col]) {
+      const id = String(raw.id);
+      if (seen.has(id)) continue;
+      seen.add(id);
+      ids.push(id);
+      const lite = LITE_KINDS.has(col) ? liteItemForList(col, raw) : raw;
+      const h = hashOf(lite).slice(0, 10);
+      if (have[id] !== h) upsert.push({ ...lite, _h: h });
+    }
+    const remove = Object.keys(have).filter((id) => !seen.has(id));
+    const oh = hashOf(ids).slice(0, 10);
+    const entry = {};
+    if (upsert.length) entry.upsert = upsert;
+    if (remove.length) entry.remove = remove;
+    if (haveOrders[col] !== oh) {
+      entry.order = ids;
+      entry.oh = oh;
+    }
+    if (Object.keys(entry).length) {
+      items[col] = entry;
+      changed += upsert.length + remove.length + (entry.order ? 1 : 0);
+      if (upsert.length) sizes[col] = JSON.stringify(upsert).length;
+    }
+  }
+  return { sync: 1, changed, sections, sectionHashes: changedHashes, removedSections, items, _sizes: sizes };
+}
+
 /**
- * POST 응답 변경분 (12/2 대역폭): 화면이 x-state-have 헤더로 가진 구역 해시를 보내면
- * 응답의 state(전체, gzip 약 0.9MB)를 바뀐 구역만 담은 { __delta, partial, hashes, sections }로 바꿈.
- * 헤더가 없는 호출(MCP·봇·테스트)은 전과 같이 전체 state.
+ * POST·PUT·PATCH·DELETE 응답의 state 정책 (12/3 대역폭)
+ *  - x-want-state: full 또는 ?state=full → 전체 그대로 (호환·테스트용)
+ *  - x-state-have (12/2판 화면이 새로고침 전에 보내는 것) → 구역 변경분
+ *  - 그 밖(새 화면은 x-state: sync, 에이전트·스크립트·감시기는 헤더 없음) → state를 빼고 stateOmitted: true
+ *    (새 화면은 바로 /api/state/sync로 바뀐 것만 받음. 감시기·봇은 state를 읽지 않음)
  */
-export function postStateDelta() {
+export function postStatePolicy() {
   return async (c, next) => {
     await next();
-    const haveRaw = c.req.header('x-state-have');
-    if (!haveRaw || c.req.method === 'GET' || c.req.method === 'OPTIONS') return;
+    const m = c.req.method;
+    if (m === 'GET' || m === 'OPTIONS' || m === 'HEAD') return;
+    const want = String(c.req.header('x-want-state') || c.req.query('state') || '').toLowerCase();
+    if (want === 'full') return;
     const res = c.res;
     if (res.status >= 400 || !/json/i.test(res.headers.get('content-type') || '')) return;
     let data;
@@ -83,14 +149,24 @@ export function postStateDelta() {
     } catch {
       return;
     }
-    if (!data || typeof data !== 'object' || !data.state || typeof data.state !== 'object' || Array.isArray(data.state) || data.state.__delta) return;
-    const have = parseHave(haveRaw);
-    const { sectionHashes, sectionValues } = computeStateSections(data.state);
-    const sections = {};
-    for (const [k, h] of Object.entries(sectionHashes)) if (have[k] !== h) sections[k] = sectionValues[k];
-    const body = JSON.stringify({ ...data, state: { __delta: true, partial: true, hashes: sectionHashes, sections, removed: [] } });
+    if (!data || typeof data !== 'object' || Array.isArray(data) || !('state' in data)) return;
+    const st = data.state;
+    const haveRaw = c.req.header('x-state-have');
+    let body;
+    if (haveRaw && st && typeof st === 'object' && !Array.isArray(st) && !st.__delta) {
+      const have = parseHave(haveRaw);
+      const { sectionHashes, sectionValues } = computeStateSections(st);
+      const sections = {};
+      for (const [k, h] of Object.entries(sectionHashes)) if (have[k] !== h) sections[k] = sectionValues[k];
+      body = JSON.stringify({ ...data, state: { __delta: true, partial: true, hashes: sectionHashes, sections, removed: [] } });
+    } else {
+      const { state: _omit, ...rest } = data;
+      body = JSON.stringify({ ...rest, stateOmitted: true });
+    }
     const headers = new Headers(res.headers);
     headers.delete('content-length');
     c.res = new Response(body, { status: res.status, statusText: res.statusText, headers });
   };
 }
+// 12/2 이름 유지 (server.js 외 호출부 호환)
+export const postStateDelta = postStatePolicy;
