@@ -6,6 +6,15 @@ const TEST_PORT = 3599;
 process.env.CEO_HUB_REVIEW_FAIL_OPEN = process.env.CEO_HUB_REVIEW_FAIL_OPEN || '1';
 const BASE = `http://127.0.0.1:${TEST_PORT}`;
 
+// 12/3 대역폭: 서버는 POST 응답의 전체 state를 기본으로 뺌(stateOmitted). 기존 테스트는 res.state를 읽으므로
+// 헤더를 따로 정하지 않은 테스트 요청에는 x-want-state: full을 붙여 예전 응답을 받음 (새 정책 자체는 아래 45번에서 rawFetch로 검증)
+const rawFetch = globalThis.fetch;
+globalThis.fetch = (input, opts = {}) => {
+  const h = new Headers(opts.headers || {});
+  if (!h.has('x-want-state') && !h.has('x-state') && !h.has('x-state-have')) h.set('x-want-state', 'full');
+  return rawFetch(input, { ...opts, headers: h });
+};
+
 async function waitForServer(retries = 30) {
   for (let i = 0; i < retries; i++) {
     try {
@@ -2990,8 +2999,9 @@ async function runTests() {
 
     // 39. 대역폭(12/2): POST 응답 변경분(x-state-have) + 계측 표(/api/ops/bandwidth)
     {
-      const full = await (await fetch(`${BASE}/api/state`)).json();
-      const have = Object.entries(full.__sectionHashes || {}).map(([k, h]) => `${k}:${h}`).join(',');
+      // 12/3: 화면용 구역 해시는 목록용 가벼운 항목 기준 → ?have=로 받은 hashes를 씀
+      const first = await (await fetch(`${BASE}/api/state?have=none:0`)).json();
+      const have = Object.entries(first.hashes || {}).map(([k, h]) => `${k}:${h}`).join(',');
       assert.ok(have.length > 0, 'state exposes section hashes');
       const plainRes = await fetch(`${BASE}/api/settings`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) });
       const plainText = await plainRes.text();
@@ -3534,6 +3544,253 @@ async function runTests() {
       assert.equal(parseLeadWaitUntil('2026-12-30T10:00:00+09:00', waitNow), null, 'waitUntilIso beyond 14 days must be ignored');
       assert.equal(parseLeadWaitUntil('', waitNow), null, 'empty waitUntilIso must be ignored');
       assert.ok(Number.isInteger(MAX_LEAD_WAITS) && MAX_LEAD_WAITS >= 1, 'lead self-wait must have a finite cap');
+    }
+
+    // 45. 대역폭 3차(12/3): POST 응답 state 기본 제외 · 항목 단위 동기화 · 목록용 미리보기 · 상태 점검 최소 응답 · 백업 변경 판정 · 오래된 원문 정리
+    {
+      // (1) 헤더 없는 호출(에이전트·스크립트)은 state 없이 stateOmitted
+      const omitRes = await rawFetch(`${BASE}/api/settings`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) });
+      const omitJson = await omitRes.json();
+      assert.equal(omitJson.state, undefined, 'POST/PUT without state headers must not carry the full state');
+      assert.equal(omitJson.stateOmitted, true, 'response says the state was omitted');
+      const syncHdrRes = await rawFetch(`${BASE}/api/settings`, { method: 'PUT', headers: { 'Content-Type': 'application/json', 'x-state': 'sync' }, body: JSON.stringify({}) });
+      assert.equal((await syncHdrRes.json()).stateOmitted, true, 'the app (x-state: sync) also gets no state in POST responses');
+      const fullRes = await rawFetch(`${BASE}/api/settings?state=full`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) });
+      assert.ok((await fullRes.json()).state?.settings, '?state=full keeps the legacy full state');
+
+      // (2) 항목 단위 동기화: 처음엔 전체(가벼운 항목), 같은 해시로 다시 부르면 변경 0
+      const sync1 = await (await rawFetch(`${BASE}/api/state/sync`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) })).json();
+      assert.equal(sync1.sync, 1);
+      assert.ok(sync1.sections.settings && Array.isArray(sync1.items.missions?.upsert), 'first sync returns sections and items');
+      assert.ok(sync1.items.missions.upsert.every((m) => typeof m._h === 'string' && m._h.length === 10), 'every item carries its hash');
+      assert.ok(Array.isArray(sync1.items.missions.order) && sync1.items.missions.oh, 'first sync sends the order');
+      assert.equal(sync1.sections.systemAudits, undefined, 'unused sections are not sent to the screen');
+      const meta = { sections: { ...sync1.sectionHashes }, items: {}, orders: {} };
+      for (const [col, e] of Object.entries(sync1.items)) {
+        meta.items[col] = Object.fromEntries((e.upsert || []).map((x) => [String(x.id), x._h]));
+        if (e.oh) meta.orders[col] = e.oh;
+      }
+      const absorb = (res) => {
+        Object.assign(meta.sections, res.sectionHashes || {});
+        for (const [col, e] of Object.entries(res.items || {})) {
+          meta.items[col] = meta.items[col] || {};
+          for (const x of e.upsert || []) meta.items[col][String(x.id)] = x._h;
+          for (const id of e.remove || []) delete meta.items[col][String(id)];
+          if (e.oh) meta.orders[col] = e.oh;
+        }
+      };
+      const countItems = (res) => Object.values(res.items || {}).reduce((n, e) => n + (e.upsert || []).length, 0);
+      let sync2 = await (await rawFetch(`${BASE}/api/state/sync`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(meta) })).json();
+      // 앞선 테스트의 비동기 처리(자동 실행 등)가 막 끝나며 항목이 바뀌었을 수 있어 한 번 흡수 후 다시 확인
+      if (countItems(sync2)) {
+        absorb(sync2);
+        sync2 = await (await rawFetch(`${BASE}/api/state/sync`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(meta) })).json();
+      }
+      assert.equal(countItems(sync2), 0, 'no item is resent when nothing changed');
+      absorb(sync2);
+      // 미션 하나를 바꾸면 그 미션만 다시 옴
+      const anyMission = sync1.items.missions.upsert.find((m) => !m.isRoutineHub) || sync1.items.missions.upsert[0];
+      const patchRes = await rawFetch(`${BASE}/api/missions/${anyMission.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: `${anyMission.title} (동기화 확인)` }) });
+      assert.ok(patchRes.ok, 'mission title can be patched');
+      const sync3 = await (await rawFetch(`${BASE}/api/state/sync`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(meta) })).json();
+      const changedMissions = (sync3.items.missions?.upsert || []).map((m) => m.id);
+      assert.ok(changedMissions.includes(anyMission.id), 'the changed mission is resent');
+      assert.ok(changedMissions.length < sync1.items.missions.upsert.length || sync1.items.missions.upsert.length === 1, 'unchanged missions are not resent');
+      const sync3Tasks = (sync3.items.tasks?.upsert || []).length;
+      assert.ok(sync3Tasks < (sync1.items.tasks?.upsert || []).length || (sync1.items.tasks?.upsert || []).length === 0, 'a mission title change does not resend every task');
+
+      // (3) 목록용 미리보기: 긴 본문은 300자 + _slim, 전문은 /api/items
+      const { liteItemForList, backupChangeHash, pruneStaleHeavyFields, kstDayStartMs } = await import('../src/store.js');
+      const longTask = { id: 't_lite', title: '긴 결과', status: 'completed', output: 'x'.repeat(5000), dispatchPrompt: 'y'.repeat(4000), leadNotes: [{ text: 'n' }], review: { refinedReport: 'r'.repeat(900) } };
+      const liteT = liteItemForList('tasks', longTask);
+      assert.equal(liteT._slim, true);
+      assert.ok(liteT.output.length <= 301 && liteT.dispatchPrompt.length <= 301, 'long text is cut to a preview');
+      assert.equal(liteT.leadNotes, undefined, 'screen-unused heavy fields are dropped from the list item');
+      assert.equal(longTask.output.length, 5000, 'the stored item itself is not changed');
+      const liteM = liteItemForList('missions', { id: 'm1', title: 'M', directive: 'd'.repeat(800), finalReport: 'f'.repeat(2000), phaseHistory: [{ phase: 1, report: 'p'.repeat(3000) }] });
+      assert.equal(liteM.directive.length, 800, 'mission directive stays whole (shown on the board)');
+      assert.ok(liteM.finalReport.length <= 301 && liteM.phaseHistory[0].report.length <= 301 && liteM._slim, 'mission report and history are previews');
+      const fullMission = await (await rawFetch(`${BASE}/api/items/missions/${anyMission.id}`)).json();
+      assert.equal(fullMission.item?.id, anyMission.id, '/api/items supports missions');
+
+      // (4) 상태 점검은 최소 응답, 상세는 ?detail=1
+      const renderHealth = await (await rawFetch(`${BASE}/api/health`, { headers: { 'User-Agent': 'Render/1.0' } })).json();
+      assert.deepEqual(renderHealth, { ok: true }, 'health check gets the minimal body');
+      const detailHealth = await (await rawFetch(`${BASE}/api/health?detail=1`)).json();
+      assert.ok('uptimeSec' in detailHealth, 'detail=1 keeps the full health body');
+
+      // (5) 에이전트용 구역 선택 조회
+      const onlyMissions = await (await rawFetch(`${BASE}/api/state?sections=missions`)).json();
+      assert.deepEqual(Object.keys(onlyMissions), ['missions'], '?sections= returns only the asked sections');
+
+      // (6) 백업 변경 판정: 접속 시각·계측·사용량 보고만 바뀌면 같은 해시
+      const baseDb = { settings: { opsWatchdog: { lastRunAt: 'a' } }, agentConnections: { x: { lastSeenAt: '1' } }, tasks: [{ id: 't', status: 'queued' }], opsBandwidth: { hours: { 1: {} } }, subscriptionSnapshots: { agy: { at: '1' } } };
+      const tickDb = { settings: { opsWatchdog: { lastRunAt: 'b' } }, agentConnections: { x: { lastSeenAt: '2' }, y: { lastSeenAt: '3' } }, tasks: [{ id: 't', status: 'queued' }], opsBandwidth: { hours: { 2: {} } }, subscriptionSnapshots: { agy: { at: '2', remaining: 50 } } };
+      assert.equal(backupChangeHash(baseDb), backupChangeHash(tickDb), 'heartbeat-only changes do not trigger a cloud backup');
+      assert.notEqual(backupChangeHash(baseDb), backupChangeHash({ ...baseDb, tasks: [{ id: 't', status: 'completed' }] }), 'real work changes do trigger a backup');
+      assert.equal(backupChangeHash(JSON.stringify(baseDb)), backupChangeHash(baseDb), 'string and object inputs hash the same');
+
+      // (7) 끝난 지 7일 넘은 항목의 재실행용 원문 정리 (결과물·반려 건은 유지)
+      const oldIso = new Date(Date.now() - 9 * 24 * 3600 * 1000).toISOString();
+      const pdb = {
+        tasks: [
+          { id: 'a', status: 'completed', updatedAt: oldIso, dispatchPrompt: 'p', output: 'keep', previousOutput: 'old' },
+          { id: 'b', status: 'rejected', updatedAt: oldIso, dispatchPrompt: 'p' },
+          { id: 'c', status: 'completed', updatedAt: new Date().toISOString(), dispatchPrompt: 'p' }
+        ],
+        approvals: [{ id: 'ap', status: 'approved', decidedAt: oldIso, diffSummary: 'd', codeTeamContext: 'c', summary: 's' }],
+        outsourcing: [{ id: 'o', status: 'accepted', updatedAt: oldIso, context: 'ctx', result: { document: 'doc' } }]
+      };
+      assert.equal(pruneStaleHeavyFields(pdb), 5, 'five stale heavy fields are pruned');
+      assert.equal(pdb.tasks[0].output, 'keep', 'deliverable output is kept');
+      assert.equal(pdb.tasks[1].dispatchPrompt, 'p', 'rejected tasks keep their prompt (may be retried)');
+      assert.equal(pdb.tasks[2].dispatchPrompt, 'p', 'recent tasks are untouched');
+      assert.equal(pdb.outsourcing[0].result.document, 'doc', 'collaboration results are kept');
+      const ks = kstDayStartMs(Date.parse('2026-12-03T05:00:00Z'));
+      assert.equal(new Date(ks).toISOString(), '2026-12-02T15:00:00.000Z', 'KST midnight boundary');
+    }
+
+    // 46. 대역폭(12/3): PC 감시기 폴링 ETag/304 · 304여도 근무 신호 기록 · claim ?brief=1 (요청서 재전송 생략)
+    {
+      const tq = `token=${encodeURIComponent(mcpToken)}`;
+
+      // (1) 협업 목록: 같은 목록이면 If-None-Match → 304 (본문 없음)
+      const ol1 = await fetch(`${BASE}/api/outsourcing?worker=antigravity&${tq}`);
+      assert.equal(ol1.status, 200, 'first outsourcing poll is a normal 200');
+      const olEtag = ol1.headers.get('etag');
+      assert.ok(olEtag, 'outsourcing poll returns an ETag');
+      const olBody = await ol1.json();
+      assert.ok(Array.isArray(olBody.requests) && 'routing' in olBody && 'howTo' in olBody && typeof olBody.count === 'number', '200 schema unchanged (count/routing/requests/howTo)');
+      const ol2 = await fetch(`${BASE}/api/outsourcing?worker=antigravity&${tq}`, { headers: { 'If-None-Match': olEtag } });
+      assert.equal(ol2.status, 304, 'unchanged outsourcing poll with If-None-Match → 304');
+      assert.equal(await ol2.text(), '', '304 body is empty');
+
+      // (2) 팀장 업무함: 근무 시각만 바뀐 폴링은 304, 그래도 근무 신호(agyLastSeenAt)는 기록
+      const lj1 = await fetch(`${BASE}/api/lead-jobs?worker=agy_lead&${tq}`);
+      assert.equal(lj1.status, 200, 'first lead-jobs poll is a normal 200');
+      const ljEtag = lj1.headers.get('etag');
+      assert.ok(ljEtag, 'lead-jobs poll returns an ETag');
+      const seenBefore = (await (await fetch(`${BASE}/api/lead-jobs?${tq}`)).json()).status.agyLastSeenAt;
+      await new Promise((r) => setTimeout(r, 25));
+      const lj2 = await fetch(`${BASE}/api/lead-jobs?worker=agy_lead&${tq}`, { headers: { 'If-None-Match': ljEtag } });
+      assert.equal(lj2.status, 304, 'unchanged lead-jobs poll → 304 even though agyLastSeenAt moved');
+      assert.equal(await lj2.text(), '', 'lead-jobs 304 body is empty');
+      const stAfter = (await (await fetch(`${BASE}/api/lead-jobs?${tq}`)).json()).status;
+      assert.ok(Date.parse(stAfter.agyLastSeenAt) > Date.parse(seenBefore || 0), 'a 304 poll still records the AGY heartbeat');
+      if (!stAfter.agyLimited) assert.equal(stAfter.onDuty, 'agy_lead', 'a 304 poll still keeps AGY on duty');
+
+      // (3) claim ?brief=1: 요청서(packet)만 빼고 나머지 필드는 그대로
+      const briefReq = await (
+        await fetch(`${BASE}/api/outsourcing`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ title: '대역폭 brief 테스트', kind: 'task', goal: 'brief 옵션 테스트용 요청입니다. 처리하지 않습니다.', worker: 'aside' })
+        })
+      ).json();
+      const briefId = briefReq.request?.id;
+      assert.ok(/^OUT-/.test(briefId || ''), 'brief test request created');
+      const asideEtag = (await fetch(`${BASE}/api/outsourcing?worker=aside&${tq}`)).headers.get('etag');
+      const briefClaim = await (
+        await fetch(`${BASE}/api/outsourcing/${briefId}/claim?brief=1&${tq}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ worker: 'aside' }) })
+      ).json();
+      assert.equal(briefClaim.ok, true, 'brief claim succeeds');
+      assert.equal(briefClaim.brief, true, 'brief claim says the packet was omitted');
+      assert.ok(!('packet' in briefClaim), 'brief claim omits the packet');
+      assert.equal(briefClaim.request?.id, briefId, 'brief claim keeps the request summary');
+      assert.equal(briefClaim.request?.status, 'claimed', 'brief claim really claims');
+      assert.equal(briefClaim.request?.claimedBy, 'aside', 'brief claim records the worker');
+      const asideAfter = await fetch(`${BASE}/api/outsourcing?worker=aside&${tq}`, { headers: { 'If-None-Match': asideEtag } });
+      assert.equal(asideAfter.status, 200, 'a claim changes the list → new ETag (no stale 304)');
+      const fullClaim = await (
+        await fetch(`${BASE}/api/outsourcing/${briefId}/claim?${tq}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ worker: 'aside' }) })
+      ).json();
+      assert.ok(fullClaim.ok && String(fullClaim.packet || '').includes(briefId), 'claim without brief still returns the packet (lease extension)');
+      await fetch(`${BASE}/api/outsourcing/${briefId}/cancel`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    }
+
+    // 47. 대역폭(12/3): /api/mcp JSON 응답 gzip + 검수 대기 업무는 봇 수신함·MCP list_my_tasks에서 지시서 생략 (손댈 수 있는 업무는 그대로)
+    {
+      const { gunzipSync } = await import('node:zlib');
+      const http = await import('node:http');
+      // fetch는 gzip을 자동으로 풀어 버리므로 원시 http로 실제 전송 바이트를 확인
+      const rawMcp = (acceptEncoding) =>
+        new Promise((resolve, reject) => {
+          const body = JSON.stringify({ jsonrpc: '2.0', id: 4001, method: 'tools/list', params: {} });
+          const u = new URL(`${BASE}/api/mcp`);
+          const rq = http.request(
+            { hostname: u.hostname, port: u.port, path: u.pathname, method: 'POST', headers: { ...mcpHeaders, 'Accept-Encoding': acceptEncoding, 'Content-Length': Buffer.byteLength(body) } },
+            (rs) => {
+              const parts = [];
+              rs.on('data', (d) => parts.push(d));
+              rs.on('end', () => resolve({ status: rs.statusCode, headers: rs.headers, buf: Buffer.concat(parts) }));
+              rs.on('error', reject);
+            }
+          );
+          rq.on('error', reject);
+          rq.end(body);
+        });
+      const gzRes = await rawMcp('gzip, deflate');
+      assert.equal(gzRes.status, 200, 'MCP tools/list with Accept-Encoding: gzip must succeed');
+      assert.equal(gzRes.headers['content-encoding'], 'gzip', 'MCP JSON response must be gzip-compressed when the client accepts gzip');
+      assert.equal(Number(gzRes.headers['content-length']), gzRes.buf.length, 'Content-Length must match the compressed body');
+      assert.match(String(gzRes.headers.vary || ''), /accept-encoding/i, 'compressed MCP response must vary on Accept-Encoding');
+      const gzJson = JSON.parse(gunzipSync(gzRes.buf).toString('utf8'));
+      assert.ok((gzJson.result?.tools || []).some((t) => t.name === 'list_my_tasks'), 'gzip body must decode to the normal MCP response');
+      const plainRes = await rawMcp('identity');
+      assert.equal(plainRes.status, 200);
+      assert.equal(plainRes.headers['content-encoding'], undefined, 'MCP response must stay uncompressed when gzip is not accepted');
+      assert.deepEqual(JSON.parse(plainRes.buf.toString('utf8')).result.tools.map((t) => t.name), gzJson.result.tools.map((t) => t.name), 'compressed and plain MCP bodies must carry the same result');
+      assert.ok(gzRes.buf.length < plainRes.buf.length / 2, `gzip must shrink the MCP response (${gzRes.buf.length} vs ${plainRes.buf.length} bytes)`);
+      const viaFetch = await fetch(`${BASE}/api/mcp`, { method: 'POST', headers: mcpHeaders, body: JSON.stringify({ jsonrpc: '2.0', id: 4002, method: 'tools/list', params: {} }) });
+      assert.equal(viaFetch.headers.get('content-encoding'), 'gzip', 'fetch clients (which send Accept-Encoding: gzip) get gzip');
+      assert.ok(((await viaFetch.json()).result?.tools || []).length >= 10, 'fetch decodes the gzip MCP response transparently');
+
+      // 봇이 결과를 내고 팀장 검수를 기다리는 업무는 지시서·스킬 가이드를 다시 보내지 않음. 아직 손댈 업무는 그대로
+      const bwMission = await (
+        await fetch(`${BASE}/api/missions`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ title: '대역폭 수신함 검증', directive: '경쟁 서비스 3곳의 가격표를 조사해 비교표로 정리하고 요약 보고서를 작성해 주세요.', domain: 'business' })
+        })
+      ).json();
+      const bwOpen = (bwMission.tasks || []).filter((t) => ['queued', 'awaiting_bridge'].includes(t.status));
+      const bwTasks = [...bwOpen.filter((t) => !['agent_agy', 'agent_aside'].includes(t.assigneeId)), ...bwOpen.filter((t) => ['agent_agy', 'agent_aside'].includes(t.assigneeId))].slice(0, 2);
+      assert.equal(bwTasks.length, 2, 'fixture: two open tasks to hand to a bot');
+      for (const t of bwTasks) {
+        await fetch(`${BASE}/api/tasks/${encodeURIComponent(t.id)}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ assigneeId: 'agent_instinct' }) });
+      }
+      await fetch(`${BASE}/api/lead-jobs?worker=agy_lead&${tokQ}`); // AGY 근무 중 → 제출 결과는 팀장 검수 대기(review_pending)
+      const bwReply = await (
+        await fetch(`${BASE}/api/agent-inbox/instinct/reply?${tokQ}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ taskId: bwTasks[0].id, missionId: bwMission.mission.id, message: '가격 비교 1차 초안 제출합니다.', deliverable: '경쟁 서비스 가격 비교 초안입니다. 출처 URL 2건: https://example.com/a https://example.com/b' })
+        })
+      ).json();
+      assert.equal(bwReply.taskStatus, 'review_pending', 'bot submission waits for the Team Lead review');
+
+      const bwInbox = await (await fetch(`${BASE}/api/agent-inbox/instinct?${tokQ}&dryRun=1`)).json();
+      const waitingRow = (bwInbox.myPendingTasks || []).find((t) => t.id === bwTasks[0].id);
+      const openRow = (bwInbox.myPendingTasks || []).find((t) => t.id === bwTasks[1].id);
+      assert.equal(waitingRow?.actionRequired, 'wait_for_lead_review', 'submitted task shows wait_for_lead_review');
+      assert.equal(waitingRow.dispatchPrompt, '', 'waiting task must not resend its dispatchPrompt');
+      assert.equal(waitingRow.dispatchPromptOmitted, true, 'waiting task marks the omitted prompt');
+      assert.ok(openRow && String(openRow.dispatchPrompt || '').length > 50 && !openRow.dispatchPromptOmitted, 'actionable task keeps its dispatchPrompt');
+      assert.ok(!(bwInbox.skillGuides || []).some((g) => g.taskId === bwTasks[0].id), 'no skill guide is sent for a waiting task');
+      assert.ok(bwInbox.inboxSummary?.waitingReviewCount >= 1, 'waiting task is still counted in inboxSummary');
+
+      // MCP list_my_tasks (agent_id 없이 조회 → 봇 접속 기록을 남기지 않음)도 같은 규칙 + 들여쓰기 없는 JSON
+      const bwMcp = await (
+        await fetch(`${BASE}/api/mcp`, { method: 'POST', headers: mcpHeaders, body: JSON.stringify({ jsonrpc: '2.0', id: 4003, method: 'tools/call', params: { name: 'list_my_tasks', arguments: {} } }) })
+      ).json();
+      const bwText = bwMcp.result.content[0].text;
+      const bwList = JSON.parse(bwText);
+      const mWait = (bwList.tasks || []).find((t) => t.id === bwTasks[0].id);
+      const mOpen = (bwList.tasks || []).find((t) => t.id === bwTasks[1].id);
+      assert.ok(mWait && mWait.dispatchPrompt === '' && mWait.dispatchPromptOmitted === true, 'MCP list_my_tasks omits the prompt of a waiting task');
+      assert.ok(mOpen && String(mOpen.dispatchPrompt || '').length > 50 && !mOpen.dispatchPromptOmitted, 'MCP list_my_tasks keeps the prompt of an actionable task');
+      assert.ok(!bwText.includes('\n  "'), 'MCP tool JSON must be compact (no indentation)');
+      await fetch(`${BASE}/api/missions/${bwMission.mission.id}`, { method: 'DELETE' });
     }
 
     // Clean reset after tests
