@@ -4076,7 +4076,12 @@ function loadFullItems(kind, items, rerender) {
         .catch(() => {})
         .finally(() => fullItemLoading.delete(`${kind}:${x.id}`))
     )
-  ).then(() => rerender && rerender());
+  ).then(() => {
+    if (!rerender) return;
+    rerender();
+    // 다시 그린 부분의 아이콘(<i data-lucide>)을 SVG로 바꿈. 빠지면 버튼 왼쪽에 빈 칸만 남아 글자가 오른쪽으로 밀림
+    refreshIcons();
+  });
 }
 
 function renderTaskDrawer(taskIn) {
