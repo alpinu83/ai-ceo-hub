@@ -623,6 +623,8 @@ const NAVER_WORD_RE = /(네이버|naver)/i;
 const NAVER_LOGIN_TITLE_RE = /(로그인|계정|관리자|관리\s*(?:화면|권한|메뉴)|블로그\s*관리|권한|애드\s*포스트|adpost|방문\s*(?:량|자|통계)|블로그\s*통계|편집\s*(?:환경|화면)|에디터|글쓰기|임시\s*저장|쇼핑\s*커넥트|스마트\s*스토어)/i;
 const NAVER_LOGIN_STRONG_RE = /((?:네이버|naver)\s*(?:계정|아이디)?\s*(?:로그인|접속\s*계정)|로그인[^\n]{0,8}(?:네이버|naver)|네이버\s*계정|애드\s*포스트|adpost|쇼핑\s*커넥트)/i;
 const NAVER_NO_LOGIN_RE = /(비\s*로그인|로그아웃\s*상태|\bRSS\b)/i;
+// 12/3: 블로그 꾸미기(상단·스킨·대문·프로필·카테고리 등)는 블로그 관리 화면 = 네이버 로그인 (예: "블로그 상단 아이덴티티 이미지 추가"가 Cue로 넘어간 문제)
+const NAVER_BLOG_SETTING_TITLE_RE = /(스킨|상단|대문|타이틀\s*(?:이미지|배경)|프로필|레이아웃|블로그\s*(?:디자인|꾸미기|메뉴|위젯)|카테고리\s*(?:설정|정리|추가|변경))/;
 
 /** 네이버 계정 로그인이 필요한 업무인지 (블로그 발행·수정 포함). 제목 기준 + 설명의 명시적 "네이버 로그인" 문구, 비로그인 검수·RSS는 제외 */
 export function isNaverLoginTask(task = {}) {
@@ -631,6 +633,7 @@ export function isNaverLoginTask(task = {}) {
   const text = `${title} ${String(task?.description || '')}`;
   if (NAVER_NO_LOGIN_RE.test(title)) return false;
   if (NAVER_WORD_RE.test(title) && NAVER_LOGIN_TITLE_RE.test(title)) return true;
+  if (NAVER_BLOG_SITE_RE.test(text) && NAVER_BLOG_SETTING_TITLE_RE.test(title)) return true;
   return NAVER_LOGIN_STRONG_RE.test(text) && !NAVER_NO_LOGIN_RE.test(text);
 }
 
