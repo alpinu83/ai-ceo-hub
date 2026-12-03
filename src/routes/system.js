@@ -18,7 +18,8 @@ import { ensureRoutines } from '../hub/routines.js';
 import { getTelegramCallbacks } from '../hub/ceo-chat.js';
 import { runLeadFollowUp } from '../hub/lead-ops.js';
 import { leadDeskStatus } from '../lead-desk.js';
-import { computeStateSections, parseHave } from '../hub/state-sections.js';
+import { buildStateSync, computeStateSections, liteCollections, parseHave } from '../hub/state-sections.js';
+import { recordBandwidth } from '../hub/bandwidth.js';
 
 // Deploy & Open-source Config Exports
 export const EXPORT_FILES = {
@@ -30,15 +31,17 @@ export const EXPORT_FILES = {
 
 export function registerSystemRoutes(app) {
   // Health Check (for Railway, Render, Docker)
-  app.get('/api/health', (c) =>
-    c.json({
+  app.get('/api/health', (c) => {
+    // 12/3 대역폭: 상태 점검(Render·화면 probeHealth는 ok만 봄, 수 초마다 호출)은 최소 응답. 상세(버전·백업 상태)는 ?detail=1
+    if (!c.req.query('detail')) return c.json({ ok: true });
+    return c.json({
       ok: true,
       version: PKG.version,
       uptimeSec: Math.round(process.uptime()),
       telegramPolling: isTelegramPollingActive(),
       cloudBackup: getCloudPersistenceStatus()
-    })
-  );
+    });
+  });
 
   // Native Web Push (VAPID) Endpoints — works on Android PWA, PC Chrome, iOS Home Screen PWA
   app.get('/api/push/public-key', (c) => {
@@ -131,10 +134,19 @@ export function registerSystemRoutes(app) {
       aiHealth: getAiProviderHealth(),
       outsourcingRouting: describeRouting(db.settings)
     };
+    // 에이전트용: ?sections=missions,approvals 처럼 필요한 구역만 (전체 상태 1.7MB를 받지 않도록)
+    const onlyRaw = String(c.req.query('sections') || '').trim();
+    if (onlyRaw) {
+      const pick = {};
+      for (const k of onlyRaw.split(',').map((x) => x.trim()).filter(Boolean)) if (k in payload) pick[k] = payload[k];
+      c.header('Cache-Control', 'no-cache');
+      return c.json(pick);
+    }
+    const haveRaw = String(c.req.query('have') || '');
     // ETag·구역별 해시 계산은 POST 응답 변경분과 같은 함수로 (hub/state-sections.js)
     // - 시각 기록만 바뀐 것은 변경으로 보지 않음, 업무·협업·결재는 진행 중(~a)/3일 지난 끝난 것(~o)으로 나눔
-    const { etag, sectionHashes, sectionValues } = computeStateSections(payload);
-    const haveRaw = String(c.req.query('have') || '');
+    // - 12/3: ?have= (12/2판 화면)에는 목록용 가벼운 항목(긴 본문 300자)으로 계산·전송 → 새로고침 전 탭도 덜 받음
+    const { etag, sectionHashes, sectionValues } = computeStateSections(haveRaw ? liteCollections(payload) : payload);
     if (haveRaw) {
       const have = parseHave(haveRaw);
       const changed = Object.keys(sectionHashes).filter((k) => have[k] !== sectionHashes[k]);
@@ -156,11 +168,33 @@ export function registerSystemRoutes(app) {
     return c.json({ ...payload, __sectionHashes: sectionHashes });
   });
 
+  // 12/3 대역폭: 화면 동기화 — 화면이 가진 {구역: 해시}·{컬렉션: {id: 해시}}를 본문으로 보내면 바뀐 것만 돌려줌
+  // 요청 본문은 들어오는 트래픽이라 Render 과금 대상이 아님. 변화가 없으면 { sync: 1, changed: 0 } 수십 바이트.
+  app.post('/api/state/sync', async (c) => {
+    const body = await c.req.json().catch(() => ({}));
+    const db = loadDb();
+    if (ensureRoutines(db)) saveDb(db);
+    const payload = {
+      ...sanitizeStateForClient(db),
+      leadDesk: leadDeskStatus(db),
+      aiHealth: getAiProviderHealth(),
+      outsourcingRouting: describeRouting(db.settings)
+    };
+    const out = buildStateSync(payload, body || {});
+    const sizes = out._sizes || {};
+    delete out._sizes;
+    for (const [col, n] of Object.entries(sizes)) recordBandwidth(`detail|sync:${col}`, n);
+    for (const [k, v] of Object.entries(out.sections || {})) recordBandwidth(`detail|sync:${k}`, JSON.stringify(v ?? null).length);
+    c.header('Cache-Control', 'no-store');
+    return c.json(out);
+  });
+
   // 대역폭 절약(12/1): /api/state는 3일 지난 끝난 항목의 긴 본문을 줄여 보냄 → 화면에서 그 항목을 열 때 전문을 여기서 받음
+  // 12/3: 화면 목록은 모든 항목이 미리보기라 미션(보고서·이전 단계 이력)도 열 때 전문을 받음
   app.get('/api/items/:kind/:id', (c) => {
     const kind = c.req.param('kind');
     const id = c.req.param('id');
-    if (!['tasks', 'outsourcing', 'approvals'].includes(kind)) return c.json({ error: '지원하지 않는 항목입니다.' }, 400);
+    if (!['tasks', 'outsourcing', 'approvals', 'missions'].includes(kind)) return c.json({ error: '지원하지 않는 항목입니다.' }, 400);
     const db = loadDb();
     const item = (Array.isArray(db[kind]) ? db[kind] : []).find((x) => x && x.id === id);
     if (!item) return c.json({ error: '항목을 찾을 수 없습니다.' }, 404);
