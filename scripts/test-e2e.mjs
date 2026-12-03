@@ -3796,6 +3796,21 @@ async function runTests() {
       await fetch(`${BASE}/api/missions/${bwMission.mission.id}`, { method: 'DELETE' });
     }
 
+    // 48. 배포·백업 일정(12/3): 자정 정기 배포 + 수동 배포 API, 백업 하루 1회 모드
+    {
+      const dep = await (await rawFetch(`${BASE}/api/ops/deploy`)).json();
+      assert.equal(dep.ok, true, 'deploy status responds');
+      assert.equal(dep.hookConfigured, false, 'no deploy hook in CI');
+      assert.ok(Date.parse(dep.nextAt) > Date.now(), 'next scheduled deploy is in the future');
+      assert.equal(dep.backup?.mode, 'daily', 'cloud backup runs once a day by default');
+      const depPost = await rawFetch(`${BASE}/api/ops/deploy`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      assert.equal(depPost.status, 400, 'manual deploy without a hook is refused');
+      assert.ok(String((await depPost.json()).error || '').includes('배포 훅'), 'the refusal explains the missing hook');
+      const { nextKstMidnight } = await import('../src/hub/deploy-schedule.js');
+      assert.equal(new Date(nextKstMidnight(Date.parse('2026-12-03T05:00:00Z'))).toISOString(), '2026-12-03T15:00:00.000Z', 'next midnight is 00:00 KST');
+      assert.equal(new Date(nextKstMidnight(Date.parse('2026-12-03T15:30:00Z'))).toISOString(), '2026-12-04T15:00:00.000Z', 'just after midnight waits for the next one');
+    }
+
     // Clean reset after tests
     await fetch(`${BASE}/api/reset`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: 'RESET-ALL-DATA' }) });
     console.log('✅ All AI CEO Hub E2E tests (REST + Continuous Project Loop + Team Lead Chat + Official MCP SDK + Async Pickle HTTPS Inbox + Heartbeat + Cascade Delete + Web Push + Telegram) passed!');

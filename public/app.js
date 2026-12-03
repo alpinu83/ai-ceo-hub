@@ -2359,10 +2359,17 @@ const CODE_STATUS_LABELS = {
   revision: ['badge-neutral', '수정 지시됨', '수정 지시를 반영해 새 변경안을 다시 올립니다.']
 };
 
+// 12/3: CEO Office 자체 PR은 머지 즉시가 아니라 자정 정기 배포(또는 설정 → 지금 배포) 때 반영
+function codeStatusLabel(apr) {
+  const st = apr?.codeChange?.status;
+  if (st === 'merged' && /ai-ceo-hub/.test(String(apr?.repo || ''))) return ['badge-blue', '머지 완료 · 자정 배포 대기', '오늘 자정 정기 배포(급하면 설정 → 기본 → 지금 배포) 때 라이브에 반영됩니다.'];
+  return CODE_STATUS_LABELS[st] || null;
+}
+
 function renderCodeChangeStatus(apr) {
   const cc = apr?.codeChange;
   if (!cc?.status) return '';
-  const [cls, label, desc] = CODE_STATUS_LABELS[cc.status] || ['badge-neutral', cc.status, ''];
+  const [cls, label, desc] = codeStatusLabel(apr) || ['badge-neutral', cc.status, ''];
   const showError = ['failed', 'ci_failed', 'merge_failed', 'deploy_failed', 'needs_review'].includes(cc.status);
   const detail = (showError ? cc.error : '') || cc.note || '';
   const sha = cc.mergeSha ? ` · 커밋 ${String(cc.mergeSha).slice(0, 7)}` : '';
@@ -2490,7 +2497,7 @@ function renderApprovalsView() {
         return `<button type="button" class="queue-item ${sel} ${isPending ? 'pending-stripe' : ''}" data-select-approval="${esc(a.id)}">
           <div class="queue-item-meta">
             <span class="badge badge-blue" style="max-width:75%;overflow:hidden;text-overflow:ellipsis;">${esc(msnLabel)}</span>
-            <span class="mono">${isCodeApprovalClient(a) ? `<span class="badge ${(CODE_STATUS_LABELS[a.codeChange?.status] || ['badge-green'])[0]}">${esc((CODE_STATUS_LABELS[a.codeChange?.status] || ['', '실코드'])[1])}</span>` : a.estimatedCostKRW > 0 ? formatKRW(a.estimatedCostKRW) : '무료'}</span>
+            <span class="mono">${isCodeApprovalClient(a) ? `<span class="badge ${(codeStatusLabel(a) || ['badge-green'])[0]}">${esc((codeStatusLabel(a) || ['', '실코드'])[1])}</span>` : a.estimatedCostKRW > 0 ? formatKRW(a.estimatedCostKRW) : '무료'}</span>
           </div>
           <div class="queue-item-title">${esc(cleanInhouseCopy(a.title))}</div>
           <div class="queue-item-meta">
@@ -3842,8 +3849,64 @@ function readSkillSettingsFromForm() {
   };
 }
 
+// 12/3: 설정 → 기본 "서버 배포 · 백업" 카드 (매일 자정 정기 배포 + 대표님 수동 배포)
+let deployStatusLoadedAt = 0;
+let deployInfo = null;
+async function loadDeployStatus(force = false) {
+  const el = document.getElementById('deploy-status');
+  if (!el || runtimeMode !== 'server') return;
+  if (!force && Date.now() - deployStatusLoadedAt < 60000) return;
+  deployStatusLoadedAt = Date.now();
+  try {
+    deployInfo = await api(`/api/ops/deploy${force ? '?fresh=1' : ''}`);
+  } catch (err) {
+    el.textContent = `배포 상태를 불러오지 못했습니다: ${err.message}`;
+    return;
+  }
+  renderDeployCard();
+}
+function renderDeployCard() {
+  const el = document.getElementById('deploy-status');
+  const btn = document.getElementById('btn-deploy-now');
+  if (!el || !deployInfo) return;
+  const d = deployInfo;
+  const p = d.pending || {};
+  const fmt = (iso) => (iso ? new Date(iso).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) : '-');
+  const lines = [];
+  lines.push(`지금 버전 ${p.running || '-'} · 다음 정기 배포 ${fmt(d.nextAt)}`);
+  if (p.error) lines.push(`배포 대기 확인 불가: ${p.error}`);
+  else if (p.ahead === 0) lines.push('배포 대기 수정 없음 (지금 버전이 최신)');
+  else if (p.ahead > 0) lines.push(`배포 대기 수정 ${p.ahead}건${(p.commits || []).length ? `: ${p.commits.slice(0, 5).map((c) => c.title).join(' / ')}` : ''}`);
+  if (d.lastTriggeredAt) lines.push(`마지막 배포 요청 ${fmt(d.lastTriggeredAt)} (${d.lastTriggeredBy === 'ceo' ? '대표님 수동' : '자정 정기'}, ${d.lastResult === 'requested' ? '요청됨' : d.lastResult || '-'})`);
+  if (d.backup?.lastUploadAt) lines.push(`이 서버의 마지막 백업 ${fmt(d.backup.lastUploadAt)}`);
+  if (!d.hookConfigured) lines.push('배포 훅이 아직 설정되지 않아 지금 배포를 쓸 수 없습니다.');
+  el.innerHTML = lines.map((l) => `<div>${esc(l)}</div>`).join('');
+  if (btn) {
+    btn.disabled = !d.hookConfigured || p.ahead === 0;
+    const sp = btn.querySelector('span');
+    if (sp) sp.textContent = p.ahead > 0 ? `지금 배포 (${p.ahead}건)` : '지금 배포';
+  }
+}
+document.addEventListener('click', async (e) => {
+  if (e.target.closest?.('#btn-deploy-refresh')) {
+    loadDeployStatus(true);
+    return;
+  }
+  if (!e.target.closest?.('#btn-deploy-now')) return;
+  const n = deployInfo?.pending?.ahead;
+  if (!confirm(`쌓인 수정${n ? ` ${n}건` : ''}을 지금 배포할까요?\n배포하는 1~3분 동안 화면·봇 연결이 잠깐 끊길 수 있습니다. (백업은 배포 직전에 한 번 올라갑니다)`)) return;
+  try {
+    const res = await api('/api/ops/deploy', { method: 'POST', body: '{}' });
+    toast(res?.ok ? '배포를 요청했습니다. 2~3분 뒤 새 버전으로 바뀝니다.' : res?.error || '배포 요청 실패', !res?.ok);
+  } catch (err) {
+    toast(err.message, true);
+  }
+  loadDeployStatus(true);
+});
+
 function renderIntegrationsView() {
   const s = state.settings;
+  loadDeployStatus();
   document.getElementById('set-company-name').value = s.companyName || '';
   document.getElementById('set-ceo-name').value = s.ceoName || '';
   renderLeadEngineSettings();

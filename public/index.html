@@ -495,6 +495,15 @@
           <!-- TAB 1: PURE SUMMARY ONLY -->
           <!-- TAB 0: 기본 (조직명·전역 지침·팀장 추진·스킬·회사 기억) -->
           <div class="hub-panel" id="hub-panel-general">
+          <div class="card" id="deploy-card">
+            <div class="provider-head"><h3>서버 배포 · 백업</h3></div>
+            <p class="field-label" style="margin:6px 0 8px;">코드 수정은 머지돼도 바로 배포하지 않고 매일 자정(한국 시간)에 한 번 모아서 배포합니다. 급한 수정은 아래 "지금 배포"로 그때까지 쌓인 수정을 바로 배포합니다. 클라우드 백업은 하루 1회(배포가 있으면 배포 직전, 없으면 자정)만 올립니다.</p>
+            <div id="deploy-status" class="field-label" style="line-height:1.7;">확인 중…</div>
+            <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-primary" id="btn-deploy-now"><span>지금 배포</span></button>
+              <button type="button" class="btn" id="btn-deploy-refresh"><span>새로 확인</span></button>
+            </div>
+          </div>
           <div class="card" id="agent-panel-general">
             <div class="provider-head"><h3>기본 정보</h3></div>
             <div class="form-row-two" style="margin-top:12px;">
@@ -1038,6 +1047,6 @@
   </nav>
 
   <div class="toast-region" id="toast-region" aria-live="polite"></div>
-  <script type="module" src="./app.js?v=20261203c"></script>
+  <script type="module" src="./app.js?v=20261204a"></script>
 </body>
 </html>

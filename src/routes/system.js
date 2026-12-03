@@ -1,7 +1,7 @@
 // routes/system.js: server.js에서 분리 (HTTP 라우트)
 import { buildCeoInbox, sendInboxTelegram } from '../hub/ceo-inbox.js';
 import { MCP_TOOL_CATALOG } from '../mcp.js';
-import { allowDataWipeOnce, listBackupRevisions, restoreBackupRevision, createDefaultState, flushCloudBackup, getCloudPersistenceStatus, loadDb, sanitizeStateForClient, saveDb } from '../store.js';
+import { allowDataWipeOnce, backupPolicy, listBackupRevisions, restoreBackupRevision, createDefaultState, flushCloudBackup, getCloudPersistenceStatus, loadDb, sanitizeStateForClient, saveDb } from '../store.js';
 import { describeRouting } from '../outsourcing.js';
 import { ensureVapidKeys, sendWebPushNotification } from '../push.js';
 import crypto from 'node:crypto';
@@ -19,6 +19,7 @@ import { getTelegramCallbacks } from '../hub/ceo-chat.js';
 import { runLeadFollowUp } from '../hub/lead-ops.js';
 import { leadDeskStatus } from '../lead-desk.js';
 import { buildStateSync, computeStateSections, parseHave } from '../hub/state-sections.js';
+import { deployStatus, pendingDeploy, triggerDeploy } from '../hub/deploy-schedule.js';
 import { recordBandwidth } from '../hub/bandwidth.js';
 
 // Deploy & Open-source Config Exports
@@ -31,6 +32,20 @@ export const EXPORT_FILES = {
 
 export function registerSystemRoutes(app) {
   // Health Check (for Railway, Render, Docker)
+  // 12/3: 배포는 매일 자정 한 번 + 설정의 "지금 배포"(대표님 수동). 백업은 하루 1회(배포 종료 직전 또는 자정)
+  app.get('/api/ops/deploy', async (c) => {
+    const db = loadDb();
+    const pending = await pendingDeploy(db, { fresh: c.req.query('fresh') === '1' });
+    return c.json({ ok: true, ...deployStatus(db), pending, backup: backupPolicy() });
+  });
+  app.post('/api/ops/deploy', async (c) => {
+    const db = loadDb();
+    const pending = await pendingDeploy(db, { fresh: true });
+    if (pending.ahead === 0) return c.json({ ok: false, error: '배포할 새 수정이 없습니다. 지금 버전이 최신입니다.', pending }, 409);
+    const res = await triggerDeploy({ by: 'ceo', reason: pending.ahead ? `쌓인 수정 ${pending.ahead}건` : '수동 배포' });
+    return c.json({ ...res, pending }, res.ok ? 200 : 400);
+  });
+
   app.get('/api/health', (c) => {
     // 12/3 대역폭: 상태 점검(Render·화면 probeHealth는 ok만 봄, 수 초마다 호출)은 최소 응답. 상세(버전·백업 상태)는 ?detail=1
     if (!c.req.query('detail')) return c.json({ ok: true });
