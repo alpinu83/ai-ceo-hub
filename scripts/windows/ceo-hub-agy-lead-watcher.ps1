@@ -1,7 +1,8 @@
 #Requires -Version 5.1
 <#
   CEO Hub <-> Local Antigravity (agy) Daytime Team Lead Watcher (Lead Desk)
-  - Polls GET /api/lead-jobs?worker=agy_lead every 30s (pure HTTP, 0 AI cost; poll itself keeps 3-min onDuty signal)
+  - Polls GET /api/lead-jobs?worker=agy_lead every 60s (pure HTTP, 0 AI cost; poll itself keeps 3-min onDuty signal)
+  - Bandwidth (Render 5GB/month): gzip responses + ETag/If-None-Match (unchanged list = empty 304 reply, last list reused)
   - Separate from coding watcher: uses Local\CeoHubAgyLeadWatcherMutex and %LOCALAPPDATA%\CeoHubAgyLeadWatcher
   - Reuses existing Windows DPAPI token from %LOCALAPPDATA%\CeoHubAgyWatcher\mcp-token.dpapi
   - Processes open lead jobs oldest-first, 1 at a time:
@@ -12,7 +13,7 @@
 #>
 param(
   [switch]$CheckOnce,
-  [int]$IntervalSeconds = 30,
+  [int]$IntervalSeconds = 60,
   [int]$MaxJobMinutes = 5
 )
 
@@ -110,16 +111,21 @@ function Save-State([hashtable]$FailedMap) {
   Set-Content -Path $StateFile -Value $payload -Encoding UTF8
 }
 
-function Invoke-Utf8JsonRequest([string]$Method, [string]$Uri, [hashtable]$Headers, [string]$BodyJson = '') {
+# -IfNoneMatch: ETag of the last 200 reply. Unchanged -> Ok=$true, NotModified=$true, Data=$null (caller reuses its last Data).
+function Invoke-Utf8JsonRequest([string]$Method, [string]$Uri, [hashtable]$Headers, [string]$BodyJson = '', [string]$IfNoneMatch = '') {
   $req = [System.Net.HttpWebRequest]::Create($Uri)
   $req.Method = $Method
   $req.Timeout = 15000
   $req.ReadWriteTimeout = 15000
+  # Sends Accept-Encoding: gzip, deflate and decompresses transparently (CEO Hub gzips JSON)
+  $req.AutomaticDecompression = [System.Net.DecompressionMethods]::GZip -bor [System.Net.DecompressionMethods]::Deflate
+  $req.UserAgent = 'ceo-hub-agy-lead-watcher'
   foreach ($k in $Headers.Keys) {
     if ($k -eq 'Accept') { $req.Accept = $Headers[$k] }
     elseif ($k -eq 'Content-Type') { $req.ContentType = $Headers[$k] }
     else { $req.Headers.Add($k, $Headers[$k]) }
   }
+  if ($IfNoneMatch) { $req.Headers.Add('If-None-Match', $IfNoneMatch) }
   if ($Method -ne 'GET' -and $Method -ne 'HEAD') {
     if (-not $req.ContentType) { $req.ContentType = 'application/json; charset=utf-8' }
     $bytes = [System.Text.Encoding]::UTF8.GetBytes($BodyJson)
@@ -135,6 +141,10 @@ function Invoke-Utf8JsonRequest([string]$Method, [string]$Uri, [hashtable]$Heade
     $res = $req.GetResponse()
     try {
       $statusCode = [int]$res.StatusCode
+      $etag = [string]$res.Headers['ETag']
+      if ($statusCode -eq 304) {
+        return [PSCustomObject]@{ Ok = $true; Status = 304; Data = $null; Error = ''; ETag = $etag; NotModified = $true }
+      }
       $reader = New-Object System.IO.StreamReader($res.GetResponseStream(), [System.Text.Encoding]::UTF8)
       try {
         $raw = $reader.ReadToEnd()
@@ -142,7 +152,7 @@ function Invoke-Utf8JsonRequest([string]$Method, [string]$Uri, [hashtable]$Heade
         if ($raw) {
           try { $parsed = ($raw | ConvertFrom-Json) } catch { }
         }
-        return [PSCustomObject]@{ Ok = $true; Status = $statusCode; Data = $parsed; Error = '' }
+        return [PSCustomObject]@{ Ok = $true; Status = $statusCode; Data = $parsed; Error = ''; ETag = $etag; NotModified = $false }
       } finally {
         $reader.Dispose()
       }
@@ -153,8 +163,15 @@ function Invoke-Utf8JsonRequest([string]$Method, [string]$Uri, [hashtable]$Heade
     $statusCode = 0
     $errMsg = $_.Exception.Message
     if ($_.Exception.Response) {
+      $httpRes = $_.Exception.Response
+      # .NET Framework (PS 5.1) raises 304 Not Modified as a WebException: nothing changed since -IfNoneMatch
+      if ([int]$httpRes.StatusCode -eq 304) {
+        $etag304 = [string]$httpRes.Headers['ETag']
+        if (-not $etag304) { $etag304 = $IfNoneMatch }
+        try { $httpRes.Close() } catch { }
+        return [PSCustomObject]@{ Ok = $true; Status = 304; Data = $null; Error = ''; ETag = $etag304; NotModified = $true }
+      }
       try {
-        $httpRes = $_.Exception.Response
         $statusCode = [int]$httpRes.StatusCode
         $reader = New-Object System.IO.StreamReader($httpRes.GetResponseStream(), [System.Text.Encoding]::UTF8)
         try {
@@ -170,7 +187,7 @@ function Invoke-Utf8JsonRequest([string]$Method, [string]$Uri, [hashtable]$Heade
         }
       } catch { }
     }
-    return [PSCustomObject]@{ Ok = $false; Status = $statusCode; Data = $null; Error = $errMsg }
+    return [PSCustomObject]@{ Ok = $false; Status = $statusCode; Data = $null; Error = $errMsg; ETag = ''; NotModified = $false }
   }
 }
 
@@ -305,6 +322,8 @@ function Send-AgyUsageSnapshot([hashtable]$Body) {
   $req.Method = 'POST'
   $req.Timeout = 10000
   $req.ReadWriteTimeout = 10000
+  $req.AutomaticDecompression = [System.Net.DecompressionMethods]::GZip -bor [System.Net.DecompressionMethods]::Deflate
+  $req.UserAgent = 'ceo-hub-agy-lead-watcher'
   $req.Accept = 'application/json'
   $req.ContentType = 'application/json; charset=utf-8'
   $req.Headers.Add('Authorization', "Bearer $($script:UsageToken)")
@@ -479,6 +498,9 @@ try {
   $backoffSec = $IntervalSeconds
   $consecutiveErrors = 0
   $failCooldownMs = 3L * 60L * 1000L
+  # Last 200 reply of the poll (ETag + parsed list). An unchanged list comes back as an empty 304 and this copy is reused.
+  $lastPollEtag = ''
+  $lastPollData = $null
 
   while ($true) {
     $processedJob = $false
@@ -490,7 +512,8 @@ try {
         Authorization = "Bearer $token"
         Accept        = 'application/json'
       }
-      $pollRes = Invoke-Utf8JsonRequest -Method 'GET' -Uri $pollUrl -Headers $headers
+      $pollInm = if ($null -ne $lastPollData) { $lastPollEtag } else { '' }
+      $pollRes = Invoke-Utf8JsonRequest -Method 'GET' -Uri $pollUrl -Headers $headers -IfNoneMatch $pollInm
       if (-not $pollRes.Ok) {
         throw "GET /api/lead-jobs failed (HTTP $($pollRes.Status)): $($pollRes.Error)"
       }
@@ -498,7 +521,18 @@ try {
       $consecutiveErrors = 0
       $backoffSec = $IntervalSeconds
 
-      $resp = $pollRes.Data
+      if ($pollRes.NotModified -and ($null -ne $lastPollData)) {
+        $resp = $lastPollData
+      } else {
+        $resp = $pollRes.Data
+        if ($pollRes.ETag -and ($null -ne $resp)) {
+          $lastPollEtag = [string]$pollRes.ETag
+          $lastPollData = $resp
+        } else {
+          $lastPollEtag = ''
+          $lastPollData = $null
+        }
+      }
       $jobs = @()
       if ($resp -and $resp.jobs) { $jobs = @($resp.jobs) }
       $openJobs = @($jobs | Where-Object { $_.status -eq 'open' } | Sort-Object { $_.createdAt })
