@@ -152,7 +152,8 @@ export function isCodeApproval(db, apr) {
 
 export function deployLabelFor(repo = '') {
   if (repo.includes('kr-calc-hub')) return 'korea-tax-cal.com 라이브 빌드·배포(GitHub Actions)';
-  if (repo.includes('ai-ceo-hub')) return 'CEO Office(Render) 라이브 배포';
+  // 12/3: CEO Office는 머지 즉시가 아니라 매일 자정(또는 설정의 "지금 배포") 배포
+  if (repo.includes('ai-ceo-hub')) return 'CEO Office(Render) 배포는 오늘 자정 정기 배포(급하면 설정 → 지금 배포)';
   if (repo.includes('github.io')) return 'GitHub Pages 배포';
   return `${repo} 자동 배포`;
 }
@@ -858,14 +859,14 @@ export async function mergeApprovedPr(aprId, attempt = 1) {
     appendLog(
       db,
       'IT 유지보수팀',
-      `CEO 승인 → [${apr.repo}] PR #${apr.prNumber} main 머지 완료 (${sha7}). ${label} 진행 중.`,
+      `CEO 승인 → [${apr.repo}] PR #${apr.prNumber} main 머지 완료 (${sha7}). ${label}${String(apr.repo || '').includes('ai-ceo-hub') ? '' : ' 진행 중'}.`,
       'success'
     );
     itTeamMessage(
       db,
       apr.missionId,
-      '머지 완료 · 배포 중',
-      `[${apr.repo}] PR #${apr.prNumber}을 main에 머지했습니다 (${sha7}). ${label}가 시작됐고, 배포 결과는 확인되는 대로 보고드리겠습니다.${pcSyncReq ? ' PC 감시기 업데이트·재시작도 Aside에 자동 전달했습니다.' : ''}`
+      String(apr.repo || '').includes('ai-ceo-hub') ? '머지 완료 · 자정 배포 대기' : '머지 완료 · 배포 중',
+      `[${apr.repo}] PR #${apr.prNumber}을 main에 머지했습니다 (${sha7}). ${String(apr.repo || '').includes('ai-ceo-hub') ? `${label}에 반영됩니다.` : `${label}가 시작됐고, 배포 결과는 확인되는 대로 보고드리겠습니다.`}${pcSyncReq ? ' PC 감시기 업데이트·재시작도 Aside에 자동 전달했습니다.' : ''}`
     );
     saveDb(db);
     await flushCloudBackup(db);
@@ -963,7 +964,7 @@ export async function watchAndReportDeployment(aprId) {
       db,
       apr.missionId,
       '배포 완료 확인',
-      `[${apr.repo}] ${sha7} 배포 워크플로가 모두 성공했습니다 (${runNames}).${isSelf ? ' Render는 새 이미지로 재시작 중이며, 재기동 후 버전을 다시 확인합니다.' : ''}`
+      `[${apr.repo}] ${sha7} 배포 워크플로가 모두 성공했습니다 (${runNames}).${isSelf ? ' 실제 서버 반영은 오늘 자정 정기 배포(급하면 설정 → 지금 배포) 때이며, 반영되면 "라이브 배포 완료"로 바뀝니다.' : ''}`
     );
     const doneText = `[완료] "${apr.title}"\n${apr.repo} ${prLabel}이 main에 합쳐지고 배포까지 끝났습니다 (커밋 ${sha7}).${liveUrl}\n추가로 바꿀 점이 있으면 말씀해 주세요.`;
     leadMessage(db, apr.missionId, '작업 완료 보고', doneText, 'plan');
