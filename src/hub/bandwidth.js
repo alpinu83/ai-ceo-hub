@@ -47,7 +47,8 @@ function prune() {
 }
 
 export function recordBandwidth(key, bytes, { is304 = false, down = 0 } = {}) {
-  restore();
+  // 12/3: 여기서 restore()를 부르면 부팅 중 Gist 복원 fetch가 기록되는 순간 빈 로컬 DB를 읽어 '복원 완료'로 굳고
+  // 10분 뒤 저장이 이전 기록을 덮어씀(재시작 전 기록 유실). 복원은 startBandwidthPersistence(클라우드 복원 뒤)에서만.
   const h = hourOf();
   let m = buckets.get(h);
   if (!m) {
@@ -103,7 +104,8 @@ export function bandwidthMeter() {
     await next();
     try {
       const { pathname } = new URL(c.req.url);
-      const key = `res|${routeGroup(c.req.method, pathname)}|${clientOf(c.req.header('user-agent'))}`;
+      const tag = String(c.req.header('x-client') || '').replace(/[^a-z0-9_.-]/gi, '').slice(0, 24);
+      const key = `res|${routeGroup(c.req.method, pathname)}|${tag || clientOf(c.req.header('user-agent'))}`;
       const res = c.res;
       const is304 = res.status === 304;
       if (!res.body) {
@@ -196,7 +198,9 @@ export function persistBandwidth() {
 }
 
 export function startBandwidthPersistence() {
+  // server.listen 뒤(클라우드 복원 완료 후) 호출됨: 저장된 기록을 지금까지 메모리에 쌓인 값과 합침
   restore();
+  dirty = true;
   setInterval(persistBandwidth, 10 * 60 * 1000).unref?.();
 }
 
@@ -221,6 +225,13 @@ export function bandwidthReport(hours = 24) {
     if (hour < since) continue;
     const t = { hour: kstHour(hour), responseMB: 0, requests: 0, n304: 0, outboundUpMB: 0, outboundDownMB: 0 };
     for (const [k, r] of m) {
+      if (k.startsWith('detail|')) {
+        const agg = rows.get(k) || { req: 0, bytes: 0, n304: 0, down: 0 };
+        agg.req += r.req;
+        agg.bytes += r.bytes;
+        rows.set(k, agg);
+        continue;
+      }
       if (k.startsWith('res|')) {
         t.responseMB += r.bytes;
         t.requests += r.req;
@@ -245,7 +256,13 @@ export function bandwidthReport(hours = 24) {
     t.outboundDownMB = mb(t.outboundDownMB);
     byHour.push(t);
   }
+  const detail = [...rows]
+    .filter(([k]) => k.startsWith('detail|'))
+    .map(([k, r]) => ({ what: k.slice(7), times: r.req, rawMB: mb(r.bytes), avgKB: Math.round((r.bytes / Math.max(1, r.req) / 1024) * 10) / 10 }))
+    .sort((a, b) => b.rawMB - a.rawMB)
+    .slice(0, 30);
   const top = [...rows]
+    .filter(([k]) => !k.startsWith('detail|'))
     .map(([k, r]) => {
       const [dir, group, client] = k.split('|');
       return {
@@ -269,10 +286,11 @@ export function bandwidthReport(hours = 24) {
   return {
     hours: h,
     since: new Date(since).toISOString(),
-    note: '응답 = 압축 후 본문 + 헤더 추정 260B(배포로 재시작돼도 10분 단위로 이어서 기록). 외부 요청 = 서버가 보낸 본문 + 헤더 추정 400B, 받은 양(downMB)은 content-length 기준. 계측 시작 이전 구간은 비어 있음.',
+    note: '응답 = 압축 후 본문 + 헤더 추정 260B(배포로 재시작돼도 10분 단위로 이어서 기록). 외부 요청 = 서버가 보낸 본문 + 헤더 추정 400B, 받은 양(downMB)은 content-length 기준. detail = 화면 동기화(/api/state/sync)가 보낸 컬렉션별 압축 전 크기(합계에 포함 안 됨). 클라이언트 칸은 x-client 헤더가 있으면 그 값.',
     totals: { responseMB: mb(resBytes), requests: resReq, outboundUpMB: mb(outUp), outboundDownMB: mb(outDown) },
     byHour,
     top,
+    detail,
     table
   };
 }
