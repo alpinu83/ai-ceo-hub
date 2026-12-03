@@ -6,7 +6,7 @@ import { opsCycle, requestOpsCycle } from './lead-ops.js';
 import { runOpinionPanels } from './opinion-panel.js';
 import { autoStartLiveMissionTasks, updateMissionStatus } from './missions.js';
 import { appendLog } from '../store.js';
-import { botConnected, getLeadSettings, isAgentExhausted, pickBotOrDevMember } from '../lead-engine.js';
+import { botConnected, getLeadSettings, isAgentExhausted, isNaverLoginTask, pickBotOrDevMember } from '../lead-engine.js';
 import { buildDispatchPrompt } from '../orchestrator.js';
 import { DEV_TEAM, dispatchDevTeamTask } from './dev-policy.js';
 import { leadSay } from './missions.js';
@@ -53,6 +53,7 @@ export async function postLeadChatAnswer(jobId, refs = {}) {
   return msg;
 }
 
+const MUSE_STALE_MS = 3 * 3600 * 1000;
 const STALE_BRIDGE_MS = 45 * 60 * 1000; // 오프라인 봇이 45분 동안 가져가지 않으면 즉시 재배정
 const STUCK_BRIDGE_MS = 2 * 3600 * 1000; // 접속은 하는데 2시간째 처리 안 하면 즉시 재배정
 const nudgedAt = new Map();
@@ -93,9 +94,23 @@ function rebalanceBridgeTasks(db) {
     if (t.status !== 'awaiting_bridge') continue;
     if (t.category === 'opinion') continue; // 의견 패널은 마감까지 기다릴 뿐 다른 팀원에게 넘기지 않음
     const age = now - Date.parse(t.updatedAt || t.createdAt);
-    if (age < STALE_BRIDGE_MS) continue;
+    // 12/3: Meta Muse는 실시간이 아니라 앱이 정해진 때(일정·대표님이 열 때) MCP로 업무를 확인함 → 3시간 기준
+    const isMuse = t.assigneeId === 'agent_muse';
+    if (age < (isMuse ? MUSE_STALE_MS : STALE_BRIDGE_MS)) continue;
     const ag = db.agents.find((a) => a.id === t.assigneeId);
-    const offline = seenH(t.assigneeId) > 1;
+    const offline = seenH(t.assigneeId) > (isMuse ? 3 : 1);
+    // 네이버 로그인 업무는 Muse 전담: 다른 봇에게 넘기지 않고 한 번만 알림 (Cue·피클은 네이버에 로그인할 수 없음)
+    if (isMuse && isNaverLoginTask(t)) {
+      if (!t.museWaitNotified) {
+        t.museWaitNotified = new Date().toISOString();
+        const mission0 = db.missions.find((m) => m.id === t.missionId);
+        const seenAt = db.agentConnections?.agent_muse?.lastSeenAt;
+        const seenTxt = seenAt ? new Date(seenAt).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Seoul' }) : '기록 없음';
+        if (mission0) leadSay(db, mission0, 'Muse 대기', `"${t.title}"은(는) 네이버 로그인이 필요해 Meta Muse만 할 수 있어 다른 팀원에게 넘기지 않고 기다립니다. (Muse 마지막 업무함 확인 ${seenTxt}) 급하면 Muse 앱을 열어 "CEO Office 업무 확인"을 요청해 주세요.`);
+        changed += 1;
+      }
+      continue;
+    }
     if (!offline && age < STUCK_BRIDGE_MS) continue;
     if (Number(t.botHandoffs || 0) >= 2) continue;
     t.triage = t.triage || { retries: 0, tried: [] };

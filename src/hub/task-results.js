@@ -231,6 +231,18 @@ export function escalateTask(db, task, agent, mission, reason, { botReply = '', 
 }
 
 /** 게시 업무 → Meta Muse 직행. 이미 Muse가 맡았던 일이면 협업 큐 대신 'Muse 확인 필요'로 보류 */
+/** 회의실 한 줄 보고용: 길면 마지막 문장 끝(다./요./. 등)에서 자르고, 문장 끝이 없으면 단어 경계에서 "…" */
+export function clipAtSentence(text = '', max = 220) {
+  const s = String(text || '').replace(/\s+/g, ' ').trim();
+  if (s.length <= max) return s;
+  const head = s.slice(0, max);
+  const ends = [...head.matchAll(/(?:다|요|함|음|됨|임)?[.!?。](?=\s|$)/g)].map((m) => m.index + m[0].length);
+  const cut = ends.length ? ends[ends.length - 1] : 0;
+  if (cut >= max * 0.4) return `${head.slice(0, cut)} …`;
+  const sp = head.lastIndexOf(' ');
+  return `${head.slice(0, sp > max * 0.6 ? sp : max)} …`;
+}
+
 export function routePublishTaskToMuse(db, task, mission, reason = '') {
   const muse = (db.agents || []).find((a) => a.id === 'agent_muse' && a.active && !a.retired);
   if (!muse) return null;
@@ -448,11 +460,15 @@ export async function processTaskResult(db, task, agent, mission, res, { skipRev
 
   // 4) 회의실 한 줄 보고
   if (message && mission && agent) {
-    const firstLine = task.output
-      .split('\n')
-      .find((l) => l.trim() && !l.startsWith('#') && !l.startsWith('|') && !l.startsWith('>'))
-      ?.replace(/^[-*]\s*/, '')
-      .slice(0, 140);
+    // 12/3: 140자에서 문장 중간이 잘려 보이던 문제(Cue처럼 첫 줄이 긴 보고) → 팀장 요약이 있으면 그걸, 없으면 문장 끝에서 자르고 "…" 표시
+    const rawFirst =
+      String(task.review?.executiveSummary || '').trim().split('\n').find((l) => l.trim()) ||
+      String(task.output || '')
+        .split('\n')
+        .find((l) => l.trim() && !l.startsWith('#') && !l.startsWith('|') && !l.startsWith('>'))
+        ?.replace(/^[-*]\s*/, '') ||
+      '';
+    const firstLine = clipAtSentence(rawFirst, 220);
     appendMessage(db, {
       missionId: mission.id,
       senderId: agent.id,
