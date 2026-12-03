@@ -3104,6 +3104,32 @@ async function runTests() {
       };
       assert.equal(unstickStaleWaitingMilestone(mockDb, manualWaitMission, now), null, 'CEO manualWaitUntil milestone must not be auto-cleared');
 
+      // 40a. 대기 기한이 지난 waiting 마일스톤은 감시기가 운영 사이클을 다시 돌려야 함 (12/3 쇼츠: 13:00 대기 후 4시간+ 정지)
+      const { isWaitingMilestoneExpired } = await import('../src/hub/lead-ops.js');
+      const expiredWaitMission = {
+        id: 'm_expired_wait',
+        title: '유튜브 쇼츠',
+        mode: 'project',
+        status: 'in_progress',
+        plan: {
+          milestones: [
+            { id: 'ms_done', title: '이전 단계', status: 'done' },
+            {
+              id: 'ms_exp',
+              title: '공개 쇼츠 전수 지표 실측 및 구독·좋아요 정체 판정',
+              doneWhen: '구독자 15명 이상 달성 및 좋아요 순증 유지 확인 시 완료',
+              status: 'waiting',
+              waitUntil: new Date(now - 3 * 3600 * 1000).toISOString(),
+              manualWaitUntil: true
+            }
+          ]
+        }
+      };
+      assert.equal(isWaitingMilestoneExpired(expiredWaitMission, now), true, 'waiting milestone past its waitUntil must be resumed by the watchdog');
+      assert.equal(isWaitingMilestoneExpired(realWaitMission, now), false, 'waiting milestone before its waitUntil must stay waiting');
+      assert.equal(isWaitingMilestoneExpired(manualWaitMission, now), false, 'CEO manual future wait must stay waiting');
+      assert.equal(isWaitingMilestoneExpired({ plan: { milestones: [{ id: 'x', status: 'todo' }] } }, now), false, 'non-waiting milestone is not an expired wait');
+
       // 40b. 오프라인 pinnedWorker 2h+ 미착수 → 온라인 대체 개발자 자동 이관
       const { autoFallbackStalledPinned } = await import('../src/hub/outsourcing-bridge.js');
       const fbDb = {
