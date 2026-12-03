@@ -1,4 +1,5 @@
 import { timingSafeEqual } from 'node:crypto';
+import { gzipSync } from 'node:zlib';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
@@ -66,6 +67,150 @@ export function findRepoMission(db, repo = '') {
 // 정적 import 대신 도구 호출 시점에 불러옴 (부팅 시 순환 import로 taskResultHandler가 초기화 전 접근되는 것 방지)
 const loadShortsHelpers = () => import('./hub/lead-ops.js');
 
+// 12/3 대역폭: 봇이 지금 손댈 수 없는 업무(끝난 업무, 제출 후 팀장 검수·CEO 결재 대기)에는 긴 지시서를 다시 보내지 않고 설명도 앞부분만.
+// 보완 요청이 오면 actionRequired가 revise_and_resubmit으로 바뀌어 지시서가 다시 붙음. 봇 수신함(routes/agent-inbox.js)도 같은 규칙.
+const BOT_WAIT_ACTIONS = new Set(['wait_for_lead_review', 'wait_for_ceo_approval']);
+const BOT_CLOSED_STATUSES = new Set(['completed', 'rejected', 'cancelled', 'failed']);
+export function botCanActOnTask(task, fb) {
+  return Boolean(task) && !BOT_CLOSED_STATUSES.has(task.status) && !BOT_WAIT_ACTIONS.has(fb?.actionRequired);
+}
+export function clipBotText(s, n = 300) {
+  return typeof s === 'string' && s.length > n ? `${s.slice(0, n)}…` : s;
+}
+
+// ---- /api/mcp 응답 gzip (12/3 대역폭) ----
+// /api/mcp는 server.js의 원시 Node 핸들러가 처리해 Hono compress() 밖에 있으므로 여기서 JSON 응답만 압축.
+// SDK(@hono/node-server)는 writeHead(상태, 헤더) → write(본문 조각) → end() 순서로 쓰므로, JSON이면 헤더를 미뤄 두고
+// 본문을 모은 뒤 end에서 한 번에 압축. SSE(text/event-stream)·1KB 미만·이미 인코딩된 응답·gzip 미지원 클라이언트는 그대로.
+// 대역폭 계측(meterNodeResponse)이 먼저 감싼 write/end 위에 얹으므로 계측은 압축 후 바이트를 셈.
+export const MCP_GZIP_MIN_BYTES = 1024;
+export function acceptsGzip(header = '') {
+  for (const part of String(header || '').split(',')) {
+    const [name, ...params] = part.split(';').map((s) => s.trim().toLowerCase());
+    if (name !== 'gzip' && name !== '*') continue;
+    const q = params.find((p) => p.startsWith('q='));
+    if (!q || Number(q.slice(2)) > 0) return true;
+  }
+  return false;
+}
+const toBuf = (c, enc) =>
+  Buffer.isBuffer(c) ? c : typeof c === 'string' ? Buffer.from(c, enc || 'utf8') : ArrayBuffer.isView(c) ? Buffer.from(c.buffer, c.byteOffset, c.byteLength) : Buffer.from(String(c ?? ''));
+export function gzipMcpJsonResponse(req, res) {
+  if (!res || !acceptsGzip(req?.headers?.['accept-encoding'])) return;
+  const realWriteHead = res.writeHead;
+  const realWrite = res.write;
+  const realEnd = res.end;
+  const realFlushHeaders = res.flushHeaders;
+  let head = null; // 미뤄 둔 writeHead 인자
+  let buffering = true;
+  let chunks = []; // [조각, 인코딩]
+  const headHeaders = () => {
+    if (!head) return null;
+    const h = typeof head[1] === 'string' ? head[2] : head[1];
+    return h && typeof h === 'object' ? h : null;
+  };
+  const headerOf = (name) => {
+    const h = headHeaders();
+    if (h && !Array.isArray(h)) for (const k of Object.keys(h)) if (k.toLowerCase() === name) return h[k];
+    return res.getHeader(name);
+  };
+  const isJson = () => {
+    if (Array.isArray(headHeaders())) return false; // 원시 헤더 배열 형식은 손대지 않음
+    const ct = String(headerOf('content-type') || '');
+    return /application\/json/i.test(ct) && !/event-stream/i.test(ct);
+  };
+  const flushHead = () => {
+    if (!head) return;
+    const a = head;
+    head = null;
+    realWriteHead.apply(res, a);
+  };
+  const passThrough = () => {
+    if (!buffering) return;
+    buffering = false;
+    flushHead();
+    const pending = chunks;
+    chunks = [];
+    for (const [c, e] of pending) realWrite.call(res, c, e);
+  };
+  res.writeHead = function writeHead(...args) {
+    if (!buffering) return realWriteHead.apply(res, args);
+    if (head) chunks = []; // 보내기 전 응답을 다른 응답(오류 등)으로 바꾸면 앞서 모은 본문은 버림
+    head = args;
+    if (!isJson()) passThrough();
+    return res;
+  };
+  res.flushHeaders = function flushHeaders(...args) {
+    passThrough();
+    return realFlushHeaders ? realFlushHeaders.apply(res, args) : undefined;
+  };
+  res.write = function write(chunk, encoding, cb) {
+    if (buffering && !isJson()) passThrough();
+    if (!buffering) return realWrite.call(res, chunk, encoding, cb);
+    chunks.push([chunk, typeof encoding === 'string' ? encoding : undefined]);
+    const done = typeof encoding === 'function' ? encoding : cb;
+    if (typeof done === 'function') process.nextTick(done);
+    return true;
+  };
+  res.end = function end(chunk, encoding, cb) {
+    if (typeof chunk === 'function') {
+      cb = chunk;
+      chunk = undefined;
+      encoding = undefined;
+    } else if (typeof encoding === 'function') {
+      cb = encoding;
+      encoding = undefined;
+    }
+    if (!buffering) return realEnd.call(res, chunk, encoding, cb);
+    buffering = false;
+    const pending = chunks;
+    chunks = [];
+    const status = head ? Number(head[0]) : res.statusCode;
+    let gz = null;
+    if (isJson() && !headerOf('content-encoding') && status >= 200 && status !== 204 && status !== 304) {
+      try {
+        const body = Buffer.concat([...pending, ...(chunk === undefined || chunk === null ? [] : [[chunk, encoding]])].map(([c, e]) => toBuf(c, e)));
+        if (body.length >= MCP_GZIP_MIN_BYTES) gz = gzipSync(body);
+      } catch {
+        gz = null;
+      }
+    }
+    if (!gz) {
+      // 압축하지 않음: 받은 그대로 내보냄
+      flushHead();
+      for (const [c, e] of pending) realWrite.call(res, c, e);
+      return realEnd.call(res, chunk, encoding, cb);
+    }
+    const vary = (prev) => {
+      const p = String(prev || '').trim();
+      return !p ? 'Accept-Encoding' : /accept-encoding|\*/i.test(p) ? p : `${p}, Accept-Encoding`;
+    };
+    res.removeHeader('content-length');
+    if (head) {
+      const h = { ...(headHeaders() || {}) };
+      let prevVary = res.getHeader('vary');
+      for (const k of Object.keys(h)) {
+        const lk = k.toLowerCase();
+        if (lk === 'content-length' || lk === 'content-encoding') delete h[k];
+        else if (lk === 'vary') {
+          prevVary = h[k];
+          delete h[k];
+        }
+      }
+      h['content-encoding'] = 'gzip';
+      h['content-length'] = gz.length;
+      h.vary = vary(prevVary);
+      head = typeof head[1] === 'string' ? [head[0], head[1], h] : [head[0], h];
+      flushHead();
+    } else {
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Content-Length', gz.length);
+      res.setHeader('Vary', vary(res.getHeader('vary')));
+    }
+    return realEnd.call(res, gz, cb);
+  };
+}
+
 // 서버의 업무 처리 엔진(팀장 검수·결과물 등록)으로 결과를 넘기는 훅
 let taskResultHandler = null;
 /** MCP 결과 제출 차단 사유 (없으면 ''): 넘어간 업무 → 안내, 남의 업무 → 거절 */
@@ -125,7 +270,7 @@ export function createCeoMcpServer() {
             costTier: a.costTier
           }))
       };
-      return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      return { content: [{ type: 'text', text: JSON.stringify(data) }] };
     }
   );
 
@@ -148,22 +293,30 @@ export function createCeoMcpServer() {
         return true;
       });
       const { shortsContextForTasks, withShortsCandidates } = await loadShortsHelpers();
-      const shortsNewsCandidates = shortsContextForTasks(db, tasks);
+      // 12/3 대역폭: 손댈 수 없는 업무(끝남·검수/결재 대기)는 지시서 생략·설명 앞부분만, 쇼츠 뉴스 후보도 손댈 수 있는 업무 기준
+      const rows = tasks.map((t) => {
+        const fb = taskFeedbackSummary(db, t);
+        return { t, fb, open: botCanActOnTask(t, fb) };
+      });
+      const shortsNewsCandidates = shortsContextForTasks(
+        db,
+        rows.filter((r) => r.open).map((r) => r.t)
+      );
       const data = {
         count: tasks.length,
-        tasks: tasks.map((t) => {
-          const fb = taskFeedbackSummary(db, t);
+        tasks: rows.map(({ t, fb, open }) => {
           return {
             id: t.id,
             missionId: t.missionId,
             assigneeId: t.assigneeId,
             title: t.title,
-            description: t.description,
+            description: open ? t.description : clipBotText(t.description),
             status: t.status,
             requiresApproval: t.requiresApproval,
             estimatedCostKRW: t.estimatedCostKRW,
             // 쇼츠 프로젝트 업무는 지시서에 최신 뉴스 후보(RSS 링크)가 빠져 있으면 응답에 덧붙임
-            dispatchPrompt: withShortsCandidates(db, t),
+            dispatchPrompt: open ? withShortsCandidates(db, t) : '',
+            ...(open ? {} : { dispatchPromptOmitted: true }),
             needsRevision: fb.needsRevision,
             revisionRound: fb.revisionRound,
             actionRequired: fb.actionRequired,
@@ -181,7 +334,7 @@ export function createCeoMcpServer() {
         ...(agent_id ? { recentFeedback: buildAgentRecentFeedback(db, agent_id, 12) } : {}),
         ...(shortsNewsCandidates ? { shortsNewsCandidates } : {})
       };
-      return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      return { content: [{ type: 'text', text: JSON.stringify(data) }] };
     }
   );
 
@@ -286,9 +439,7 @@ export function createCeoMcpServer() {
                       : handled.status === 'queued' || handled.status === 'awaiting_bridge'
                         ? '팀장 검수에서 보완 요청: lead_feedback.botReply 또는 review.feedback을 반영해 다시 제출하세요.'
                         : handled.leadFeedback?.botReply || ''
-                },
-                null,
-                2
+                }
               )
             }
           ]
@@ -360,9 +511,7 @@ export function createCeoMcpServer() {
           {
             type: 'text',
             text: JSON.stringify(
-              { ok: true, task_id: task.id, status: task.status, approval_id: approvalId },
-              null,
-              2
+              { ok: true, task_id: task.id, status: task.status, approval_id: approvalId }
             )
           }
         ]
@@ -418,7 +567,7 @@ export function createCeoMcpServer() {
         tag: `apr-${apr.id}`
       }).catch(() => {});
       return {
-        content: [{ type: 'text', text: JSON.stringify({ ok: true, approval_id: apr.id, status: 'pending' }, null, 2) }]
+        content: [{ type: 'text', text: JSON.stringify({ ok: true, approval_id: apr.id, status: 'pending' }) }]
       };
     }
   );
@@ -448,9 +597,7 @@ export function createCeoMcpServer() {
           {
             type: 'text',
             text: JSON.stringify(
-              { count: requests.length, routing: describeRouting(db.settings), requests, next: '처리할 요청을 claim_outsourcing_request로 잡고 요청서 지시대로 작업 후 submit_outsourcing_result로 제출. id가 ldj_로 시작하면 팀장 판단: document에 답안 형식 JSON만. 로그인·인증 등 대표님 손이 필요하면 request_ceo_action' },
-              null,
-              2
+              { count: requests.length, routing: describeRouting(db.settings), requests, next: '처리할 요청을 claim_outsourcing_request로 잡고 요청서 지시대로 작업 후 submit_outsourcing_result로 제출. id가 ldj_로 시작하면 팀장 판단: document에 답안 형식 JSON만. 로그인·인증 등 대표님 손이 필요하면 request_ceo_action' }
             )
           }
         ]
@@ -463,15 +610,18 @@ export function createCeoMcpServer() {
     '협업 요청을 내가 처리하겠다고 잡습니다(다른 작업자와 중복 방지, 몇 시간 뒤 자동 해제). 요청서 전문(마크다운)을 돌려줍니다.',
     {
       request_id: z.string().describe('요청 ID (예: OUT-261126-AB12)'),
-      worker: z.string().describe('작업자 이름 (antigravity, aside, gemini)')
+      worker: z.string().describe('작업자 이름 (antigravity, aside, gemini)'),
+      brief: z.boolean().optional().describe('요청서를 이미 받아 두었으면 true: 잡기만 하고 요청서 전문은 다시 보내지 않음 (대역폭 절약)')
     },
-    async ({ request_id, worker }) => {
+    async ({ request_id, worker, brief }) => {
       try {
         if (/^ldj_/.test(String(request_id))) {
           const j = claimLeadJob(request_id, worker === 'antigravity' ? 'agy_lead' : 'gemini_app');
+          if (brief) return { content: [{ type: 'text', text: JSON.stringify({ ok: true, brief: true, job: summarizeLeadJob(j), leaseUntil: j.leaseUntil }) }] };
           return { content: [{ type: 'text', text: `${buildLeadPacket(j)}\n\n## 이 창구에서 제출\nsubmit_outsourcing_result (request_id: ${j.id}, worker: "${worker}", summary: 한 줄, document: 답안 형식 JSON만)` }] };
         }
         const req = claimRequest(request_id, worker);
+        if (brief) return { content: [{ type: 'text', text: JSON.stringify({ ok: true, brief: true, request: summarizeRequest(req) }) }] };
         return { content: [{ type: 'text', text: buildPacket(loadDb(), req) }] };
       } catch (err) {
         return { isError: true, content: [{ type: 'text', text: err.message }] };
@@ -603,9 +753,7 @@ export function createCeoMcpServer() {
                   target: 'aside',
                   status: existing.status,
                   note: `이미 Aside 검수 큐에 등록되어 있습니다 (${existing.id}).`
-                },
-                null,
-                2
+                }
               )
             }
           ]
@@ -675,9 +823,7 @@ export function createCeoMcpServer() {
                 target: 'aside',
                 review_stage: 'aside_review',
                 note: `Aside 검수 큐에 등록했습니다 (${req.id}). Aside 워처가 자동으로 가져가 검수한 뒤 통과 시 결재함에 올리고, 수정 필요 시 AGY로 반려합니다.`
-              },
-              null,
-              2
+              }
             )
           }
         ]
@@ -741,9 +887,7 @@ export function createCeoMcpServer() {
                   target: 'aside',
                   status: existing.status,
                   note: `동일한 Aside 요청이 이미 대기 중입니다 (${existing.id}).`
-                },
-                null,
-                2
+                }
               )
             }
           ]
@@ -799,9 +943,7 @@ export function createCeoMcpServer() {
                 repo: req.repo || '',
                 target: 'aside',
                 note: `Aside 작업 큐에 등록했습니다 (${req.id}). Aside 워처가 자동으로 가져가 처리한 뒤 결과를 Hub에 제출합니다.`
-              },
-              null,
-              2
+              }
             )
           }
         ]
@@ -824,7 +966,7 @@ export function createCeoMcpServer() {
         content: [
           {
             type: 'text',
-            text: JSON.stringify({ count: list.length, status: leadDeskStatus(db), jobs: list.map(summarizeLeadJob), next: '오래된 것부터 claim_lead_job으로 잡고, 받은 자료의 답안 형식대로 JSON을 만들어 submit_lead_job으로 제출' }, null, 2)
+            text: JSON.stringify({ count: list.length, status: leadDeskStatus(db), jobs: list.map(summarizeLeadJob), next: '오래된 것부터 claim_lead_job으로 잡고, 받은 자료의 답안 형식대로 JSON을 만들어 submit_lead_job으로 제출' })
           }
         ]
       };
@@ -870,6 +1012,7 @@ export function createCeoMcpServer() {
  * Stateless Official MCP Streamable HTTP handler for Node req/res
  */
 export async function handleOfficialMcpHttp(req, res, parsedBody) {
+  gzipMcpJsonResponse(req, res);
   const db = loadDb();
   const expectedToken = String(db.settings?.mcpToken || '').trim();
   const authHeader = String(req.headers.authorization || '');

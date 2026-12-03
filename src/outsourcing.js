@@ -834,7 +834,7 @@ export function buildPacket(db, req, baseUrl = publicBaseUrl(), { forChat = fals
       : '',
     '## 진행·제출 방법 (편한 것 하나)',
     `1. MCP (Antigravity·Gemini 앱): \`claim_outsourcing_request\` → 작업 → \`submit_outsourcing_result\` (request_id: ${req.id}). 내가 못 하는 일이면 \`pass_outsourcing_request\`로 넘기기`,
-    `2. HTTPS: \`POST ${baseUrl}/api/outsourcing/${req.id}/claim\` → \`POST ${baseUrl}/api/outsourcing/${req.id}/submit\` 본문 {"worker":"antigravity|aside|gemini","summary":"...","document":"마크다운","prUrl":"(코드면 PR 주소)"} · 반려/넘기기: \`POST ${baseUrl}/api/outsourcing/${req.id}/pass\` 본문 {"worker":"aside","to":"antigravity","reason":"수정 지시"} · 인증: 헤더 x-ceo-key 또는 ?token=MCP토큰`,
+    `2. HTTPS: \`POST ${baseUrl}/api/outsourcing/${req.id}/claim\` 본문 {"worker":"antigravity|aside|gemini","brief":true} (이 요청서를 이미 받았으므로 brief로 전문 재전송 생략) → \`POST ${baseUrl}/api/outsourcing/${req.id}/submit\` 본문 {"worker":"antigravity|aside|gemini","summary":"...","document":"마크다운","prUrl":"(코드면 PR 주소)"} · 반려/넘기기: \`POST ${baseUrl}/api/outsourcing/${req.id}/pass\` 본문 {"worker":"aside","to":"antigravity","reason":"수정 지시"} · 인증: 헤더 x-ceo-key 또는 ?token=MCP토큰`,
     `3. 웹: ${baseUrl} → 외부 협업 → ${req.id} → 결과 붙여넣기`
   ];
   if (forChat) {

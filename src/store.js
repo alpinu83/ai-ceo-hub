@@ -719,7 +719,8 @@ const GIST_DESCRIPTION = 'CEO Office (ai-ceo-hub) Encrypted Cloud Backup';
 // Render 무료 전송량(월 5GB) 보호: 백업은 압축해서 10분에 한 번 이하로만 올림 (서버 종료 시에는 즉시)
 const GIST_DEBOUNCE_MS = Math.max(15000, Number(process.env.GIST_DEBOUNCE_MS) || 180000);
 // 대역폭 절약(12/1): 백업 1회 약 1.5~2MB → 30분에 한 번 이하 (배포·재시작 직전에는 즉시 올림)
-const GIST_MIN_INTERVAL_MS = Math.max(15000, Number(process.env.GIST_MIN_INTERVAL_MS) || 1800000);
+// 12/3: Render 월 5GB 중 백업이 하루 약 130MB(서비스 발신의 대부분) → 평시 3시간에 한 번 이하. 종료 직전(SIGTERM) 즉시 백업은 그대로
+const GIST_MIN_INTERVAL_MS = Math.max(15000, Number(process.env.GIST_MIN_INTERVAL_MS) || 3 * 3600 * 1000);
 const GIST_MAX_BACKOFF_MS = 600000;
 
 export function parseGistRetryMs(retryAfterHeader, backoffStep = 0) {
@@ -969,6 +970,14 @@ export async function initCloudPersistence() {
       fs.writeFileSync(DB_PATH, JSON.stringify(restoredDb, null, 2), 'utf8');
     dbCache = null; // re-read and migrate the restored copy on next load
       if (!migratedFromPlaintext && restoredGistVersion) bootHoldUntil = Date.now() + BOOT_RECONCILE_MS;
+      // 12/3 대역폭: 방금 받은 백업과 내용이 같으면 다시 올리지 않음 (전에는 배포·재시작마다 부팅 후 같은 내용을 또 올림)
+      if (!tokenRotated && !migratedFromPlaintext) {
+        try {
+          lastGistSyncedHash = backupChangeHash(loadDb());
+        } catch {
+          lastGistSyncedHash = '';
+        }
+      }
       if (tokenRotated && activeGistId) {
         await patchGistContent(JSON.stringify(restoredDb, null, 2));
       }
@@ -1029,15 +1038,38 @@ function sha256Hex(str) {
   return crypto.createHash('sha256').update(String(str || '')).digest('hex');
 }
 
+// 12/3 대역폭: 백업 "바뀜" 판정에서 접속 시각·계측·감시 시각처럼 폴링마다 바뀌는 값은 뺌
+// (전에는 감시기 접속 기록만 바뀌어도 매번 '변경'으로 보고 새벽에도 30분마다 DB 전체를 올렸음). 올리는 내용 자체는 전체 그대로.
+const BACKUP_VOLATILE_TOP = new Set(['opsBandwidth', 'agentConnections', 'subscriptionSnapshots']);
+const BACKUP_VOLATILE_KEYS = new Set(['lastSeenAt', 'lastAction', 'lastRunAt', 'lastPollAt', 'lastTickAt', 'lastCheckAt', 'lastCheckedAt', 'checkedAt', 'sinceSnapshot', 'agyLastSeenAt', 'geminiAppLastSeenAt', 'opsWatchdog']);
+export function backupChangeHash(dbOrSerialized) {
+  let obj = dbOrSerialized;
+  if (typeof obj === 'string') {
+    try {
+      obj = JSON.parse(obj);
+    } catch {
+      return sha256Hex(obj);
+    }
+  }
+  if (!obj || typeof obj !== 'object') return sha256Hex(JSON.stringify(obj));
+  const root = obj;
+  const stable = JSON.stringify(obj, function (k, v) {
+    if (this === root && BACKUP_VOLATILE_TOP.has(k)) return undefined;
+    if (BACKUP_VOLATILE_KEYS.has(k)) return undefined;
+    return v;
+  });
+  return sha256Hex(stable);
+}
+
 async function patchGistContent(plainSerialized, { bypassBootHold = false } = {}) {
   if (!isGistTokenSet() || !activeGistId) return false;
   if (!bypassBootHold && Date.now() < bootHoldUntil) {
     scheduleGistBackup(plainSerialized, bootHoldUntil - Date.now() + 500);
     return false;
   }
-  const hash = sha256Hex(plainSerialized);
+  const hash = backupChangeHash(plainSerialized);
   if (hash === lastGistSyncedHash) {
-    if (pendingGistSerialized && sha256Hex(pendingGistSerialized) === hash) pendingGistSerialized = null;
+    if (pendingGistSerialized && backupChangeHash(pendingGistSerialized) === hash) pendingGistSerialized = null;
     return true;
   }
   const now = Date.now();
@@ -1091,7 +1123,7 @@ async function patchGistContent(plainSerialized, { bypassBootHold = false } = {}
     return false;
   } finally {
     gistSyncInFlight = false;
-    if (pendingGistSerialized && sha256Hex(pendingGistSerialized) !== lastGistSyncedHash && !gistSyncTimer) {
+    if (pendingGistSerialized && backupChangeHash(pendingGistSerialized) !== lastGistSyncedHash && !gistSyncTimer) {
       const wait = Math.max(GIST_MIN_INTERVAL_MS, gistBlockedUntil - Date.now() + 200);
       scheduleGistBackup(pendingGistSerialized, wait);
     }
@@ -1158,8 +1190,9 @@ export async function restoreBackupRevision(version, { dryRun = false } = {}) {
 export async function flushCloudBackup(db, { force = false } = {}) {
   if (!isGistTokenSet() || !activeGistId) return false;
   if (db && typeof db === 'object' && staleDbObjects.has(db)) return false;
-  const serialized = JSON.stringify(db || loadDb());
-  if (sha256Hex(serialized) === lastGistSyncedHash) return true;
+  const obj = db || loadDb();
+  if (backupChangeHash(obj) === lastGistSyncedHash) return true;
+  const serialized = JSON.stringify(obj);
   const now = Date.now();
   if (gistBlockedUntil > now) {
     scheduleGistBackup(serialized, gistBlockedUntil - now + 200);
@@ -1217,7 +1250,7 @@ export async function flushPendingBackupNow() {
   for (let i = 0; i < 25 && gistSyncInFlight; i++) await new Promise((r) => setTimeout(r, 200));
   const snap = dbCache ? JSON.stringify(dbCache) : pendingGistSerialized;
   pendingGistSerialized = null;
-  if (!snap || sha256Hex(snap) === lastGistSyncedHash) return true;
+  if (!snap || backupChangeHash(dbCache || snap) === lastGistSyncedHash) return true;
   gistBlockedUntil = 0; // 종료 직전 한 번은 대기 없이 시도
   return patchGistContent(snap, { bypassBootHold: true });
 }
@@ -1405,6 +1438,11 @@ export function appendMessage(db, msg) {
 }
 
 const SLIM_AFTER_MS = 3 * 24 * 3600 * 1000;
+/** 한국 시간 오늘 0시 (ms) */
+export function kstDayStartMs(now = Date.now()) {
+  const KST = 9 * 3600 * 1000;
+  return Math.floor((now + KST) / 86400000) * 86400000 - KST;
+}
 const SLIM_PREVIEW = 300;
 function slimText(v) {
   return typeof v === 'string' && v.length > SLIM_PREVIEW ? `${v.slice(0, SLIM_PREVIEW)}…` : v;
@@ -1413,6 +1451,112 @@ function isOldItem(x, now) {
   const t = Date.parse(x?.updatedAt || x?.decidedAt || x?.completedAt || x?.createdAt || '');
   return Number.isFinite(t) && now - t > SLIM_AFTER_MS;
 }
+// 12/3 대역폭: 화면 목록용 '가벼운 항목' — 상태와 무관하게 긴 본문은 300자 미리보기만 (_slim=true).
+// 서랍·결재 상세·결과 보기처럼 실제로 열 때 /api/items/:kind/:id 로 전문을 받음 (app.js fullOf/loadFullItems).
+function liteObj(o, keys = null) {
+  if (!o || typeof o !== 'object' || Array.isArray(o)) return { v: o, cut: false };
+  let cut = false;
+  const out = { ...o };
+  for (const k of keys || Object.keys(out)) {
+    const s = slimText(out[k]);
+    if (s !== out[k]) {
+      out[k] = s;
+      cut = true;
+    }
+  }
+  return { v: out, cut };
+}
+const LITE_DROP = {
+  tasks: ['leadNotes', 'review', 'previousOutput', 'recheckOutput'],
+  outsourcing: ['history'],
+  approvals: ['codeTeamContext', 'diffSummary'],
+  missions: []
+};
+export function liteItemForList(kind, item) {
+  if (!item || typeof item !== 'object') return item;
+  let cut = false;
+  let out;
+  if (kind === 'missions') {
+    out = { ...item };
+    if (typeof out.finalReport === 'string' && out.finalReport.length > SLIM_PREVIEW) {
+      out.finalReport = slimText(out.finalReport);
+      cut = true;
+    }
+    if (Array.isArray(out.phaseHistory)) {
+      out.phaseHistory = out.phaseHistory.map((h) => {
+        const r = liteObj(h, ['report']);
+        if (r.cut) cut = true;
+        return r.v;
+      });
+    }
+    if (Array.isArray(out.deliverables)) {
+      out.deliverables = out.deliverables.map((d) => {
+        const r = liteObj(d);
+        if (r.cut) cut = true;
+        return r.v;
+      });
+    }
+  } else {
+    const top = liteObj(item);
+    out = top.v;
+    cut = top.cut;
+    for (const k of LITE_DROP[kind] || []) {
+      if (k in out) {
+        delete out[k];
+        cut = true;
+      }
+    }
+    for (const k of kind === 'outsourcing' ? ['result'] : kind === 'approvals' ? ['consult'] : []) {
+      if (out[k] && typeof out[k] === 'object') {
+        const r = liteObj(out[k]);
+        out[k] = r.v;
+        if (r.cut) cut = true;
+      }
+    }
+  }
+  if (cut) out._slim = true;
+  return out;
+}
+
+// 12/3 대역폭: 끝난 지 7일 넘은 항목의 재실행용 원문(지시서·이전 결과·PR 맥락)은 서버 데이터에서도 비움 → 백업 크기 축소.
+// 결과물 본문(output·result.document·summary)은 그대로 둠. 반려(rejected)는 다시 맡길 수 있어 건드리지 않음.
+const PRUNE_AFTER_MS = 7 * 24 * 3600 * 1000;
+export function pruneStaleHeavyFields(db, now = Date.now()) {
+  if (!db || typeof db !== 'object') return 0;
+  const old = (x) => {
+    const t = Date.parse(x?.updatedAt || x?.decidedAt || x?.completedAt || x?.createdAt || '');
+    return Number.isFinite(t) && now - t > PRUNE_AFTER_MS;
+  };
+  let n = 0;
+  const TASK_DONE = new Set(['completed', 'cancelled', 'failed']);
+  for (const t of Array.isArray(db.tasks) ? db.tasks : []) {
+    if (!t || !TASK_DONE.has(t.status) || !old(t)) continue;
+    for (const k of ['dispatchPrompt', 'previousOutput', 'recheckOutput']) {
+      if (t[k]) {
+        delete t[k];
+        n += 1;
+      }
+    }
+  }
+  for (const a of Array.isArray(db.approvals) ? db.approvals : []) {
+    if (!a || a.status === 'pending' || !old(a)) continue;
+    for (const k of ['codeTeamContext', 'diffSummary']) {
+      if (a[k]) {
+        delete a[k];
+        n += 1;
+      }
+    }
+  }
+  for (const o of Array.isArray(db.outsourcing) ? db.outsourcing : []) {
+    if (!o || ['open', 'claimed', 'needs_ceo'].includes(o.status) || !old(o)) continue;
+    if (o.context) {
+      delete o.context;
+      n += 1;
+    }
+  }
+  return n;
+}
+
 export function slimOldItemsForClient(clone, now = Date.now()) {
   const TASK_DONE = new Set(['completed', 'rejected', 'cancelled', 'failed']);
   for (const t of Array.isArray(clone.tasks) ? clone.tasks : []) {
@@ -1507,6 +1651,22 @@ export function sanitizeStateForClient(db) {
   clone.leadJobs = (Array.isArray(clone.leadJobs) ? clone.leadJobs : []).slice(0, 40).map((j) => ({ id: j.id, purpose: j.purpose, worker: j.worker, status: j.status, claimedBy: j.claimedBy || '', createdAt: j.createdAt, doneAt: j.doneAt || null }));
   // 대역폭 계측 원본은 화면에 안 보냄 (GET /api/ops/bandwidth로 조회)
   delete clone.opsBandwidth;
+  // 12/3 대역폭: 화면(app.js)이 읽지 않는 구역·필드는 보내지 않음 (회고는 /api/system-audits, 대표님 할 일은 /api/ceo-inbox, 사용량은 subscriptionUsage로 집계)
+  delete clone.systemAudits;
+  delete clone.subscriptionSnapshots;
+  delete clone.aiQuota;
+  delete clone.ceoInbox;
+  for (const t of Array.isArray(clone.tasks) ? clone.tasks : []) {
+    if (!t || typeof t !== 'object') continue;
+    delete t.previousOutput;
+    delete t.recheckOutput;
+    delete t.review;
+  }
+  for (const a of Array.isArray(clone.approvals) ? clone.approvals : []) {
+    if (!a || typeof a !== 'object') continue;
+    delete a.codeTeamContext;
+    delete a.diffSummary;
+  }
   // 쇼츠 채널 통계 원본(일별)은 화면에 안 보냄: 진행률(shorts.goal)만 사용
   if (clone.shorts && typeof clone.shorts === 'object') delete clone.shorts.stats;
   clone.pushSubscribedCount = Array.isArray(clone.pushSubscriptions) ? clone.pushSubscriptions.length : 0;
@@ -1514,7 +1674,8 @@ export function sanitizeStateForClient(db) {
   clone.cloudBackup = getCloudPersistenceStatus();
   // 대역폭 절약(12/1): 3일 지난 끝난 업무·협업·결재는 긴 본문을 300자 미리보기로 줄여 보냄 (_slim=true).
   // 화면에서 그 항목을 열 때 /api/items/:kind/:id 로 전문을 따로 받음. 서버 데이터·백업은 그대로.
-  slimOldItemsForClient(clone);
+  // 12/3: 기준 시각을 '지금'이 아니라 한국 시간 자정으로 고정 (항목이 하나씩 72시간을 넘을 때마다 구역 해시가 깨져 전체가 다시 내려가던 문제)
+  slimOldItemsForClient(clone, kstDayStartMs());
   // 좌측 메뉴 하단 AI 사용량 위젯 (Aside·Claude / AGY / Gemini 앱)
   try {
     clone.subscriptionUsage = computeSubscriptionUsage(db);
