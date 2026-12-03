@@ -721,6 +721,13 @@ const GIST_DEBOUNCE_MS = Math.max(15000, Number(process.env.GIST_DEBOUNCE_MS) ||
 // 대역폭 절약(12/1): 백업 1회 약 1.5~2MB → 30분에 한 번 이하 (배포·재시작 직전에는 즉시 올림)
 // 12/3: Render 월 5GB 중 백업이 하루 약 130MB(서비스 발신의 대부분) → 평시 3시간에 한 번 이하. 종료 직전(SIGTERM) 즉시 백업은 그대로
 const GIST_MIN_INTERVAL_MS = Math.max(15000, Number(process.env.GIST_MIN_INTERVAL_MS) || 3 * 3600 * 1000);
+// 12/3 대표님: 백업은 하루 1회. 평소 저장은 올리지 않고(대기만), 서버 종료 직전(배포·재시작)과
+// 배포가 없는 날 자정(hub/deploy-schedule.js)에만 올림. GIST_BACKUP_MODE=interval이면 예전처럼 최소 간격마다.
+// 종료 직전 백업은 꺼지지 않음: Render는 디스크가 없어 배포 때 백업이 없으면 그날 바뀐 내용이 사라짐.
+const GIST_DAILY_ONLY = String(process.env.GIST_BACKUP_MODE || 'daily').toLowerCase() !== 'interval';
+export function backupPolicy() {
+  return { mode: GIST_DAILY_ONLY ? 'daily' : 'interval', lastUploadAt: lastGistPatchAt ? new Date(lastGistPatchAt).toISOString() : null, pending: Boolean(pendingGistSerialized) };
+}
 const GIST_MAX_BACKOFF_MS = 600000;
 
 export function parseGistRetryMs(retryAfterHeader, backoffStep = 0) {
@@ -1113,7 +1120,7 @@ async function patchGistContent(plainSerialized, { bypassBootHold = false } = {}
       gistBlockedUntil = Date.now() + waitMs;
       cloudBackupState.error = `Gist sync HTTP ${res.status} (${Math.ceil(waitMs / 1000)}초 후 자동 재시도)`;
       pendingGistSerialized = plainSerialized;
-      scheduleGistBackup(plainSerialized, waitMs + 200);
+      scheduleGistBackup(plainSerialized, waitMs + 200, { retry: true });
       return false;
     }
     cloudBackupState.error = `Gist sync HTTP ${res.status}`;
@@ -1130,9 +1137,11 @@ async function patchGistContent(plainSerialized, { bypassBootHold = false } = {}
   }
 }
 
-function scheduleGistBackup(serialized, delayMs = GIST_DEBOUNCE_MS) {
+function scheduleGistBackup(serialized, delayMs = GIST_DEBOUNCE_MS, { retry = false } = {}) {
   if (!isGistTokenSet() || !activeGistId) return;
   pendingGistSerialized = serialized;
+  // 하루 1회 모드: 올릴 내용만 기억해 두고 타이머는 걸지 않음 (403·429 재시도만 예외)
+  if (GIST_DAILY_ONLY && !retry) return;
   if (gistSyncTimer) clearTimeout(gistSyncTimer);
   // 최소 간격 보장: 마지막 업로드 후 GIST_MIN_INTERVAL_MS 전에는 올리지 않음 (전에는 저장할 때마다 3분 뒤 올라가 간격이 무시됨)
   const sinceLast = lastGistPatchAt ? Date.now() - lastGistPatchAt : Infinity;
@@ -1194,8 +1203,13 @@ export async function flushCloudBackup(db, { force = false } = {}) {
   if (backupChangeHash(obj) === lastGistSyncedHash) return true;
   const serialized = JSON.stringify(obj);
   const now = Date.now();
+  // 하루 1회 모드: 강제(force)가 아니면 올리지 않고 대기 (종료 직전·자정에 올라감)
+  if (GIST_DAILY_ONLY && !force) {
+    pendingGistSerialized = serialized;
+    return true;
+  }
   if (gistBlockedUntil > now) {
-    scheduleGistBackup(serialized, gistBlockedUntil - now + 200);
+    scheduleGistBackup(serialized, gistBlockedUntil - now + 200, { retry: true });
     return false;
   }
   const sinceLast = now - lastGistPatchAt;
@@ -1237,6 +1251,14 @@ export function saveDb(db) {
   const serialized = JSON.stringify(db);
   fs.writeFileSync(DB_PATH, serialized, 'utf8');
   scheduleGistBackup(serialized);
+}
+
+/** 자정 백업: 이 서버가 20시간 안에 켜졌으면(그 직전 종료 때 이미 백업됨) 건너뜀 → 하루 1회 */
+export async function dailyBackupIfDue({ minUptimeMs = 20 * 3600 * 1000 } = {}) {
+  if (!isGistTokenSet() || !activeGistId) return 'off';
+  if (process.uptime() * 1000 < minUptimeMs) return 'skipped_recent_boot';
+  const ok = await flushCloudBackup(loadDb(), { force: true });
+  return ok ? 'uploaded' : 'failed';
 }
 
 /** 서버 종료(배포·재시작) 직전: 아직 안 올린 백업을 즉시 올림 */
