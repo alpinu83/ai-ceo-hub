@@ -18,7 +18,7 @@ import { ensureRoutines } from '../hub/routines.js';
 import { getTelegramCallbacks } from '../hub/ceo-chat.js';
 import { runLeadFollowUp } from '../hub/lead-ops.js';
 import { leadDeskStatus } from '../lead-desk.js';
-import { buildStateSync, computeStateSections, liteCollections, parseHave } from '../hub/state-sections.js';
+import { buildStateSync, computeStateSections, parseHave } from '../hub/state-sections.js';
 import { recordBandwidth } from '../hub/bandwidth.js';
 
 // Deploy & Open-source Config Exports
@@ -145,8 +145,8 @@ export function registerSystemRoutes(app) {
     const haveRaw = String(c.req.query('have') || '');
     // ETag·구역별 해시 계산은 POST 응답 변경분과 같은 함수로 (hub/state-sections.js)
     // - 시각 기록만 바뀐 것은 변경으로 보지 않음, 업무·협업·결재는 진행 중(~a)/3일 지난 끝난 것(~o)으로 나눔
-    // - 12/3: ?have= (12/2판 화면)에는 목록용 가벼운 항목(긴 본문 300자)으로 계산·전송 → 새로고침 전 탭도 덜 받음
-    const { etag, sectionHashes, sectionValues } = computeStateSections(haveRaw ? liteCollections(payload) : payload);
+    // - 12/2판 화면(?have=)은 전체 조회 때 받은 해시와 같은 기준이어야 하므로 그대로 둠 (새 화면은 POST /api/state/sync)
+    const { etag, sectionHashes, sectionValues } = computeStateSections(payload);
     if (haveRaw) {
       const have = parseHave(haveRaw);
       const changed = Object.keys(sectionHashes).filter((k) => have[k] !== sectionHashes[k]);
