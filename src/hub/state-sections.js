@@ -73,12 +73,6 @@ export const SYNC_COLLECTIONS = ['tasks', 'outsourcing', 'approvals', 'missions'
 const LITE_KINDS = new Set(['tasks', 'outsourcing', 'approvals', 'missions']);
 const hasId = (x) => Boolean(x) && typeof x === 'object' && (typeof x.id === 'string' || typeof x.id === 'number');
 
-/** 화면 목록용: 업무·협업·결재·미션의 긴 본문을 300자 미리보기로 (열 때 /api/items로 전문) */
-export function liteCollections(payload = {}) {
-  const out = { ...payload };
-  for (const k of LITE_KINDS) if (Array.isArray(out[k])) out[k] = out[k].map((x) => liteItemForList(k, x));
-  return out;
-}
 
 /** payload(화면용 상태) + 화면이 가진 해시 → 바뀐 것만 */
 export function buildStateSync(payload = {}, req = {}) {
@@ -161,7 +155,7 @@ export function postStatePolicy() {
     let body;
     if (haveRaw && st && typeof st === 'object' && !Array.isArray(st) && !st.__delta) {
       const have = parseHave(haveRaw);
-      const { sectionHashes, sectionValues } = computeStateSections(liteCollections(st));
+      const { sectionHashes, sectionValues } = computeStateSections(st);
       const sections = {};
       for (const [k, h] of Object.entries(sectionHashes)) if (have[k] !== h) sections[k] = sectionValues[k];
       body = JSON.stringify({ ...data, state: { __delta: true, partial: true, hashes: sectionHashes, sections, removed: [] } });
