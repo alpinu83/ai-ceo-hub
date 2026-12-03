@@ -1,8 +1,8 @@
 name: Auto-Deploy to Render
 
+# 12/3 대표님 결정: 배포는 매일 00:00(KST) 1회 + Hub 설정의 '지금 배포'만.
+# main에 병합할 때마다 배포되지 않도록 push 트리거를 뺌. 필요하면 Actions 화면에서 수동 실행(workflow_dispatch).
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 jobs:
