@@ -2999,7 +2999,7 @@ async function runTests() {
 
     // 39. 대역폭(12/2): POST 응답 변경분(x-state-have) + 계측 표(/api/ops/bandwidth)
     {
-      // 12/3: 화면용 구역 해시는 목록용 가벼운 항목 기준 → ?have=로 받은 hashes를 씀
+      // 구역 해시는 ?have=none:0 응답의 hashes를 씀
       const first = await (await fetch(`${BASE}/api/state?have=none:0`)).json();
       const have = Object.entries(first.hashes || {}).map(([k, h]) => `${k}:${h}`).join(',');
       assert.ok(have.length > 0, 'state exposes section hashes');
@@ -3570,24 +3570,27 @@ async function runTests() {
         meta.items[col] = Object.fromEntries((e.upsert || []).map((x) => [String(x.id), x._h]));
         if (e.oh) meta.orders[col] = e.oh;
       }
-      const absorb = (res) => {
-        Object.assign(meta.sections, res.sectionHashes || {});
-        for (const [col, e] of Object.entries(res.items || {})) {
-          meta.items[col] = meta.items[col] || {};
-          for (const x of e.upsert || []) meta.items[col][String(x.id)] = x._h;
-          for (const id of e.remove || []) delete meta.items[col][String(id)];
-          if (e.oh) meta.orders[col] = e.oh;
-        }
-      };
-      const countItems = (res) => Object.values(res.items || {}).reduce((n, e) => n + (e.upsert || []).length, 0);
-      let sync2 = await (await rawFetch(`${BASE}/api/state/sync`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(meta) })).json();
-      // 앞선 테스트의 비동기 처리(자동 실행 등)가 막 끝나며 항목이 바뀌었을 수 있어 한 번 흡수 후 다시 확인
-      if (countItems(sync2)) {
-        absorb(sync2);
-        sync2 = await (await rawFetch(`${BASE}/api/state/sync`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(meta) })).json();
+      // 변경 없음 → 0건, 바뀐 항목·지운 항목·순서만: 순수 함수로 확정 검증 (실서버는 앞선 테스트의 백그라운드 처리로 항목이 바뀔 수 있음)
+      const { buildStateSync } = await import('../src/hub/state-sections.js');
+      const pl = { settings: { a: 1 }, missions: [{ id: 'm1', title: 'A' }, { id: 'm2', title: 'B' }], tasks: [{ id: 't1', title: 'x', status: 'running', output: 'o'.repeat(1000) }] };
+      const u1 = buildStateSync(pl, {});
+      const um = { sections: { ...u1.sectionHashes }, items: {}, orders: {} };
+      for (const [col, e] of Object.entries(u1.items)) {
+        um.items[col] = Object.fromEntries((e.upsert || []).map((x) => [String(x.id), x._h]));
+        if (e.oh) um.orders[col] = e.oh;
       }
-      assert.equal(countItems(sync2), 0, 'no item is resent when nothing changed');
-      absorb(sync2);
+      assert.ok(u1.items.tasks.upsert[0]._slim && u1.items.tasks.upsert[0].output.length <= 301, 'sync list items are previews');
+      assert.equal(buildStateSync(pl, um).changed, 0, 'nothing changed → nothing resent');
+      const pl2 = { ...pl, missions: [pl.missions[0], { id: 'm2', title: 'B2' }] };
+      const u2 = buildStateSync(pl2, um);
+      assert.deepEqual((u2.items.missions?.upsert || []).map((m) => m.id), ['m2'], 'only the changed item is resent');
+      assert.equal(u2.items.missions.order, undefined, 'order is not resent when it did not change');
+      assert.equal(u2.items.tasks, undefined, 'untouched collections are not sent');
+      assert.deepEqual(Object.keys(u2.sections), [], 'unchanged sections are not sent');
+      const u3 = buildStateSync({ ...pl, missions: [pl.missions[0]] }, um);
+      assert.deepEqual(u3.items.missions.remove, ['m2'], 'a deleted item is reported as removed');
+      assert.deepEqual(u3.items.missions.order, ['m1'], 'order is resent when it changed');
+
       // 미션 하나를 바꾸면 그 미션만 다시 옴
       const anyMission = sync1.items.missions.upsert.find((m) => !m.isRoutineHub) || sync1.items.missions.upsert[0];
       const patchRes = await rawFetch(`${BASE}/api/missions/${anyMission.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: `${anyMission.title} (동기화 확인)` }) });
