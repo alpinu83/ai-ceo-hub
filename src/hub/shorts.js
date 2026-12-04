@@ -59,6 +59,8 @@ export function findShortsMission(db) {
   return (
     (id && db.missions.find((m) => m.id === id)) ||
     db.missions.find((m) => m.mode === 'project' && /쇼츠|shorts/i.test(m.title) && m.status !== 'completed') ||
+    // 단발 모드로 바꿔도(팀장 자동 진행 끔) 쇼츠 자동 운영(후보 선택·대본·제작)은 계속 돌도록 이름으로도 찾음
+    db.missions.find((m) => /쇼츠|shorts/i.test(m.title) && m.status !== 'completed') ||
     null
   );
 }
