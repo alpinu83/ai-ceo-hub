@@ -8,7 +8,7 @@ import { getOutsourcingSettings } from '../outsourcing.js';
 import { syncTelegramPolling } from '../telegram.js';
 import { getTelegramCallbacks } from '../hub/ceo-chat.js';
 import { sanitizeNotifyPrefs } from '../hub/notify.js';
-import { updateOutsourceRouting } from '../hub/outsourcing-bridge.js';
+import { isCeoRequest, updateOutsourceRouting } from '../hub/outsourcing-bridge.js';
 
 
 // 설정 화면에서 켜고 끌 수 있는 총괄 팀장 엔진 항목 (v3: 정기 보고 검증·서식 완료 보고·성과품 확인 카드 포함)
@@ -80,6 +80,14 @@ export function registerSettingsRoutes(app) {
     saveDb(db);
     await flushCloudBackup(db);
     return c.json({ agent, state: sanitizeStateForClient(db) });
+  });
+
+  // v4 이관 전용: 텔레그램 봇 연결 정보를 새 CEO Office(Cloudflare)로 옮길 때 한 번 읽음. 대표님 키 전용, 응답은 저장하지 않음
+  app.get('/api/admin/telegram-handoff', (c) => {
+    if (!isCeoRequest(c)) return c.json({ error: 'CEO만 조회할 수 있습니다.' }, 401);
+    const tg = loadDb().settings?.telegram || {};
+    c.header('cache-control', 'no-store');
+    return c.json({ botToken: tg.botToken || '', chatId: tg.chatId || '' });
   });
 
   // Settings, Provider Ping & Webhook Test
